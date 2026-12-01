@@ -168,6 +168,36 @@ fn exec_finds_npm_cmd_launcher_on_windows() {
     assert_eq!(lines.next(), Some("--version"));
 }
 
+#[cfg(windows)]
+#[test]
+fn codex_refresh_finds_npm_cmd_launcher_on_windows() {
+    let fixture = Fixture::new();
+    let home = fixture.0.join("profiles").join("codex-primary");
+    let npm = fixture.0.join("npm");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::create_dir(&npm).unwrap();
+    let credential = home.join("auth.json");
+    std::fs::write(&credential, r#"{"OPENAI_API_KEY":"synthetic-before"}"#).unwrap();
+    std::fs::write(
+        npm.join("codex.cmd"),
+        "@echo off\r\nif \"%~1\" neq \"doctor\" exit /b 2\r\necho {\"OPENAI_API_KEY\":\"synthetic-after\"}>\"%CODEX_HOME%\\auth.json\"\r\n",
+    )
+    .unwrap();
+    let path = std::env::join_paths(std::iter::once(npm).chain(std::env::split_paths(
+        &std::env::var_os("PATH").unwrap_or_default(),
+    )))
+    .unwrap();
+    let output = fixture
+        .command()
+        .env("PATH", path)
+        .args(["refresh", "primary", "--no-login"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let updated: Value = serde_json::from_slice(&std::fs::read(credential).unwrap()).unwrap();
+    assert_eq!(updated["OPENAI_API_KEY"], "synthetic-after");
+}
+
 #[cfg(unix)]
 #[test]
 fn codex_long_profile_launch_uses_supported_fallback_without_moving_home() {

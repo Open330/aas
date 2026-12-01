@@ -73,7 +73,7 @@ fn run_native(
     cmd: &[String],
     env: Option<(&str, &Path)>,
 ) -> anyhow::Result<std::process::ExitStatus> {
-    let mut c = Command::new(&cmd[0]);
+    let mut c = Command::new(platform::native_agent_program(&cmd[0]));
     c.args(&cmd[1..]);
     if let Some((k, v)) = env {
         c.env(k, v);

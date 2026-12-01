@@ -15,7 +15,8 @@ All notable user-facing changes are recorded here. The format follows
 - Let `aas exec` exit after an automatic account-pick timeout even while another process
   holds a usage fetch lock.
 - Restrict access to the default credential store when the Windows installer creates it.
-- Resolve npm's Windows `.cmd` launchers when running an agent with `aas exec`.
+- Resolve npm's Windows `.cmd` launchers when running or signing into an agent and when
+  refreshing Codex credentials.
 
 ## [0.2.5] - 2026-11-23
 
