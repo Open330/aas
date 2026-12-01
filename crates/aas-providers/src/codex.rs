@@ -422,7 +422,7 @@ fn codex_native_refresh_blocking(account: &str) -> NativeRefresh {
         Err(_) => return NativeRefresh::Failed,
     };
     refresh_profile(
-        Path::new("codex"),
+        &aas_core::platform::native_agent_program("codex"),
         &profile_home(PROVIDER, account),
         &aas_core::platform::codex_home(),
         &stored,

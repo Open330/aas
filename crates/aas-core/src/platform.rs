@@ -11,6 +11,24 @@ pub fn home_dir() -> PathBuf {
     dirs::home_dir().unwrap_or_else(|| PathBuf::from("."))
 }
 
+/// Resolve a native agent command. Windows' implicit process lookup adds .exe,
+/// so package-manager launchers ending in .cmd need an explicit path.
+pub fn native_agent_program(bin: &str) -> PathBuf {
+    #[cfg(windows)]
+    if let Some(path) = std::env::var_os("PATH") {
+        let native = format!("{bin}.exe");
+        let launcher = format!("{bin}.cmd");
+        let program = std::env::split_paths(&path)
+            .filter(|dir| dir.is_absolute())
+            .flat_map(|dir| [dir.join(&native), dir.join(&launcher)])
+            .find(|candidate| candidate.is_file());
+        if let Some(program) = program {
+            return program;
+        }
+    }
+    PathBuf::from(bin)
+}
+
 /// Expand a leading `~/` or `~\` to the home directory.
 pub fn expand_home(p: &str) -> PathBuf {
     if let Some(rest) = p.strip_prefix("~/").or_else(|| p.strip_prefix("~\\")) {
