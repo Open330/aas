@@ -1,6 +1,10 @@
 [advisories]
 yanked = "deny"
 ignore = [
+    # The sole dependency path is age -> x25519-dalek -> curve25519-dalek 4.1.
+    # RustSec confirms X25519's x-only multiplication is unaffected. Our stable
+    # builds also cannot select 4.1's nightly-only AVX-512 backend.
+    { id = "RUSTSEC-2026-0620", reason = "used only via X25519, which the advisory lists as unaffected" },
     # basic-toml is used by age's compile-time translation macros via i18n-config.
     # Current i18n-config 0.4.8 still depends on it, including via age 0.12.1.
     # This advisory reports maintenance status, not a vulnerability.

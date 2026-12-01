@@ -255,6 +255,12 @@ existing matching accounts are updated, while a name already owned by another pr
 The bundle contains AAS-managed account metadata and provider credentials, not browser cookies,
 agent conversation history, or machine-specific active-account markers.
 
+On Windows x64, the PowerShell installer adds `aas.exe` to your user PATH and creates a
+fresh default state directory with access for your Windows account, SYSTEM, and administrators.
+Open a new PowerShell window and run `aas import .\backup.age` to restore an encrypted bundle
+into `%APPDATA%\aas`. Run `aas list` to check the restored accounts. The native agent CLI is
+installed separately. For a restored system profile, run `aas switch <name>` before launching it.
+
 Account names and email addresses are separate metadata. Claude long-lived token credentials
 do not expose an email through the OAuth profile API, so newly registered token-only accounts
 may show only their name. Previously saved email metadata is retained and included in bundles.

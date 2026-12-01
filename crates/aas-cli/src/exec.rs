@@ -114,8 +114,28 @@ fn shim_bin_override(recorded: Option<PathBuf>, bin: &str) -> Option<PathBuf> {
 /// `codex` to inject its hook flags) runs a second time and contributes its arguments twice —
 /// which the agent rejects: "'--dangerously-bypass-hook-trust' cannot be used multiple times".
 fn agent_program(spec: &AgentSpec) -> PathBuf {
-    shim_bin_override(std::env::var_os(SHIM_BIN_ENV).map(PathBuf::from), spec.bin)
-        .unwrap_or_else(|| PathBuf::from(spec.bin))
+    shim_bin_override(std::env::var_os(SHIM_BIN_ENV).map(PathBuf::from), spec.bin).unwrap_or_else(
+        || {
+            #[cfg(windows)]
+            if let Some(program) = windows_agent_on_path(spec.bin) {
+                return program;
+            }
+            PathBuf::from(spec.bin)
+        },
+    )
+}
+
+/// Rust's implicit executable lookup adds .exe. Package managers such as npm
+/// expose agent launchers as .cmd, so pass those paths explicitly to Command.
+#[cfg(windows)]
+fn windows_agent_on_path(bin: &str) -> Option<PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    let native = format!("{bin}.exe");
+    let launcher = format!("{bin}.cmd");
+    std::env::split_paths(&path)
+        .filter(|dir| dir.is_absolute())
+        .flat_map(|dir| [dir.join(&native), dir.join(&launcher)])
+        .find(|candidate| candidate.is_file())
 }
 
 fn agents_dir() -> PathBuf {

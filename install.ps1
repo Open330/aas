@@ -36,6 +36,7 @@ $binDir = if ($env:AAS_BIN_DIR) { $env:AAS_BIN_DIR } else { "$env:LOCALAPPDATA\P
 New-Item -ItemType Directory -Force -Path $binDir | Out-Null
 
 $tmp = New-Item -ItemType Directory -Force -Path (Join-Path $env:TEMP ("aas-" + [guid]::NewGuid()))
+$originalStateDir = $env:AAS_CONFIG_DIR
 try {
   Write-Host "Downloading $asset ..."
   $zip = Join-Path $tmp $asset
@@ -61,6 +62,26 @@ try {
   Expand-Archive -Path $zip -DestinationPath $tmp -Force
   $exe = Get-ChildItem -Path $tmp -Recurse -Filter "$bin.exe" | Select-Object -First 1
   if (-not $exe) { throw "binary '$bin.exe' not found in archive" }
+
+  # New Windows credential files inherit the permissions of the AAS state directory.
+  # Set the ACL while the directory is empty. Leave an existing store to its owner.
+  $stateBase = [Environment]::GetFolderPath([Environment+SpecialFolder]::ApplicationData)
+  $stateDir = Join-Path $stateBase "aas"
+  $legacyDir = Join-Path $stateBase "asx"
+  if (-not $env:AAS_CONFIG_DIR -and -not (Test-Path -LiteralPath $stateDir) -and
+      -not (Test-Path -LiteralPath $legacyDir)) {
+    $userSid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    $acl = [Security.AccessControl.DirectorySecurity]::new()
+    $acl.SetSecurityDescriptorSddlForm("D:P(A;OICI;FA;;;${userSid})(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)")
+    if ($PSVersionTable.PSEdition -eq "Desktop") {
+      [IO.Directory]::CreateDirectory($stateDir, $acl) | Out-Null
+    } else {
+      [IO.FileSystemAclExtensions]::CreateDirectory($acl, $stateDir) | Out-Null
+    }
+  }
+
+  # Version checks should not migrate or access the user's state.
+  $env:AAS_CONFIG_DIR = Join-Path $tmp "version-check-state"
   $destination = Join-Path $binDir "$bin.exe"
   $stage = Join-Path $binDir (".$bin." + [guid]::NewGuid() + ".tmp.exe")
   Copy-Item $exe.FullName $stage
@@ -105,6 +126,7 @@ try {
   & $destination --version
   if ($LASTEXITCODE -ne 0) { throw "installed binary failed its execution check" }
 } finally {
+  $env:AAS_CONFIG_DIR = $originalStateDir
   if ($stage -and (Test-Path $stage)) { Remove-Item $stage -Force -ErrorAction SilentlyContinue }
   Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
 }
