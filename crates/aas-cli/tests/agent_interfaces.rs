@@ -37,6 +37,56 @@ impl Drop for Fixture {
     }
 }
 
+#[test]
+fn credential_bundle_imports_from_stdin_and_exports_again() {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    let fixture = Fixture::new();
+    let credential = r#"{"OPENAI_API_KEY":"synthetic-test-key"}"#;
+    let bundle = json!({
+        "version": 1,
+        "accounts": [{
+            "provider": "codex",
+            "name": "restored",
+            "addedAt": "2026-01-01T00:00:00Z",
+            "profileType": "isolated",
+            "credential": credential
+        }]
+    });
+    let mut child = fixture
+        .command()
+        .args(["import", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(bundle.to_string().as_bytes())
+        .unwrap();
+    let imported = child.wait_with_output().unwrap();
+    assert!(imported.status.success(), "{imported:?}");
+
+    let exported = fixture
+        .command()
+        .args(["export", "--all"])
+        .output()
+        .unwrap();
+    assert!(exported.status.success(), "{exported:?}");
+    let round_trip: Value = serde_json::from_slice(&exported.stdout).unwrap();
+    let restored = round_trip["accounts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|account| account["name"] == "restored")
+        .unwrap();
+    assert_eq!(*restored, bundle["accounts"][0]);
+}
+
 #[cfg(unix)]
 #[test]
 fn shim_selection_and_status_follow_the_pinned_launcher() {
@@ -86,6 +136,36 @@ fn shim_selection_and_status_follow_the_pinned_launcher() {
         report.contains("pinned CLI is missing or not executable"),
         "{report}"
     );
+}
+
+#[cfg(windows)]
+#[test]
+fn exec_finds_npm_cmd_launcher_on_windows() {
+    let fixture = Fixture::new();
+    let npm = fixture.0.join("npm");
+    std::fs::create_dir(&npm).unwrap();
+    std::fs::write(
+        npm.join("codex.cmd"),
+        "@echo off\r\necho %CODEX_HOME%\r\necho %1\r\n",
+    )
+    .unwrap();
+    let path = std::env::join_paths(std::iter::once(npm).chain(std::env::split_paths(
+        &std::env::var_os("PATH").unwrap_or_default(),
+    )))
+    .unwrap();
+    let output = fixture
+        .command()
+        .env("PATH", path)
+        .env_remove("AAS_SHIM_BIN")
+        .args(["exec", "primary", "--", "--version"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let mut lines = stdout.lines();
+    let home = fixture.0.join("profiles").join("codex-primary");
+    assert_eq!(lines.next(), home.to_str());
+    assert_eq!(lines.next(), Some("--version"));
 }
 
 #[cfg(unix)]

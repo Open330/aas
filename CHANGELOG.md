@@ -14,6 +14,8 @@ All notable user-facing changes are recorded here. The format follows
 - Resolve the Rust forward-compatibility warning in the build-time macro used by `age`.
 - Let `aas exec` exit after an automatic account-pick timeout even while another process
   holds a usage fetch lock.
+- Restrict access to the default credential store when the Windows installer creates it.
+- Resolve npm's Windows `.cmd` launchers when running an agent with `aas exec`.
 
 ## [0.2.5] - 2026-11-23
 
