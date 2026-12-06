@@ -5,6 +5,8 @@ All notable user-facing changes are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.2.6] - 2026-12-07
+
 ### Changed
 
 - Update `age` to the latest patch release in the 0.11 series.
@@ -15,7 +17,7 @@ All notable user-facing changes are recorded here. The format follows
   limited to 120 seconds; a stream now ends only after 5 minutes without data, instead of being
   cut off 120 seconds after the request started.
 - Renew a cross-provider session's backend credential when the upstream rejects it with 401,
-  and retry the request once, instead of failing every request until the session restarts.
+  and retry the request, instead of failing every request until the session restarts.
 - Resolve the Rust forward-compatibility warning in the build-time macro used by `age`.
 - Let `aas exec` exit after an automatic account-pick timeout even while another process
   holds a usage fetch lock.
@@ -535,7 +537,8 @@ All notable user-facing changes are recorded here. The format follows
 - Hardened account storage, provider adapters, proxy authentication, retries, installers, and
   portable app packaging.
 
-[Unreleased]: https://github.com/Open330/aas/compare/v0.2.5...HEAD
+[Unreleased]: https://github.com/Open330/aas/compare/v0.2.6...HEAD
+[0.2.6]: https://github.com/Open330/aas/compare/v0.2.5...v0.2.6
 [0.2.5]: https://github.com/Open330/aas/compare/v0.2.4...v0.2.5
 [0.2.4]: https://github.com/Open330/aas/compare/v0.2.3...v0.2.4
 [0.2.3]: https://github.com/Open330/aas/compare/v0.2.2...v0.2.3
