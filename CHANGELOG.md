@@ -11,6 +11,11 @@ All notable user-facing changes are recorded here. The format follows
 
 ### Fixed
 
+- Keep long streamed responses alive through the proxy. Only the wait for response headers is
+  limited to 120 seconds; a stream now ends only after 5 minutes without data, instead of being
+  cut off 120 seconds after the request started.
+- Renew a cross-provider session's backend credential when the upstream rejects it with 401,
+  and retry the request once, instead of failing every request until the session restarts.
 - Resolve the Rust forward-compatibility warning in the build-time macro used by `age`.
 - Let `aas exec` exit after an automatic account-pick timeout even while another process
   holds a usage fetch lock.

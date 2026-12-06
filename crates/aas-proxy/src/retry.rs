@@ -80,7 +80,66 @@ pub enum UpstreamOutcome {
 }
 
 pub(crate) const MAX_RETRIES: u32 = 4;
-const PER_ATTEMPT_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// How long one attempt may take to connect and receive the response headers.
+///
+/// Only the wait for headers is bounded here. A deadline that also covered the body (as
+/// `RequestBuilder::timeout` does) cut long streams off partway through, so the body is bounded by
+/// [`STREAM_IDLE_TIMEOUT`] between reads instead.
+#[cfg(not(test))]
+pub(crate) const HEADER_TIMEOUT: Duration = Duration::from_secs(120);
+#[cfg(test)]
+pub(crate) const HEADER_TIMEOUT: Duration = Duration::from_millis(1500);
+
+/// How long the upstream may go without sending a byte once the response has started. Set on the
+/// client (`ClientBuilder::read_timeout`), so it restarts after every read and a stream may run
+/// for as long as it keeps producing.
+#[cfg(not(test))]
+pub(crate) const STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
+#[cfg(test)]
+pub(crate) const STREAM_IDLE_TIMEOUT: Duration = Duration::from_millis(1500);
+
+/// How long a buffered (error or non-event-stream) body may take to arrive in full. Unlike a
+/// relayed stream, nothing reaches the client until it is complete, so it keeps a total deadline.
+/// An error from a status that is never retried (401 among them) gets a short one, so a renewal
+/// is not held up by an upstream that sends headers and then stalls.
+#[cfg(not(test))]
+const BUFFERED_BODY_TIMEOUT: Duration = Duration::from_secs(120);
+#[cfg(test)]
+const BUFFERED_BODY_TIMEOUT: Duration = Duration::from_millis(1500);
+#[cfg(not(test))]
+const ERROR_BODY_TIMEOUT: Duration = Duration::from_secs(10);
+#[cfg(test)]
+const ERROR_BODY_TIMEOUT: Duration = Duration::from_millis(500);
+
+async fn read_buffered_body(res: reqwest::Response, status: u16) -> String {
+    let limit = if FATAL_STATUS.contains(&status) {
+        ERROR_BODY_TIMEOUT
+    } else {
+        BUFFERED_BODY_TIMEOUT
+    };
+    match tokio::time::timeout(limit, res.text()).await {
+        Ok(text) => text.unwrap_or_default(),
+        Err(_) => format!(
+            "upstream body did not complete within {}s",
+            limit.as_secs_f32()
+        ),
+    }
+}
+
+/// Send one attempt, giving up if the headers do not arrive within [`HEADER_TIMEOUT`].
+async fn send_with_header_timeout(
+    req: reqwest::RequestBuilder,
+) -> Result<reqwest::Response, String> {
+    match tokio::time::timeout(HEADER_TIMEOUT, req.send()).await {
+        Ok(Ok(res)) => Ok(res),
+        Ok(Err(error)) => Err(error.to_string()),
+        Err(_) => Err(format!(
+            "upstream sent no response headers within {}s",
+            HEADER_TIMEOUT.as_secs_f32()
+        )),
+    }
+}
 
 /// Passthrough relay fetch. Retries the same transport and status classes as
 /// [`fetch_upstream_with_retry`], but never reads the body: the response is handed back whatever
@@ -104,11 +163,11 @@ pub(crate) async fn fetch_passthrough_with_retry_budget(
         if attempt > 0 {
             tokio::time::sleep(Duration::from_millis(backoff_ms(attempt, jitter()))).await;
         }
-        let mut req = client.post(&up.url).timeout(PER_ATTEMPT_TIMEOUT);
+        let mut req = client.post(&up.url);
         for (k, v) in &up.headers {
             req = req.header(k.as_str(), v.as_str());
         }
-        match req.body(up.body.clone()).send().await {
+        match send_with_header_timeout(req.body(up.body.clone())).await {
             Ok(res) => {
                 let status = res.status().as_u16();
                 if attempt < retries && RETRYABLE_STATUS.contains(&status) {
@@ -118,7 +177,7 @@ pub(crate) async fn fetch_passthrough_with_retry_budget(
                 return Ok(res);
             }
             Err(error) => {
-                last_error = error.to_string();
+                last_error = error;
                 if attempt < retries && is_retryable_fetch_error(&last_error) {
                     continue;
                 }
@@ -156,14 +215,14 @@ pub(crate) async fn fetch_upstream_with_retry_budget(
             let ms = backoff_ms(attempt, jitter());
             tokio::time::sleep(Duration::from_millis(ms)).await;
         }
-        let mut req = client.post(&up.url).timeout(PER_ATTEMPT_TIMEOUT);
+        let mut req = client.post(&up.url);
         for (k, v) in &up.headers {
             req = req.header(k.as_str(), v.as_str());
         }
-        let res = match req.body(up.body.clone()).send().await {
+        let res = match send_with_header_timeout(req.body(up.body.clone())).await {
             Ok(r) => r,
             Err(e) => {
-                last_text = e.to_string();
+                last_text = e;
                 if !is_retryable_fetch_error(&last_text) {
                     break;
                 }
@@ -182,7 +241,7 @@ pub(crate) async fn fetch_upstream_with_retry_budget(
         if should_return_stream(ok, &ct, backend.has_is_retryable()) {
             return Ok(UpstreamOutcome::Stream(res));
         }
-        let text = res.text().await.unwrap_or_default();
+        let text = read_buffered_body(res, status).await;
         last_text = text.clone();
         let backend_retryable = backend.is_retryable(status, &text);
         match classify_body(status, backend_retryable, attempt, retries) {

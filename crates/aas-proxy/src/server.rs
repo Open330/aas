@@ -23,7 +23,7 @@ use axum::{
     Router,
 };
 use bytes::Bytes;
-use futures_util::StreamExt;
+use futures_util::{FutureExt, StreamExt};
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::sync::{
@@ -42,6 +42,17 @@ pub struct Credential {
     pub api_key: Option<String>,
 }
 
+/// Fetch a fresh copy of one of the proxy's credentials after the upstream rejected it with 401.
+///
+/// Called with the credential's position: 0 for `target_credential`, then the fallbacks in
+/// order. Returns the credential as the store holds it now (refreshing it first if it has
+/// expired), or `None` when there is nothing newer to try. Calls are serialized by the proxy.
+pub type CredentialRefresher = Arc<
+    dyn Fn(usize) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<Credential>> + Send>>
+        + Send
+        + Sync,
+>;
+
 pub struct ProxyStartOptions {
     /// frontend wire (the agent binary talks TO the proxy).
     pub source_provider: String,
@@ -54,6 +65,9 @@ pub struct ProxyStartOptions {
     pub target_endpoint: Option<String>,
     pub tmp_dir: Option<PathBuf>,
     pub port: Option<u16>,
+    /// Renews a credential the upstream rejected with 401. `None`: a 401 is returned to the agent
+    /// as is, and the session has to be restarted once the token expires.
+    pub credential_refresher: Option<CredentialRefresher>,
 }
 
 pub struct ProxyHandle {
@@ -83,8 +97,13 @@ struct ProxyState {
     backend_endpoint: Option<String>,
     agent_provider: String,
     backend_provider: String,
-    credentials: Vec<String>,
+    /// Replaced in place when [`CredentialRefresher`] renews one, so later requests use it too.
+    credentials: std::sync::RwLock<Vec<String>>,
     credential_index: AtomicUsize,
+    refresher: Option<CredentialRefresher>,
+    /// The renewal in flight for each account. OAuth refresh tokens are often single-use, so
+    /// concurrent 401s on one account share a single renewal instead of each starting one.
+    renewals: std::sync::Mutex<std::collections::HashMap<usize, PendingRenewal>>,
     failover: bool,
     client: reqwest::Client,
     auth_token: String,
@@ -102,6 +121,92 @@ fn pick_cred(c: &Credential) -> String {
     String::new()
 }
 
+/// How long a request waits for a credential renewal, including its turn behind other renewals.
+/// The renewal itself runs on as a task when a request stops waiting: it still publishes its
+/// result for later requests, and stays the one renewal of that account until it ends.
+#[cfg(not(test))]
+const RENEWAL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+#[cfg(test)]
+const RENEWAL_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(1500);
+
+type PendingRenewal =
+    futures_util::future::Shared<futures_util::future::BoxFuture<'static, Option<String>>>;
+
+impl ProxyState {
+    fn credential(&self, index: usize) -> Option<String> {
+        self.credentials
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(index)
+            .cloned()
+    }
+
+    /// A credential to retry with after `rejected` (at `index`) got a 401, or `None` to give up.
+    /// Joins the account's renewal if one is in flight, and uses an already-renewed credential
+    /// without renewing again.
+    async fn renewed_credential(self: &Arc<Self>, index: usize, rejected: &str) -> Option<String> {
+        let current = self.credential(index)?;
+        if current != rejected {
+            return Some(current);
+        }
+        let pending = self.pending_renewal(index, rejected)?;
+        tokio::time::timeout(RENEWAL_TIMEOUT, pending)
+            .await
+            .ok()
+            .flatten()
+    }
+
+    fn pending_renewal(self: &Arc<Self>, index: usize, rejected: &str) -> Option<PendingRenewal> {
+        let refresher = self.refresher.clone()?;
+        // Lock order: `renewals`, then `credentials`. The task publishes and removes its entry
+        // under `renewals` too, so a credential read here is never older than the entry state.
+        let mut renewals = self.renewals.lock().unwrap_or_else(|p| p.into_inner());
+        let current = self.credential(index)?;
+        if current != rejected {
+            return Some(futures_util::future::ready(Some(current)).boxed().shared());
+        }
+        if let Some(pending) = renewals.get(&index) {
+            return Some(pending.clone());
+        }
+        let state = Arc::clone(self);
+        let rejected = rejected.to_string();
+        let task = tokio::spawn(async move {
+            // A refresher that panics must not leave its entry behind, or every later 401 on
+            // this account would join a renewal that already failed.
+            let renewed =
+                match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| refresher(index))) {
+                    Ok(call) => std::panic::AssertUnwindSafe(call)
+                        .catch_unwind()
+                        .await
+                        .ok()
+                        .flatten(),
+                    Err(_) => None,
+                };
+            let fresh = renewed
+                .map(|c| pick_cred(&c))
+                .filter(|fresh| !fresh.is_empty() && *fresh != rejected);
+            // Publish and retire the entry in one step under `renewals`. Only this task removes
+            // the entry, and a new one is created only when none exists, so it is still ours.
+            let mut renewals = state.renewals.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(fresh) = &fresh {
+                if let Some(slot) = state
+                    .credentials
+                    .write()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .get_mut(index)
+                {
+                    *slot = fresh.clone();
+                }
+            }
+            renewals.remove(&index);
+            fresh
+        });
+        let pending: PendingRenewal = task.map(|joined| joined.ok().flatten()).boxed().shared();
+        renewals.insert(index, pending.clone());
+        Some(pending)
+    }
+}
+
 pub async fn start_proxy(options: ProxyStartOptions) -> anyhow::Result<ProxyHandle> {
     let agent_provider = options.source_provider.to_lowercase();
     let backend_provider = options.target_provider.to_lowercase();
@@ -112,7 +217,9 @@ pub async fn start_proxy(options: ProxyStartOptions) -> anyhow::Result<ProxyHand
         uuid::Uuid::new_v4().simple()
     );
 
-    let client = reqwest::Client::builder().build()?;
+    let client = reqwest::Client::builder()
+        .read_timeout(crate::retry::STREAM_IDLE_TIMEOUT)
+        .build()?;
     if !cred.is_empty() {
         let _ = refresh_backend_choices(
             &client,
@@ -135,8 +242,10 @@ pub async fn start_proxy(options: ProxyStartOptions) -> anyhow::Result<ProxyHand
         backend_endpoint: options.target_endpoint.clone(),
         agent_provider,
         backend_provider,
-        credentials,
+        credentials: std::sync::RwLock::new(credentials),
         credential_index: AtomicUsize::new(0),
+        refresher: options.credential_refresher.clone(),
+        renewals: std::sync::Mutex::new(std::collections::HashMap::new()),
         failover,
         client,
         auth_token: auth_token.clone(),
@@ -359,19 +468,30 @@ async fn handle(State(st): State<Arc<ProxyState>>, req: Request) -> Response {
     // proxy session, so subsequent requests cannot violate its Retry-After gate.
     // No CLI restart or replay after response streaming has begun.
     let retries = if st.failover { 0 } else { MAX_RETRIES };
+    // A 401 renews that account's credential and retries; a second 401 on the same account is the
+    // upstream's answer. Tracked per account, so failing over does not spend another account's
+    // renewal. A renewed credential gets a fresh retry budget.
+    let mut renewed: Vec<usize> = Vec::new();
     let outcome = loop {
         let index = st.credential_index.load(Ordering::SeqCst);
-        let Some(cred) = st.credentials.get(index) else {
+        let Some(cred) = st.credential(index) else {
             return json_response(
                 StatusCode::TOO_MANY_REQUESTS,
                 json!({ "error": { "message": "aas fallback accounts exhausted; start a new session after quota recovers" } }),
             );
         };
-        if let Some(up) = backend.passthrough(&st.agent_provider, &body_json, cred) {
+        if let Some(up) = backend.passthrough(&st.agent_provider, &body_json, &cred) {
             match fetch_passthrough_with_retry_budget(&st.client, &up, retries).await {
                 Ok(res) if st.failover && res.status().as_u16() == 429 => {
                     st.credential_index.fetch_max(index + 1, Ordering::SeqCst);
                     continue;
+                }
+                Ok(res) if res.status().as_u16() == 401 && !renewed.contains(&index) => {
+                    renewed.push(index);
+                    if st.renewed_credential(index, &cred).await.is_some() {
+                        continue;
+                    }
+                    return relay_upstream(res, request_slot);
                 }
                 Ok(res) => return relay_upstream(res, request_slot),
                 Err(e) => {
@@ -382,10 +502,18 @@ async fn handle(State(st): State<Arc<ProxyState>>, req: Request) -> Response {
                 }
             }
         }
-        let up = backend.build_request(&common, cred);
+        let up = backend.build_request(&common, &cred);
         match fetch_upstream_with_retry_budget(&st.client, &up, backend.as_ref(), retries).await {
             Ok(UpstreamOutcome::Error { status: 429, .. }) if st.failover => {
                 st.credential_index.fetch_max(index + 1, Ordering::SeqCst);
+            }
+            Ok(outcome @ UpstreamOutcome::Error { status: 401, .. })
+                if !renewed.contains(&index) =>
+            {
+                renewed.push(index);
+                if st.renewed_credential(index, &cred).await.is_none() {
+                    break outcome;
+                }
             }
             Ok(outcome) => break outcome,
             Err(e) => {

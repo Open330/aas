@@ -1054,6 +1054,7 @@ async fn transformed_upstream_requires_success_before_releasing_tool_calls() {
                 fallback_credentials: Vec::new(),
                 tmp_dir: None,
                 port: None,
+                credential_refresher: None,
             })
             .await
             .unwrap();
@@ -1115,6 +1116,7 @@ async fn server_models_and_fake_auth_routes() {
         },
         tmp_dir: None,
         port: None,
+        credential_refresher: None,
     })
     .await
     .unwrap();
@@ -1192,6 +1194,7 @@ async fn server_rejects_invalid_and_oversized_inference_bodies() {
         },
         tmp_dir: None,
         port: None,
+        credential_refresher: None,
     })
     .await
     .unwrap();
@@ -1288,6 +1291,7 @@ async fn anthropic_backend_relays_the_request_instead_of_translating_it() {
         },
         tmp_dir: None,
         port: None,
+        credential_refresher: None,
     })
     .await
     .unwrap();
@@ -1382,6 +1386,7 @@ async fn anthropic_backend_relays_an_upstream_error_verbatim() {
         },
         tmp_dir: None,
         port: None,
+        credential_refresher: None,
     })
     .await
     .unwrap();
@@ -1527,6 +1532,7 @@ async fn fallback_is_bounded_sticky_and_only_for_http_429() {
                 }],
                 tmp_dir: None,
                 port: None,
+                credential_refresher: None,
             })
             .await
             .unwrap();
@@ -1563,4 +1569,493 @@ async fn fallback_is_bounded_sticky_and_only_for_http_429() {
             upstream.abort();
         }
     }
+}
+
+// --- Upstream lifetimes: long streams and expiring credentials (issue #20) ---
+
+async fn serve_upstream(app: axum::Router) -> (String, tokio::task::JoinHandle<()>) {
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .unwrap();
+    let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+    let join = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    (base, join)
+}
+
+/// An Anthropic-style upstream that streams `events` SSE events, waiting `gaps[i]` before each.
+fn slow_stream_upstream(gaps: Vec<std::time::Duration>) -> axum::Router {
+    use axum::{body::Body, response::Response, routing::post, Router};
+    Router::new()
+        .route(
+            "/v1/models",
+            axum::routing::get(|| async { axum::http::StatusCode::NOT_FOUND }),
+        )
+        .route(
+            "/v1/messages",
+            post(move || {
+                let gaps = gaps.clone();
+                async move {
+                    let stream = futures_util::stream::unfold(0usize, move |i| {
+                        let gaps = gaps.clone();
+                        async move {
+                            let gap = *gaps.get(i)?;
+                            tokio::time::sleep(gap).await;
+                            let event = format!("event: ping\ndata: {{\"n\":{i}}}\n\n");
+                            Some((Ok::<_, std::io::Error>(event), i + 1))
+                        }
+                    });
+                    Response::builder()
+                        .header(axum::http::header::CONTENT_TYPE, "text/event-stream")
+                        .body(Body::from_stream(stream))
+                        .unwrap()
+                }
+            }),
+        )
+}
+
+async fn kimi_proxy(
+    base: &str,
+    credential_refresher: Option<crate::server::CredentialRefresher>,
+) -> crate::server::ProxyHandle {
+    use crate::server::{start_proxy, Credential, ProxyStartOptions};
+    start_proxy(ProxyStartOptions {
+        fallback_credentials: Vec::new(),
+        source_provider: "claude".into(),
+        target_provider: "kimi".into(),
+        target_endpoint: Some(base.to_string()),
+        target_credential: Credential {
+            raw: Some("sk-stale".into()),
+            api_key: None,
+        },
+        tmp_dir: None,
+        port: None,
+        credential_refresher,
+    })
+    .await
+    .unwrap()
+}
+
+async fn post_messages(handle: &crate::server::ProxyHandle) -> reqwest::Response {
+    reqwest::Client::new()
+        .post(format!("{}/v1/messages", handle.url))
+        .header(
+            reqwest::header::AUTHORIZATION,
+            format!("Bearer {}", handle.auth_token),
+        )
+        .json(&json!({
+            "model": "kimi-k2-turbo-preview",
+            "messages": [{"role": "user", "content": "hi"}],
+            "stream": true
+        }))
+        .send()
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_stream_that_outlasts_the_header_timeout_is_relayed_whole() {
+    use crate::retry::{HEADER_TIMEOUT, STREAM_IDLE_TIMEOUT};
+    // Each gap stays under the idle timeout; together they run well past the header timeout,
+    // which used to bound the whole body.
+    let gap = STREAM_IDLE_TIMEOUT / 4;
+    let events = (HEADER_TIMEOUT.as_millis() / gap.as_millis()) as usize * 2 + 2;
+    let (base, upstream) = serve_upstream(slow_stream_upstream(vec![gap; events])).await;
+    let handle = kimi_proxy(&base, None).await;
+
+    let started = std::time::Instant::now();
+    let res = post_messages(&handle).await;
+    assert_eq!(res.status(), reqwest::StatusCode::OK);
+    let body = res.text().await.expect("the stream finishes cleanly");
+    assert!(started.elapsed() > HEADER_TIMEOUT);
+    assert_eq!(body.matches("event: ping").count(), events, "{body}");
+
+    handle.stop().await;
+    upstream.abort();
+}
+
+#[tokio::test]
+async fn an_upstream_that_goes_quiet_mid_stream_is_cut_off() {
+    use crate::retry::STREAM_IDLE_TIMEOUT;
+    use futures_util::StreamExt;
+    let stall = STREAM_IDLE_TIMEOUT * 4;
+    let (base, upstream) =
+        serve_upstream(slow_stream_upstream(vec![std::time::Duration::ZERO, stall])).await;
+    let handle = kimi_proxy(&base, None).await;
+
+    let started = std::time::Instant::now();
+    let res = post_messages(&handle).await;
+    assert_eq!(res.status(), reqwest::StatusCode::OK);
+    // Keep what arrived before the relay ended, so an early disconnect cannot pass for a timeout.
+    let mut body = String::new();
+    let mut chunks = res.bytes_stream();
+    while let Some(Ok(chunk)) = chunks.next().await {
+        body.push_str(&String::from_utf8_lossy(&chunk));
+    }
+    let elapsed = started.elapsed();
+    assert!(
+        body.contains("\"n\":0"),
+        "the first event is relayed: {body}"
+    );
+    assert!(!body.contains("\"n\":1"), "{body}");
+    assert!(
+        elapsed >= STREAM_IDLE_TIMEOUT && elapsed < stall,
+        "the idle timeout ends the relay instead of waiting out the stall ({elapsed:?})"
+    );
+
+    handle.stop().await;
+    upstream.abort();
+}
+
+/// An upstream that accepts only `Bearer sk-fresh` and counts the requests it rejected.
+fn credential_checking_upstream(
+    rejected: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+) -> axum::Router {
+    use axum::{http::HeaderMap, routing::post, Router};
+    Router::new()
+        .route(
+            "/v1/models",
+            axum::routing::get(|| async { axum::http::StatusCode::NOT_FOUND }),
+        )
+        .route(
+            "/v1/messages",
+            post(move |headers: HeaderMap| {
+                let rejected = rejected.clone();
+                async move {
+                    let auth = headers
+                        .get(axum::http::header::AUTHORIZATION)
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("");
+                    if auth == "Bearer sk-fresh" {
+                        (
+                            axum::http::StatusCode::OK,
+                            [(axum::http::header::CONTENT_TYPE, "text/event-stream")],
+                            "event: message_stop\ndata: {}\n\n",
+                        )
+                    } else {
+                        rejected.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        (
+                            axum::http::StatusCode::UNAUTHORIZED,
+                            [(axum::http::header::CONTENT_TYPE, "application/json")],
+                            "{\"error\":\"expired\"}",
+                        )
+                    }
+                }
+            }),
+        )
+}
+
+#[tokio::test]
+async fn a_401_renews_the_credential_once_and_later_requests_keep_it() {
+    use crate::server::{Credential, CredentialRefresher};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let rejected = std::sync::Arc::new(AtomicUsize::new(0));
+    let (base, upstream) = serve_upstream(credential_checking_upstream(rejected.clone())).await;
+    let renewals = std::sync::Arc::new(AtomicUsize::new(0));
+    let counter = renewals.clone();
+    let refresher: CredentialRefresher = std::sync::Arc::new(move |index| {
+        assert_eq!(index, 0);
+        counter.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async {
+            Some(Credential {
+                raw: Some("sk-fresh".into()),
+                api_key: None,
+            })
+        })
+    });
+    let handle = kimi_proxy(&base, Some(refresher)).await;
+
+    for _ in 0..3 {
+        let res = post_messages(&handle).await;
+        assert_eq!(res.status(), reqwest::StatusCode::OK);
+        assert!(res.text().await.unwrap().contains("message_stop"));
+    }
+    assert_eq!(
+        rejected.load(Ordering::SeqCst),
+        1,
+        "only the first request hit the stale token"
+    );
+    assert_eq!(
+        renewals.load(Ordering::SeqCst),
+        1,
+        "renewed once, then reused"
+    );
+
+    handle.stop().await;
+    upstream.abort();
+}
+
+#[tokio::test]
+async fn a_401_is_returned_when_there_is_nothing_newer() {
+    use crate::server::{Credential, CredentialRefresher};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let rejected = std::sync::Arc::new(AtomicUsize::new(0));
+    let (base, upstream) = serve_upstream(credential_checking_upstream(rejected.clone())).await;
+    // The store still holds the same token the upstream rejected.
+    let refresher: CredentialRefresher = std::sync::Arc::new(|_| {
+        Box::pin(async {
+            Some(Credential {
+                raw: Some("sk-stale".into()),
+                api_key: None,
+            })
+        })
+    });
+    let handle = kimi_proxy(&base, Some(refresher)).await;
+    let res = post_messages(&handle).await;
+    assert_eq!(res.status(), reqwest::StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        rejected.load(Ordering::SeqCst),
+        1,
+        "no retry with the same token"
+    );
+
+    // Without a refresher the 401 goes straight back, as before.
+    let plain = kimi_proxy(&base, None).await;
+    assert_eq!(
+        post_messages(&plain).await.status(),
+        reqwest::StatusCode::UNAUTHORIZED
+    );
+
+    handle.stop().await;
+    plain.stop().await;
+    upstream.abort();
+}
+
+/// An upstream for `/v1/messages` that answers by bearer token: 200 for the listed good tokens,
+/// 429 for the rate-limited ones, 401 otherwise.
+fn token_upstream(ok: &'static [&'static str], limited: &'static [&'static str]) -> axum::Router {
+    use axum::{http::HeaderMap, routing::post, Router};
+    Router::new()
+        .route(
+            "/v1/models",
+            axum::routing::get(|| async { axum::http::StatusCode::NOT_FOUND }),
+        )
+        .route(
+            "/v1/messages",
+            post(move |headers: HeaderMap| async move {
+                let token = headers
+                    .get(axum::http::header::AUTHORIZATION)
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|v| v.strip_prefix("Bearer "))
+                    .unwrap_or("")
+                    .to_string();
+                let status = if ok.contains(&token.as_str()) {
+                    axum::http::StatusCode::OK
+                } else if limited.contains(&token.as_str()) {
+                    axum::http::StatusCode::TOO_MANY_REQUESTS
+                } else {
+                    axum::http::StatusCode::UNAUTHORIZED
+                };
+                (
+                    status,
+                    [(axum::http::header::CONTENT_TYPE, "text/event-stream")],
+                    "data: {\"type\":\"message_stop\"}\n\n",
+                )
+            }),
+        )
+}
+
+fn map_refresher(
+    fresh: &'static [&'static str],
+    calls: std::sync::Arc<std::sync::Mutex<Vec<usize>>>,
+) -> crate::server::CredentialRefresher {
+    std::sync::Arc::new(move |index| {
+        calls.lock().unwrap().push(index);
+        let token = fresh.get(index).copied();
+        Box::pin(async move {
+            token.map(|t| crate::server::Credential {
+                raw: Some(t.into()),
+                api_key: None,
+            })
+        })
+    })
+}
+
+#[tokio::test]
+async fn a_translated_request_renews_on_401_too() {
+    use crate::server::{start_proxy, Credential, ProxyStartOptions};
+    let (base, upstream) = serve_upstream(token_upstream(&["sk-fresh"], &[])).await;
+    let calls = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let proxy = start_proxy(ProxyStartOptions {
+        source_provider: "grok".into(),
+        target_provider: "kimi".into(),
+        target_endpoint: Some(base),
+        target_credential: Credential {
+            raw: Some("sk-stale".into()),
+            api_key: None,
+        },
+        fallback_credentials: Vec::new(),
+        tmp_dir: None,
+        port: None,
+        credential_refresher: Some(map_refresher(&["sk-fresh"], calls.clone())),
+    })
+    .await
+    .unwrap();
+    let res = reqwest::Client::new()
+        .post(format!("{}/v1/chat/completions", proxy.url))
+        .bearer_auth(&proxy.auth_token)
+        .json(&json!({"model": "kimi-k2", "stream": true, "messages": [{"role": "user", "content": "hi"}]}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), reqwest::StatusCode::OK);
+    assert!(res.text().await.unwrap().contains("[DONE]"));
+    assert_eq!(*calls.lock().unwrap(), vec![0]);
+    proxy.stop().await;
+    upstream.abort();
+}
+
+#[tokio::test]
+async fn failing_over_does_not_spend_the_next_accounts_renewal() {
+    use crate::server::{start_proxy, Credential, ProxyStartOptions};
+    // Primary: expired, and rate-limited once renewed. Fallback: expired, fine once renewed.
+    let (base, upstream) = serve_upstream(token_upstream(&["sk-b-fresh"], &["sk-a-fresh"])).await;
+    let calls = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let proxy = start_proxy(ProxyStartOptions {
+        source_provider: "claude".into(),
+        target_provider: "kimi".into(),
+        target_endpoint: Some(base),
+        target_credential: Credential {
+            raw: Some("sk-a".into()),
+            api_key: None,
+        },
+        fallback_credentials: vec![Credential {
+            raw: Some("sk-b".into()),
+            api_key: None,
+        }],
+        tmp_dir: None,
+        port: None,
+        credential_refresher: Some(map_refresher(&["sk-a-fresh", "sk-b-fresh"], calls.clone())),
+    })
+    .await
+    .unwrap();
+    let res = post_messages(&proxy).await;
+    assert_eq!(res.status(), reqwest::StatusCode::OK);
+    assert_eq!(*calls.lock().unwrap(), vec![0, 1]);
+    proxy.stop().await;
+    upstream.abort();
+}
+
+#[tokio::test]
+async fn a_stuck_renewal_returns_the_401_instead_of_holding_the_request() {
+    use crate::server::{start_proxy, Credential, CredentialRefresher, ProxyStartOptions};
+    let (base, upstream) = serve_upstream(token_upstream(&["sk-fresh"], &[])).await;
+    let refresher: CredentialRefresher = std::sync::Arc::new(|_| {
+        Box::pin(async {
+            tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
+            None
+        })
+    });
+    let proxy = start_proxy(ProxyStartOptions {
+        source_provider: "claude".into(),
+        target_provider: "kimi".into(),
+        target_endpoint: Some(base),
+        target_credential: Credential {
+            raw: Some("sk-stale".into()),
+            api_key: None,
+        },
+        fallback_credentials: Vec::new(),
+        tmp_dir: None,
+        port: None,
+        credential_refresher: Some(refresher),
+    })
+    .await
+    .unwrap();
+    let started = std::time::Instant::now();
+    let res = post_messages(&proxy).await;
+    assert_eq!(res.status(), reqwest::StatusCode::UNAUTHORIZED);
+    assert!(started.elapsed() < std::time::Duration::from_secs(10));
+    proxy.stop().await;
+    upstream.abort();
+}
+
+fn counting_slow_refresher(
+    delay: std::time::Duration,
+    calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+) -> crate::server::CredentialRefresher {
+    std::sync::Arc::new(move |_| {
+        calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Box::pin(async move {
+            tokio::time::sleep(delay).await;
+            Some(crate::server::Credential {
+                raw: Some("sk-fresh".into()),
+                api_key: None,
+            })
+        })
+    })
+}
+
+#[tokio::test]
+async fn concurrent_401s_share_one_renewal() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let (base, upstream) = serve_upstream(token_upstream(&["sk-fresh"], &[])).await;
+    let calls = std::sync::Arc::new(AtomicUsize::new(0));
+    let proxy = kimi_proxy(
+        &base,
+        Some(counting_slow_refresher(
+            std::time::Duration::from_millis(300),
+            calls.clone(),
+        )),
+    )
+    .await;
+    let results = futures_util::future::join_all((0..5).map(|_| post_messages(&proxy))).await;
+    for res in results {
+        assert_eq!(res.status(), reqwest::StatusCode::OK);
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    proxy.stop().await;
+    upstream.abort();
+}
+
+#[tokio::test]
+async fn a_renewal_that_finishes_after_the_request_gave_up_is_still_used() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let (base, upstream) = serve_upstream(token_upstream(&["sk-fresh"], &[])).await;
+    let calls = std::sync::Arc::new(AtomicUsize::new(0));
+    let slow = std::time::Duration::from_millis(2500); // longer than the test RENEWAL_TIMEOUT
+    let proxy = kimi_proxy(&base, Some(counting_slow_refresher(slow, calls.clone()))).await;
+
+    // The first request stops waiting and returns the 401; a second one during the renewal joins
+    // it instead of starting another.
+    let first = post_messages(&proxy).await;
+    assert_eq!(first.status(), reqwest::StatusCode::UNAUTHORIZED);
+    tokio::time::sleep(slow).await;
+    let later = post_messages(&proxy).await;
+    assert_eq!(later.status(), reqwest::StatusCode::OK);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    proxy.stop().await;
+    upstream.abort();
+}
+
+#[tokio::test]
+async fn a_refresher_that_panics_does_not_block_later_renewals() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let (base, upstream) = serve_upstream(token_upstream(&["sk-fresh"], &[])).await;
+    let calls = std::sync::Arc::new(AtomicUsize::new(0));
+    let counter = calls.clone();
+    let refresher: crate::server::CredentialRefresher = std::sync::Arc::new(move |_| {
+        let first = counter.fetch_add(1, Ordering::SeqCst) == 0;
+        Box::pin(async move {
+            if first {
+                panic!("refresher failed");
+            }
+            Some(crate::server::Credential {
+                raw: Some("sk-fresh".into()),
+                api_key: None,
+            })
+        })
+    });
+    let proxy = kimi_proxy(&base, Some(refresher)).await;
+    assert_eq!(
+        post_messages(&proxy).await.status(),
+        reqwest::StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        post_messages(&proxy).await.status(),
+        reqwest::StatusCode::OK
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    proxy.stop().await;
+    upstream.abort();
 }
