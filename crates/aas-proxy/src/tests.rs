@@ -2027,3 +2027,35 @@ async fn a_renewal_that_finishes_after_the_request_gave_up_is_still_used() {
     proxy.stop().await;
     upstream.abort();
 }
+
+#[tokio::test]
+async fn a_refresher_that_panics_does_not_block_later_renewals() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let (base, upstream) = serve_upstream(token_upstream(&["sk-fresh"], &[])).await;
+    let calls = std::sync::Arc::new(AtomicUsize::new(0));
+    let counter = calls.clone();
+    let refresher: crate::server::CredentialRefresher = std::sync::Arc::new(move |_| {
+        let first = counter.fetch_add(1, Ordering::SeqCst) == 0;
+        Box::pin(async move {
+            if first {
+                panic!("refresher failed");
+            }
+            Some(crate::server::Credential {
+                raw: Some("sk-fresh".into()),
+                api_key: None,
+            })
+        })
+    });
+    let proxy = kimi_proxy(&base, Some(refresher)).await;
+    assert_eq!(
+        post_messages(&proxy).await.status(),
+        reqwest::StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        post_messages(&proxy).await.status(),
+        reqwest::StatusCode::OK
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    proxy.stop().await;
+    upstream.abort();
+}

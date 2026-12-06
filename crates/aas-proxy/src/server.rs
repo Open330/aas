@@ -158,17 +158,36 @@ impl ProxyState {
 
     fn pending_renewal(self: &Arc<Self>, index: usize, rejected: &str) -> Option<PendingRenewal> {
         let refresher = self.refresher.clone()?;
+        // Lock order: `renewals`, then `credentials`. The task publishes and removes its entry
+        // under `renewals` too, so a credential read here is never older than the entry state.
         let mut renewals = self.renewals.lock().unwrap_or_else(|p| p.into_inner());
+        let current = self.credential(index)?;
+        if current != rejected {
+            return Some(futures_util::future::ready(Some(current)).boxed().shared());
+        }
         if let Some(pending) = renewals.get(&index) {
             return Some(pending.clone());
         }
         let state = Arc::clone(self);
         let rejected = rejected.to_string();
         let task = tokio::spawn(async move {
-            let fresh = refresher(index)
-                .await
+            // A refresher that panics must not leave its entry behind, or every later 401 on
+            // this account would join a renewal that already failed.
+            let renewed =
+                match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| refresher(index))) {
+                    Ok(call) => std::panic::AssertUnwindSafe(call)
+                        .catch_unwind()
+                        .await
+                        .ok()
+                        .flatten(),
+                    Err(_) => None,
+                };
+            let fresh = renewed
                 .map(|c| pick_cred(&c))
                 .filter(|fresh| !fresh.is_empty() && *fresh != rejected);
+            // Publish and retire the entry in one step under `renewals`. Only this task removes
+            // the entry, and a new one is created only when none exists, so it is still ours.
+            let mut renewals = state.renewals.lock().unwrap_or_else(|p| p.into_inner());
             if let Some(fresh) = &fresh {
                 if let Some(slot) = state
                     .credentials
@@ -179,13 +198,7 @@ impl ProxyState {
                     *slot = fresh.clone();
                 }
             }
-            // Only this task removes the entry, and a new one is created only when none exists,
-            // so the entry is still ours. Published first, so a later 401 sees the new credential.
-            state
-                .renewals
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .remove(&index);
+            renewals.remove(&index);
             fresh
         });
         let pending: PendingRenewal = task.map(|joined| joined.ok().flatten()).boxed().shared();
