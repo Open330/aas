@@ -23,7 +23,7 @@ use axum::{
     Router,
 };
 use bytes::Bytes;
-use futures_util::StreamExt;
+use futures_util::{FutureExt, StreamExt};
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::sync::{
@@ -101,9 +101,9 @@ struct ProxyState {
     credentials: std::sync::RwLock<Vec<String>>,
     credential_index: AtomicUsize,
     refresher: Option<CredentialRefresher>,
-    /// One renewal at a time: OAuth refresh tokens are often single-use, so concurrent 401s
-    /// must not each spend one.
-    refresh_lock: tokio::sync::Mutex<()>,
+    /// The renewal in flight for each account. OAuth refresh tokens are often single-use, so
+    /// concurrent 401s on one account share a single renewal instead of each starting one.
+    renewals: std::sync::Mutex<std::collections::HashMap<usize, PendingRenewal>>,
     failover: bool,
     client: reqwest::Client,
     auth_token: String,
@@ -122,12 +122,15 @@ fn pick_cred(c: &Credential) -> String {
 }
 
 /// How long a request waits for a credential renewal, including its turn behind other renewals.
-/// A provider refresh that has started is left to finish and store its result; the request just
-/// stops waiting and returns the 401.
+/// The renewal itself runs on as a task when a request stops waiting: it still publishes its
+/// result for later requests, and stays the one renewal of that account until it ends.
 #[cfg(not(test))]
 const RENEWAL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 #[cfg(test)]
 const RENEWAL_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(1500);
+
+type PendingRenewal =
+    futures_util::future::Shared<futures_util::future::BoxFuture<'static, Option<String>>>;
 
 impl ProxyState {
     fn credential(&self, index: usize) -> Option<String> {
@@ -139,37 +142,55 @@ impl ProxyState {
     }
 
     /// A credential to retry with after `rejected` (at `index`) got a 401, or `None` to give up.
-    /// If another request already renewed it, that copy is used without renewing again.
-    async fn renewed_credential(&self, index: usize, rejected: &str) -> Option<String> {
-        tokio::time::timeout(RENEWAL_TIMEOUT, self.renew(index, rejected))
+    /// Joins the account's renewal if one is in flight, and uses an already-renewed credential
+    /// without renewing again.
+    async fn renewed_credential(self: &Arc<Self>, index: usize, rejected: &str) -> Option<String> {
+        let current = self.credential(index)?;
+        if current != rejected {
+            return Some(current);
+        }
+        let pending = self.pending_renewal(index, rejected)?;
+        tokio::time::timeout(RENEWAL_TIMEOUT, pending)
             .await
             .ok()
             .flatten()
     }
 
-    async fn renew(&self, index: usize, rejected: &str) -> Option<String> {
-        let refresher = self.refresher.as_ref()?;
-        let _one_at_a_time = self.refresh_lock.lock().await;
-        let current = self.credential(index)?;
-        if current != rejected {
-            return Some(current);
+    fn pending_renewal(self: &Arc<Self>, index: usize, rejected: &str) -> Option<PendingRenewal> {
+        let refresher = self.refresher.clone()?;
+        let mut renewals = self.renewals.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(pending) = renewals.get(&index) {
+            return Some(pending.clone());
         }
-        // Spawned so that a refresh already talking to the provider completes (and stores the
-        // rotated token) even if this request stops waiting for it.
-        let fresh = tokio::spawn(refresher(index)).await.ok()??;
-        let fresh = pick_cred(&fresh);
-        if fresh.is_empty() || fresh == rejected {
-            return None;
-        }
-        if let Some(slot) = self
-            .credentials
-            .write()
-            .unwrap_or_else(|p| p.into_inner())
-            .get_mut(index)
-        {
-            *slot = fresh.clone();
-        }
-        Some(fresh)
+        let state = Arc::clone(self);
+        let rejected = rejected.to_string();
+        let task = tokio::spawn(async move {
+            let fresh = refresher(index)
+                .await
+                .map(|c| pick_cred(&c))
+                .filter(|fresh| !fresh.is_empty() && *fresh != rejected);
+            if let Some(fresh) = &fresh {
+                if let Some(slot) = state
+                    .credentials
+                    .write()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .get_mut(index)
+                {
+                    *slot = fresh.clone();
+                }
+            }
+            // Only this task removes the entry, and a new one is created only when none exists,
+            // so the entry is still ours. Published first, so a later 401 sees the new credential.
+            state
+                .renewals
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .remove(&index);
+            fresh
+        });
+        let pending: PendingRenewal = task.map(|joined| joined.ok().flatten()).boxed().shared();
+        renewals.insert(index, pending.clone());
+        Some(pending)
     }
 }
 
@@ -211,7 +232,7 @@ pub async fn start_proxy(options: ProxyStartOptions) -> anyhow::Result<ProxyHand
         credentials: std::sync::RwLock::new(credentials),
         credential_index: AtomicUsize::new(0),
         refresher: options.credential_refresher.clone(),
-        refresh_lock: tokio::sync::Mutex::new(()),
+        renewals: std::sync::Mutex::new(std::collections::HashMap::new()),
         failover,
         client,
         auth_token: auth_token.clone(),

@@ -1969,3 +1969,61 @@ async fn a_stuck_renewal_returns_the_401_instead_of_holding_the_request() {
     proxy.stop().await;
     upstream.abort();
 }
+
+fn counting_slow_refresher(
+    delay: std::time::Duration,
+    calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+) -> crate::server::CredentialRefresher {
+    std::sync::Arc::new(move |_| {
+        calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Box::pin(async move {
+            tokio::time::sleep(delay).await;
+            Some(crate::server::Credential {
+                raw: Some("sk-fresh".into()),
+                api_key: None,
+            })
+        })
+    })
+}
+
+#[tokio::test]
+async fn concurrent_401s_share_one_renewal() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let (base, upstream) = serve_upstream(token_upstream(&["sk-fresh"], &[])).await;
+    let calls = std::sync::Arc::new(AtomicUsize::new(0));
+    let proxy = kimi_proxy(
+        &base,
+        Some(counting_slow_refresher(
+            std::time::Duration::from_millis(300),
+            calls.clone(),
+        )),
+    )
+    .await;
+    let results = futures_util::future::join_all((0..5).map(|_| post_messages(&proxy))).await;
+    for res in results {
+        assert_eq!(res.status(), reqwest::StatusCode::OK);
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    proxy.stop().await;
+    upstream.abort();
+}
+
+#[tokio::test]
+async fn a_renewal_that_finishes_after_the_request_gave_up_is_still_used() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let (base, upstream) = serve_upstream(token_upstream(&["sk-fresh"], &[])).await;
+    let calls = std::sync::Arc::new(AtomicUsize::new(0));
+    let slow = std::time::Duration::from_millis(2500); // longer than the test RENEWAL_TIMEOUT
+    let proxy = kimi_proxy(&base, Some(counting_slow_refresher(slow, calls.clone()))).await;
+
+    // The first request stops waiting and returns the 401; a second one during the renewal joins
+    // it instead of starting another.
+    let first = post_messages(&proxy).await;
+    assert_eq!(first.status(), reqwest::StatusCode::UNAUTHORIZED);
+    tokio::time::sleep(slow).await;
+    let later = post_messages(&proxy).await;
+    assert_eq!(later.status(), reqwest::StatusCode::OK);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    proxy.stop().await;
+    upstream.abort();
+}
