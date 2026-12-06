@@ -19,7 +19,7 @@ pub mod types;
 
 pub use inject::inject_proxy_endpoint;
 pub use models::{backend_choices, BackendChoice};
-pub use server::{start_proxy, Credential, ProxyHandle, ProxyStartOptions};
+pub use server::{start_proxy, Credential, CredentialRefresher, ProxyHandle, ProxyStartOptions};
 
 #[cfg(test)]
 mod tests;

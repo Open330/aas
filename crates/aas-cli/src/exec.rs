@@ -11,11 +11,36 @@ use aas_core::naming::{
 use aas_core::store::AccountStore;
 use aas_core::{codex_hooks, platform, secure_store, share};
 use aas_providers::get_adapter;
-use aas_proxy::{inject_proxy_endpoint, start_proxy, Credential, ProxyStartOptions};
+use aas_proxy::{
+    inject_proxy_endpoint, start_proxy, Credential, CredentialRefresher, ProxyStartOptions,
+};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 mod codex_daemon;
+
+/// Lets the proxy renew a credential the upstream rejected with 401 mid-session. `accounts` are in
+/// the proxy's credential order: the target account, then the fallbacks.
+///
+/// The stored credential is refreshed if it has expired (under the provider's lifecycle lock, so
+/// other aas processes do not refresh it at the same time) and then read back, which also picks up
+/// a token another process rotated since this session started.
+fn store_refresher(provider: String, accounts: Vec<String>) -> CredentialRefresher {
+    std::sync::Arc::new(move |index| {
+        let provider = provider.clone();
+        let account = accounts.get(index).cloned();
+        Box::pin(async move {
+            let account = account?;
+            if let Some(adapter) = get_adapter(&provider) {
+                let _ = adapter.refresh_if_expired(&account).await;
+            }
+            secure_store::get_secret(&provider, &account).map(|raw| Credential {
+                raw: Some(raw),
+                api_key: None,
+            })
+        })
+    })
+}
 
 fn check_refresh(
     outcome: Option<aas_providers::RefreshOutcome>,
@@ -467,6 +492,7 @@ pub async fn cmd_exec(store: &AccountStore, name: &str, rest: &[String]) -> anyh
     };
 
     let mut fallback_credentials = Vec::new();
+    let mut fallback_names = Vec::new();
     let mut seen = std::collections::HashSet::from([acct.name.clone()]);
     for name in &exec_args.fallback {
         let candidate = store
@@ -489,6 +515,7 @@ pub async fn cmd_exec(store: &AccountStore, name: &str, rest: &[String]) -> anyh
             raw: Some(raw),
             api_key: None,
         });
+        fallback_names.push(candidate.name.clone());
     }
     let use_proxy = is_cross || !fallback_credentials.is_empty();
     if use_proxy && aas_proxy::adapters::pick_backend(&profile_provider, acct.endpoint()).is_none()
@@ -595,6 +622,12 @@ pub async fn cmd_exec(store: &AccountStore, name: &str, rest: &[String]) -> anyh
             target_endpoint,
             tmp_dir: Some(home.clone()),
             port: None,
+            credential_refresher: Some(store_refresher(
+                profile_provider.clone(),
+                std::iter::once(account_name.clone())
+                    .chain(fallback_names)
+                    .collect(),
+            )),
         })
         .await?;
         inject_proxy_endpoint(
@@ -715,6 +748,10 @@ pub async fn cmd_proxy(store: &AccountStore, name: &str, frontend: &str) -> anyh
         target_endpoint: account_endpoint(store, &backend_provider, &acct.name)?,
         tmp_dir: None,
         port: None,
+        credential_refresher: Some(store_refresher(
+            backend_provider.clone(),
+            vec![acct.name.clone()],
+        )),
     })
     .await?;
 

@@ -42,6 +42,17 @@ pub struct Credential {
     pub api_key: Option<String>,
 }
 
+/// Fetch a fresh copy of one of the proxy's credentials after the upstream rejected it with 401.
+///
+/// Called with the credential's position: 0 for `target_credential`, then the fallbacks in
+/// order. Returns the credential as the store holds it now (refreshing it first if it has
+/// expired), or `None` when there is nothing newer to try. Calls are serialized by the proxy.
+pub type CredentialRefresher = Arc<
+    dyn Fn(usize) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<Credential>> + Send>>
+        + Send
+        + Sync,
+>;
+
 pub struct ProxyStartOptions {
     /// frontend wire (the agent binary talks TO the proxy).
     pub source_provider: String,
@@ -54,6 +65,9 @@ pub struct ProxyStartOptions {
     pub target_endpoint: Option<String>,
     pub tmp_dir: Option<PathBuf>,
     pub port: Option<u16>,
+    /// Renews a credential the upstream rejected with 401. `None`: a 401 is returned to the agent
+    /// as is, and the session has to be restarted once the token expires.
+    pub credential_refresher: Option<CredentialRefresher>,
 }
 
 pub struct ProxyHandle {
@@ -83,8 +97,13 @@ struct ProxyState {
     backend_endpoint: Option<String>,
     agent_provider: String,
     backend_provider: String,
-    credentials: Vec<String>,
+    /// Replaced in place when [`CredentialRefresher`] renews one, so later requests use it too.
+    credentials: std::sync::RwLock<Vec<String>>,
     credential_index: AtomicUsize,
+    refresher: Option<CredentialRefresher>,
+    /// One renewal at a time: OAuth refresh tokens are often single-use, so concurrent 401s
+    /// must not each spend one.
+    refresh_lock: tokio::sync::Mutex<()>,
     failover: bool,
     client: reqwest::Client,
     auth_token: String,
@@ -102,6 +121,40 @@ fn pick_cred(c: &Credential) -> String {
     String::new()
 }
 
+impl ProxyState {
+    fn credential(&self, index: usize) -> Option<String> {
+        self.credentials
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(index)
+            .cloned()
+    }
+
+    /// A credential to retry with after `rejected` (at `index`) got a 401, or `None` to give up.
+    /// If another request already renewed it, that copy is used without renewing again.
+    async fn renewed_credential(&self, index: usize, rejected: &str) -> Option<String> {
+        let refresher = self.refresher.as_ref()?;
+        let _one_at_a_time = self.refresh_lock.lock().await;
+        let current = self.credential(index)?;
+        if current != rejected {
+            return Some(current);
+        }
+        let fresh = pick_cred(&refresher(index).await?);
+        if fresh.is_empty() || fresh == rejected {
+            return None;
+        }
+        if let Some(slot) = self
+            .credentials
+            .write()
+            .unwrap_or_else(|p| p.into_inner())
+            .get_mut(index)
+        {
+            *slot = fresh.clone();
+        }
+        Some(fresh)
+    }
+}
+
 pub async fn start_proxy(options: ProxyStartOptions) -> anyhow::Result<ProxyHandle> {
     let agent_provider = options.source_provider.to_lowercase();
     let backend_provider = options.target_provider.to_lowercase();
@@ -112,7 +165,9 @@ pub async fn start_proxy(options: ProxyStartOptions) -> anyhow::Result<ProxyHand
         uuid::Uuid::new_v4().simple()
     );
 
-    let client = reqwest::Client::builder().build()?;
+    let client = reqwest::Client::builder()
+        .read_timeout(crate::retry::STREAM_IDLE_TIMEOUT)
+        .build()?;
     if !cred.is_empty() {
         let _ = refresh_backend_choices(
             &client,
@@ -135,8 +190,10 @@ pub async fn start_proxy(options: ProxyStartOptions) -> anyhow::Result<ProxyHand
         backend_endpoint: options.target_endpoint.clone(),
         agent_provider,
         backend_provider,
-        credentials,
+        credentials: std::sync::RwLock::new(credentials),
         credential_index: AtomicUsize::new(0),
+        refresher: options.credential_refresher.clone(),
+        refresh_lock: tokio::sync::Mutex::new(()),
         failover,
         client,
         auth_token: auth_token.clone(),
@@ -359,19 +416,29 @@ async fn handle(State(st): State<Arc<ProxyState>>, req: Request) -> Response {
     // proxy session, so subsequent requests cannot violate its Retry-After gate.
     // No CLI restart or replay after response streaming has begun.
     let retries = if st.failover { 0 } else { MAX_RETRIES };
+    // A 401 renews the credential and retries once per request; a second 401 is the upstream's
+    // answer.
+    let mut renewed = false;
     let outcome = loop {
         let index = st.credential_index.load(Ordering::SeqCst);
-        let Some(cred) = st.credentials.get(index) else {
+        let Some(cred) = st.credential(index) else {
             return json_response(
                 StatusCode::TOO_MANY_REQUESTS,
                 json!({ "error": { "message": "aas fallback accounts exhausted; start a new session after quota recovers" } }),
             );
         };
-        if let Some(up) = backend.passthrough(&st.agent_provider, &body_json, cred) {
+        if let Some(up) = backend.passthrough(&st.agent_provider, &body_json, &cred) {
             match fetch_passthrough_with_retry_budget(&st.client, &up, retries).await {
                 Ok(res) if st.failover && res.status().as_u16() == 429 => {
                     st.credential_index.fetch_max(index + 1, Ordering::SeqCst);
                     continue;
+                }
+                Ok(res) if res.status().as_u16() == 401 && !renewed => {
+                    renewed = true;
+                    if st.renewed_credential(index, &cred).await.is_some() {
+                        continue;
+                    }
+                    return relay_upstream(res, request_slot);
                 }
                 Ok(res) => return relay_upstream(res, request_slot),
                 Err(e) => {
@@ -382,10 +449,16 @@ async fn handle(State(st): State<Arc<ProxyState>>, req: Request) -> Response {
                 }
             }
         }
-        let up = backend.build_request(&common, cred);
+        let up = backend.build_request(&common, &cred);
         match fetch_upstream_with_retry_budget(&st.client, &up, backend.as_ref(), retries).await {
             Ok(UpstreamOutcome::Error { status: 429, .. }) if st.failover => {
                 st.credential_index.fetch_max(index + 1, Ordering::SeqCst);
+            }
+            Ok(outcome @ UpstreamOutcome::Error { status: 401, .. }) if !renewed => {
+                renewed = true;
+                if st.renewed_credential(index, &cred).await.is_none() {
+                    break outcome;
+                }
             }
             Ok(outcome) => break outcome,
             Err(e) => {

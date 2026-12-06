@@ -317,8 +317,18 @@ tokio channel → axum `Sse`/`Body` back to the frontend.
    has begun. A mid-stream failure must use the already-open SSE response as described above.
 6. Retry: ≤5 attempts; retry on network error (except auth/cert/invalid-url), on
    `{408,429,500,502,503,504}`, and on `backend.is_retryable(status, body)` (z.ai overload codes
-   `1301/1302/1304/1305` even at HTTP 200). Never retry `{400,401,403,404,405,410,422}`. Backoff
-   `min(30s, 500·2^(n-1)) + rand(0..499)ms`; per-attempt 120s timeout.
+   `1301/1302/1304/1305` even at HTTP 200). Never retry `{400,401,403,404,405,410,422}` (a 401
+   gets the one credential renewal below, not a retry). Backoff
+   `min(30s, 500·2^(n-1)) + rand(0..499)ms`. Each attempt has 120 s to connect and receive the
+   response headers. The body has no total deadline: a stream may run as long as the upstream
+   keeps sending, and is cut off only after 300 s without a byte (`read_timeout` on the client).
+9. Credential lifetime: the proxy starts with credentials refreshed once at launch, and a
+   session can outlive them. When the upstream answers 401, the proxy asks the CLI for the
+   credential again (the provider adapter refreshes it if it has expired, under its lifecycle
+   lock, then reads the store back, which also catches a token another process rotated). It
+   retries that request once with the new credential and keeps it for later requests. Renewals
+   are serialized, and a request that finds the credential already renewed uses it without
+   renewing again. If nothing newer is available, the 401 goes back to the agent unchanged.
 7. The `errText` sentinel: a consumed body (error / non-stream) ⇒ treat as failure even at 200;
    an untouched streaming body flows straight through.
 8. Anthropic `messages/count_tokens` is estimated locally and never reaches an inference backend;
