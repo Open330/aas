@@ -322,11 +322,15 @@ tokio channel → axum `Sse`/`Body` back to the frontend.
    `min(30s, 500·2^(n-1)) + rand(0..499)ms`. Each attempt has 120 s to connect and receive the
    response headers. The body has no total deadline: a stream may run as long as the upstream
    keeps sending, and is cut off only after 300 s without a byte (`read_timeout` on the client).
+   A body the proxy buffers instead of relaying (an error, or a non-event-stream response it
+   must inspect) still has a total deadline: 120 s, or 10 s for a status that is never retried.
 9. Credential lifetime: the proxy starts with credentials refreshed once at launch, and a
    session can outlive them. When the upstream answers 401, the proxy asks the CLI for the
    credential again (the provider adapter refreshes it if it has expired, under its lifecycle
    lock, then reads the store back, which also catches a token another process rotated). It
-   retries that request once with the new credential and keeps it for later requests. Renewals
+   retries that request with the new credential (once per account, with a fresh retry budget) and
+   keeps it for later requests. A request waits at most 60 s for a renewal; a provider refresh
+   already under way still finishes and stores its result. Renewals
    are serialized, and a request that finds the credential already renewed uses it without
    renewing again. If nothing newer is available, the 401 goes back to the agent unchanged.
 7. The `errText` sentinel: a consumed body (error / non-stream) ⇒ treat as failure even at 200;

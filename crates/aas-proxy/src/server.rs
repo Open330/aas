@@ -121,6 +121,14 @@ fn pick_cred(c: &Credential) -> String {
     String::new()
 }
 
+/// How long a request waits for a credential renewal, including its turn behind other renewals.
+/// A provider refresh that has started is left to finish and store its result; the request just
+/// stops waiting and returns the 401.
+#[cfg(not(test))]
+const RENEWAL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+#[cfg(test)]
+const RENEWAL_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(1500);
+
 impl ProxyState {
     fn credential(&self, index: usize) -> Option<String> {
         self.credentials
@@ -133,13 +141,23 @@ impl ProxyState {
     /// A credential to retry with after `rejected` (at `index`) got a 401, or `None` to give up.
     /// If another request already renewed it, that copy is used without renewing again.
     async fn renewed_credential(&self, index: usize, rejected: &str) -> Option<String> {
+        tokio::time::timeout(RENEWAL_TIMEOUT, self.renew(index, rejected))
+            .await
+            .ok()
+            .flatten()
+    }
+
+    async fn renew(&self, index: usize, rejected: &str) -> Option<String> {
         let refresher = self.refresher.as_ref()?;
         let _one_at_a_time = self.refresh_lock.lock().await;
         let current = self.credential(index)?;
         if current != rejected {
             return Some(current);
         }
-        let fresh = pick_cred(&refresher(index).await?);
+        // Spawned so that a refresh already talking to the provider completes (and stores the
+        // rotated token) even if this request stops waiting for it.
+        let fresh = tokio::spawn(refresher(index)).await.ok()??;
+        let fresh = pick_cred(&fresh);
         if fresh.is_empty() || fresh == rejected {
             return None;
         }
@@ -416,9 +434,10 @@ async fn handle(State(st): State<Arc<ProxyState>>, req: Request) -> Response {
     // proxy session, so subsequent requests cannot violate its Retry-After gate.
     // No CLI restart or replay after response streaming has begun.
     let retries = if st.failover { 0 } else { MAX_RETRIES };
-    // A 401 renews the credential and retries once per request; a second 401 is the upstream's
-    // answer.
-    let mut renewed = false;
+    // A 401 renews that account's credential and retries; a second 401 on the same account is the
+    // upstream's answer. Tracked per account, so failing over does not spend another account's
+    // renewal. A renewed credential gets a fresh retry budget.
+    let mut renewed: Vec<usize> = Vec::new();
     let outcome = loop {
         let index = st.credential_index.load(Ordering::SeqCst);
         let Some(cred) = st.credential(index) else {
@@ -433,8 +452,8 @@ async fn handle(State(st): State<Arc<ProxyState>>, req: Request) -> Response {
                     st.credential_index.fetch_max(index + 1, Ordering::SeqCst);
                     continue;
                 }
-                Ok(res) if res.status().as_u16() == 401 && !renewed => {
-                    renewed = true;
+                Ok(res) if res.status().as_u16() == 401 && !renewed.contains(&index) => {
+                    renewed.push(index);
                     if st.renewed_credential(index, &cred).await.is_some() {
                         continue;
                     }
@@ -454,8 +473,10 @@ async fn handle(State(st): State<Arc<ProxyState>>, req: Request) -> Response {
             Ok(UpstreamOutcome::Error { status: 429, .. }) if st.failover => {
                 st.credential_index.fetch_max(index + 1, Ordering::SeqCst);
             }
-            Ok(outcome @ UpstreamOutcome::Error { status: 401, .. }) if !renewed => {
-                renewed = true;
+            Ok(outcome @ UpstreamOutcome::Error { status: 401, .. })
+                if !renewed.contains(&index) =>
+            {
+                renewed.push(index);
                 if st.renewed_credential(index, &cred).await.is_none() {
                     break outcome;
                 }

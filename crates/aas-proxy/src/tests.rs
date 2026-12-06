@@ -1678,6 +1678,7 @@ async fn a_stream_that_outlasts_the_header_timeout_is_relayed_whole() {
 #[tokio::test]
 async fn an_upstream_that_goes_quiet_mid_stream_is_cut_off() {
     use crate::retry::STREAM_IDLE_TIMEOUT;
+    use futures_util::StreamExt;
     let stall = STREAM_IDLE_TIMEOUT * 4;
     let (base, upstream) =
         serve_upstream(slow_stream_upstream(vec![std::time::Duration::ZERO, stall])).await;
@@ -1686,12 +1687,22 @@ async fn an_upstream_that_goes_quiet_mid_stream_is_cut_off() {
     let started = std::time::Instant::now();
     let res = post_messages(&handle).await;
     assert_eq!(res.status(), reqwest::StatusCode::OK);
-    let body = res.text().await.unwrap_or_default();
+    // Keep what arrived before the relay ended, so an early disconnect cannot pass for a timeout.
+    let mut body = String::new();
+    let mut chunks = res.bytes_stream();
+    while let Some(Ok(chunk)) = chunks.next().await {
+        body.push_str(&String::from_utf8_lossy(&chunk));
+    }
+    let elapsed = started.elapsed();
     assert!(
-        started.elapsed() < stall,
-        "the idle timeout ends the relay instead of waiting out the stall"
+        body.contains("\"n\":0"),
+        "the first event is relayed: {body}"
     );
     assert!(!body.contains("\"n\":1"), "{body}");
+    assert!(
+        elapsed >= STREAM_IDLE_TIMEOUT && elapsed < stall,
+        "the idle timeout ends the relay instead of waiting out the stall ({elapsed:?})"
+    );
 
     handle.stop().await;
     upstream.abort();
@@ -1808,5 +1819,153 @@ async fn a_401_is_returned_when_there_is_nothing_newer() {
 
     handle.stop().await;
     plain.stop().await;
+    upstream.abort();
+}
+
+/// An upstream for `/v1/messages` that answers by bearer token: 200 for the listed good tokens,
+/// 429 for the rate-limited ones, 401 otherwise.
+fn token_upstream(ok: &'static [&'static str], limited: &'static [&'static str]) -> axum::Router {
+    use axum::{http::HeaderMap, routing::post, Router};
+    Router::new()
+        .route(
+            "/v1/models",
+            axum::routing::get(|| async { axum::http::StatusCode::NOT_FOUND }),
+        )
+        .route(
+            "/v1/messages",
+            post(move |headers: HeaderMap| async move {
+                let token = headers
+                    .get(axum::http::header::AUTHORIZATION)
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|v| v.strip_prefix("Bearer "))
+                    .unwrap_or("")
+                    .to_string();
+                let status = if ok.contains(&token.as_str()) {
+                    axum::http::StatusCode::OK
+                } else if limited.contains(&token.as_str()) {
+                    axum::http::StatusCode::TOO_MANY_REQUESTS
+                } else {
+                    axum::http::StatusCode::UNAUTHORIZED
+                };
+                (
+                    status,
+                    [(axum::http::header::CONTENT_TYPE, "text/event-stream")],
+                    "data: {\"type\":\"message_stop\"}\n\n",
+                )
+            }),
+        )
+}
+
+fn map_refresher(
+    fresh: &'static [&'static str],
+    calls: std::sync::Arc<std::sync::Mutex<Vec<usize>>>,
+) -> crate::server::CredentialRefresher {
+    std::sync::Arc::new(move |index| {
+        calls.lock().unwrap().push(index);
+        let token = fresh.get(index).copied();
+        Box::pin(async move {
+            token.map(|t| crate::server::Credential {
+                raw: Some(t.into()),
+                api_key: None,
+            })
+        })
+    })
+}
+
+#[tokio::test]
+async fn a_translated_request_renews_on_401_too() {
+    use crate::server::{start_proxy, Credential, ProxyStartOptions};
+    let (base, upstream) = serve_upstream(token_upstream(&["sk-fresh"], &[])).await;
+    let calls = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let proxy = start_proxy(ProxyStartOptions {
+        source_provider: "grok".into(),
+        target_provider: "kimi".into(),
+        target_endpoint: Some(base),
+        target_credential: Credential {
+            raw: Some("sk-stale".into()),
+            api_key: None,
+        },
+        fallback_credentials: Vec::new(),
+        tmp_dir: None,
+        port: None,
+        credential_refresher: Some(map_refresher(&["sk-fresh"], calls.clone())),
+    })
+    .await
+    .unwrap();
+    let res = reqwest::Client::new()
+        .post(format!("{}/v1/chat/completions", proxy.url))
+        .bearer_auth(&proxy.auth_token)
+        .json(&json!({"model": "kimi-k2", "stream": true, "messages": [{"role": "user", "content": "hi"}]}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), reqwest::StatusCode::OK);
+    assert!(res.text().await.unwrap().contains("[DONE]"));
+    assert_eq!(*calls.lock().unwrap(), vec![0]);
+    proxy.stop().await;
+    upstream.abort();
+}
+
+#[tokio::test]
+async fn failing_over_does_not_spend_the_next_accounts_renewal() {
+    use crate::server::{start_proxy, Credential, ProxyStartOptions};
+    // Primary: expired, and rate-limited once renewed. Fallback: expired, fine once renewed.
+    let (base, upstream) = serve_upstream(token_upstream(&["sk-b-fresh"], &["sk-a-fresh"])).await;
+    let calls = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let proxy = start_proxy(ProxyStartOptions {
+        source_provider: "claude".into(),
+        target_provider: "kimi".into(),
+        target_endpoint: Some(base),
+        target_credential: Credential {
+            raw: Some("sk-a".into()),
+            api_key: None,
+        },
+        fallback_credentials: vec![Credential {
+            raw: Some("sk-b".into()),
+            api_key: None,
+        }],
+        tmp_dir: None,
+        port: None,
+        credential_refresher: Some(map_refresher(&["sk-a-fresh", "sk-b-fresh"], calls.clone())),
+    })
+    .await
+    .unwrap();
+    let res = post_messages(&proxy).await;
+    assert_eq!(res.status(), reqwest::StatusCode::OK);
+    assert_eq!(*calls.lock().unwrap(), vec![0, 1]);
+    proxy.stop().await;
+    upstream.abort();
+}
+
+#[tokio::test]
+async fn a_stuck_renewal_returns_the_401_instead_of_holding_the_request() {
+    use crate::server::{start_proxy, Credential, CredentialRefresher, ProxyStartOptions};
+    let (base, upstream) = serve_upstream(token_upstream(&["sk-fresh"], &[])).await;
+    let refresher: CredentialRefresher = std::sync::Arc::new(|_| {
+        Box::pin(async {
+            tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
+            None
+        })
+    });
+    let proxy = start_proxy(ProxyStartOptions {
+        source_provider: "claude".into(),
+        target_provider: "kimi".into(),
+        target_endpoint: Some(base),
+        target_credential: Credential {
+            raw: Some("sk-stale".into()),
+            api_key: None,
+        },
+        fallback_credentials: Vec::new(),
+        tmp_dir: None,
+        port: None,
+        credential_refresher: Some(refresher),
+    })
+    .await
+    .unwrap();
+    let started = std::time::Instant::now();
+    let res = post_messages(&proxy).await;
+    assert_eq!(res.status(), reqwest::StatusCode::UNAUTHORIZED);
+    assert!(started.elapsed() < std::time::Duration::from_secs(10));
+    proxy.stop().await;
     upstream.abort();
 }
