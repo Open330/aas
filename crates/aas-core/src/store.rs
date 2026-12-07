@@ -473,6 +473,24 @@ impl AccountStore {
         })
     }
 
+    /// Hide an account from automatic selection, or show it again.
+    pub fn set_hidden(&self, provider: &str, name: &str, hidden: bool) -> Result<(), StoreError> {
+        self.with_exclusive(|| {
+            let prov = canonical_provider(provider);
+            let mut store = self.load_unlocked()?;
+            let acc = store
+                .accounts
+                .iter_mut()
+                .find(|a| canonical_provider(&a.provider) == prov && a.name == name)
+                .ok_or_else(|| StoreError::NotFound {
+                    provider: provider.into(),
+                    name: name.into(),
+                })?;
+            acc.hidden = hidden;
+            self.save_unlocked(&store)
+        })
+    }
+
     /// asx `setProfileType`: setting `System` also clears `share`.
     pub fn set_profile_type(
         &self,
@@ -700,6 +718,20 @@ mod tests {
         assert_eq!(s.list(Some("claude")).unwrap().len(), 1);
         assert!(s.remove("claude", "a@x").unwrap());
         assert_eq!(s.list(None).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn hidden_flag_persists_and_clears() {
+        let s = AccountStore::at(tmp());
+        s.add(AccountRecord::new("claude", "spare")).unwrap();
+        s.set_hidden("Claude", "spare", true).unwrap();
+        assert!(s.get("claude", "spare").unwrap().unwrap().hidden);
+        s.set_hidden("claude", "spare", false).unwrap();
+        assert!(!s.get("claude", "spare").unwrap().unwrap().hidden);
+        assert!(matches!(
+            s.set_hidden("claude", "missing", true),
+            Err(StoreError::NotFound { .. })
+        ));
     }
 
     #[test]

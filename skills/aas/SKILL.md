@@ -22,6 +22,8 @@ freshness. Missing meters and usage errors are unknown, not available capacity.
 `usageCooldownUntilMs` is a usage-endpoint cooldown, not an inference reset time.
 Use `--fresh` to refresh evidence when needed; it still honors usage backoff.
 Repeat `--exclude <name>` to exclude accounts already attempted.
+An entry with reason `hidden` was set aside by the user: never pick it as an
+alternate unless the user names it.
 
 On older versions without `candidates`, use `aas list` and `aas usage --json`.
 Do not expose credentials: avoid `list -d`, credential files, and `export` output.

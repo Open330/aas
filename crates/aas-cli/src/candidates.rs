@@ -2,7 +2,15 @@
 use aas_core::{model::AccountSort, store::AccountStore, usage::Usage};
 use aas_providers::UsageCacheMode;
 
-fn assessment(usage: &Usage, excluded: bool, cooldown: Option<i64>) -> (bool, &'static str) {
+fn assessment(
+    usage: &Usage,
+    hidden: bool,
+    excluded: bool,
+    cooldown: Option<i64>,
+) -> (bool, &'static str) {
+    if hidden {
+        return (false, "hidden");
+    }
     if excluded {
         return (false, "excluded");
     }
@@ -58,14 +66,26 @@ pub async fn rank(
     let items =
         aas_providers::snapshot_sorted_with_cache(store, provider, AccountSort::Name, mode).await?;
     crate::background::refresh_stale(&items);
+    // Hidden accounts are listed for visibility but never offered: they run only when named.
+    let hidden: std::collections::HashSet<(String, String)> = store
+        .list(provider)?
+        .into_iter()
+        .filter(|account| account.hidden)
+        .map(|account| (account.provider.to_lowercase(), account.name))
+        .collect();
     let now = now_ms();
     let mut ranked: Vec<Candidate> = items
         .into_iter()
         .map(|item| {
             let id = format!("{}/{}", item.provider, item.name);
             let cooldown = aas_core::backoff::rate_limited_until(&id);
-            let (eligible, reason) =
-                assessment(&item.usage, exclude.contains(&item.name), cooldown);
+            let is_hidden = hidden.contains(&(item.provider.to_lowercase(), item.name.clone()));
+            let (eligible, reason) = assessment(
+                &item.usage,
+                is_hidden,
+                exclude.contains(&item.name),
+                cooldown,
+            );
             Candidate {
                 score: aas_core::pick::score(&item.usage.meters, now),
                 provider: item.provider,
@@ -158,20 +178,36 @@ mod tests {
     #[test]
     fn unknown_errors_and_cooldowns_never_become_available() {
         let mut usage = Usage::default();
-        assert_eq!(assessment(&usage, false, None), (false, "usage_unknown"));
-        usage.meters.push(Meter::new("5h", 20.0, None));
-        assert_eq!(assessment(&usage, false, None), (true, "quota_available"));
-        assert_eq!(assessment(&usage, true, None), (false, "excluded"));
         assert_eq!(
-            assessment(&usage, false, Some(123)),
+            assessment(&usage, false, false, None),
+            (false, "usage_unknown")
+        );
+        usage.meters.push(Meter::new("5h", 20.0, None));
+        assert_eq!(
+            assessment(&usage, false, false, None),
+            (true, "quota_available")
+        );
+        assert_eq!(assessment(&usage, false, true, None), (false, "excluded"));
+        assert_eq!(assessment(&usage, true, false, None), (false, "hidden"));
+        assert_eq!(
+            assessment(&usage, false, false, Some(123)),
             (false, "usage_rate_limited")
         );
         usage.error = Some("stale fallback after failed fetch".into());
-        assert_eq!(assessment(&usage, false, None), (false, "usage_error"));
+        assert_eq!(
+            assessment(&usage, false, false, None),
+            (false, "usage_error")
+        );
         usage.error = None;
         usage.meters.push(Meter::new("7d", 100.0, None));
-        assert_eq!(assessment(&usage, false, None), (false, "quota_exhausted"));
+        assert_eq!(
+            assessment(&usage, false, false, None),
+            (false, "quota_exhausted")
+        );
         usage.meters[1].used_pct = f64::NAN;
-        assert_eq!(assessment(&usage, false, None), (false, "usage_unknown"));
+        assert_eq!(
+            assessment(&usage, false, false, None),
+            (false, "usage_unknown")
+        );
     }
 }

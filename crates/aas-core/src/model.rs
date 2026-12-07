@@ -26,6 +26,10 @@ pub struct AccountRecord {
     pub profile_type: Option<ProfileType>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub meta: Option<serde_json::Value>,
+    /// Kept out of automatic selection (`aas exec <provider>`, `aas candidates`): the account
+    /// only runs when it is named explicitly.
+    #[serde(skip_serializing_if = "std::ops::Not::not", default)]
+    pub hidden: bool,
 }
 
 /// Display order for accounts within a provider. Provider grouping/order is owned by the
@@ -110,6 +114,7 @@ impl AccountRecord {
             share: None,
             profile_type: None,
             meta: None,
+            hidden: false,
         }
     }
 }
@@ -160,6 +165,15 @@ mod tests {
         assert!(out.contains("\"profileType\":\"isolated\""));
         assert!(!out.contains("\"share\""));
         assert!(!out.contains("\"meta\""));
+        // Visible accounts keep the file unchanged; hidden ones say so.
+        assert!(!a.hidden);
+        assert!(!out.contains("\"hidden\""));
+        let mut hidden = a.clone();
+        hidden.hidden = true;
+        let out = serde_json::to_string(&hidden).unwrap();
+        assert!(out.contains("\"hidden\":true"));
+        let back: AccountRecord = serde_json::from_str(&out).unwrap();
+        assert!(back.hidden);
     }
 
     #[test]
