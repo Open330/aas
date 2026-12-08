@@ -5,6 +5,26 @@ All notable user-facing changes are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- An agy started by aas (`exec`, `usage`, `login`) is no longer rerouted by an installed `agy`
+  shim to the active account, which made `aas usage <account>` report the active account's
+  quota and `aas login agy` sign into it. Reinstall the shim (`aas shim install agy`) to pick
+  this up.
+- `aas update` keeps `HOME` for the installers it runs; it was removed along with the agent
+  homes once agy, whose home is `HOME`, joined them.
+- `aas exec <account> -- <args>` forwards everything after `--` to the agent. The separator was
+  dropped, so `-d`, `-b`, `--fallback` or a provider name were taken by aas instead.
+- `aas exec agy` waits for a first live usage read instead of giving up after 4 seconds, and
+  runs an account when none is active rather than failing.
+- A system-profile agy account stays current after agy renews its token in place.
+- Meters of agy's non-Gemini model groups (`claude 5h`) count their reset window when ranking
+  accounts and show the share of it left.
+- A signed-out agy account no longer keeps showing its last usage; an agy usage failure with no
+  output reports the exit status.
+- A background refresh of an account named after a provider refreshes that account.
+- Inside an agy session, aas resolves its state directory from the real home.
+
 ## [0.2.9] - 2026-12-08
 
 ### Fixed

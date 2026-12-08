@@ -144,6 +144,16 @@ impl Provider {
         }
     }
 
+    /// Whether a stored credential and the native store's hold the same login. agy renews its
+    /// token in place, so only its refresh token identifies the login; every other provider's
+    /// credential is compared as written.
+    pub fn same_credential(&self, stored: &str, live: &str) -> bool {
+        match self {
+            Provider::Agy => agy::same_login(stored, live),
+            _ => stored == live,
+        }
+    }
+
     /// Email of the currently active login (used for auto-naming / metadata).
     pub async fn current_email(&self) -> Option<String> {
         match self {

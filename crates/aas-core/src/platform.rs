@@ -60,6 +60,21 @@ pub fn expand_home(p: &str) -> PathBuf {
 }
 
 pub fn config_base_dir() -> PathBuf {
+    // Inside an agy session `$HOME` is one account's profile, and the platform lookup below reads
+    // `$HOME`: start from the real home instead of trusting the profile to link it back.
+    #[cfg(unix)]
+    if let Some(real) = std::env::var_os(REAL_HOME_ENV)
+        .map(PathBuf::from)
+        .filter(|dir| dir.is_absolute())
+    {
+        #[cfg(target_os = "macos")]
+        return real.join("Library/Application Support");
+        #[cfg(not(target_os = "macos"))]
+        return std::env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .filter(|dir| dir.is_absolute())
+            .unwrap_or_else(|| real.join(".config"));
+    }
     dirs::config_dir().unwrap_or_else(|| home_dir().join(".config"))
 }
 
@@ -319,6 +334,11 @@ mod tests {
         assert_eq!(home_dir(), chosen);
         assert_eq!(agy_home(), chosen);
         assert_eq!(agy_token_path(), chosen.join(crate::naming::AGY_TOKEN_FILE));
+        #[cfg(target_os = "macos")]
+        assert_eq!(
+            config_base_dir(),
+            chosen.join("Library/Application Support")
+        );
         // A relative value is not a home anyone chose.
         std::env::set_var(REAL_HOME_ENV, "relative");
         assert_eq!(home_dir(), real);

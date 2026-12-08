@@ -266,10 +266,19 @@ async fn version(bin: &Path) -> Option<String> {
 /// An update run from inside `aas exec` must not see that profile's home: Codex derives its
 /// package root from `CODEX_HOME`, so it would unpack into one account's profile while
 /// repointing the launcher every account shares.
+///
+/// agy's home variable is `$HOME` itself, which every installer needs: it is pointed back at the
+/// user's own home rather than removed.
 fn scrub(cmd: &mut tokio::process::Command) {
     for provider in shim::SHIMMABLE {
-        if let Some(var) = exec::agent_home_env(provider) {
-            cmd.env_remove(var);
+        match exec::agent_home_env(provider) {
+            Some(var) if var == aas_core::platform::AGY_HOME_ENV => {
+                cmd.env(var, aas_core::platform::home_dir());
+            }
+            Some(var) => {
+                cmd.env_remove(var);
+            }
+            None => {}
         }
     }
     cmd.env_remove(exec::SHIM_BIN_ENV)
@@ -453,6 +462,20 @@ mod tests {
         assert_eq!(detect(Path::new("/usr/bin/pi"), "pi"), None);
         let agy = Path::new("/Users/a/.local/bin/agy");
         assert_eq!(detect(agy, "agy"), Some(Method::SelfUpdate));
+    }
+
+    #[test]
+    fn scrub_keeps_a_home_for_the_installer() {
+        let mut cmd = tokio::process::Command::new("true");
+        cmd.env("CODEX_HOME", "/profile/codex");
+        scrub(&mut cmd);
+        let envs: Vec<_> = cmd.as_std().get_envs().collect();
+        let home = std::ffi::OsStr::new(aas_core::platform::AGY_HOME_ENV);
+        let value = envs.iter().find(|(k, _)| *k == home).and_then(|(_, v)| *v);
+        assert_eq!(value, Some(aas_core::platform::home_dir().as_os_str()));
+        assert!(envs
+            .iter()
+            .any(|(k, v)| *k == std::ffi::OsStr::new("CODEX_HOME") && v.is_none()));
     }
 
     #[test]

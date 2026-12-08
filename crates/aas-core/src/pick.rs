@@ -15,9 +15,10 @@ const LOW_REMAINING_PCT: f64 = 5.0;
 /// …unless it resets within this long anyway.
 const LOW_GRACE_MS: i64 = 10 * 60_000;
 
-/// Window length from a meter label such as `5h`, `7d`, `90m` or `1w`. `None` for windowless
-/// meters such as `credits`.
+/// Window length from a meter label such as `5h`, `7d`, `90m` or `1w`, also when a model group
+/// prefixes it (`claude 5h`). `None` for windowless meters such as `credits`.
 pub fn window_ms(label: &str) -> Option<i64> {
+    let label = label.rsplit(' ').next()?;
     let split = label.len().checked_sub(1)?;
     let (number, unit) = label.split_at(split);
     let n: i64 = number.parse().ok().filter(|n| *n > 0)?;
@@ -126,6 +127,7 @@ mod tests {
         assert_eq!(window_ms("7d"), Some(7 * D));
         assert_eq!(window_ms("90m"), Some(90 * 60_000));
         assert_eq!(window_ms("1w"), Some(7 * D));
+        assert_eq!(window_ms("claude 5h"), Some(5 * H));
         for label in ["credits", "", "h", "0h", "-1d", "5x"] {
             assert_eq!(window_ms(label), None, "{label}");
         }

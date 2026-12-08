@@ -60,6 +60,24 @@ pub(crate) fn validate_auth(raw: &str) -> anyhow::Result<Value> {
     Ok(value)
 }
 
+/// Whether two token documents are the same sign-in. agy rewrites its token file whenever it
+/// renews the access token, so two copies of one login drift apart byte for byte while their
+/// refresh token stays the same.
+pub(crate) fn same_login(a: &str, b: &str) -> bool {
+    if a == b {
+        return true;
+    }
+    let refresh = |raw: &str| {
+        let value: Value = serde_json::from_str(raw).ok()?;
+        value
+            .pointer("/token/refresh_token")
+            .and_then(Value::as_str)
+            .filter(|token| !token.is_empty())
+            .map(String::from)
+    };
+    matches!((refresh(a), refresh(b)), (Some(a), Some(b)) if a == b)
+}
+
 fn email_of(value: &Value) -> Option<String> {
     value
         .get("id_token_email")
@@ -188,9 +206,11 @@ async fn run_usage(home: &Path) -> anyhow::Result<String> {
             .lines()
             .chain(stderr.lines())
             .map(str::trim)
-            .find(|line| !line.is_empty())
-            .unwrap_or("no output");
-        anyhow::bail!("{}", line.trim_start_matches("Error: "));
+            .find(|line| !line.is_empty());
+        match line {
+            Some(line) => anyhow::bail!("{}", line.trim_start_matches("Error: ")),
+            None => anyhow::bail!("`agy usage` printed nothing ({})", output.status),
+        }
     }
     Ok(stdout)
 }
@@ -287,6 +307,18 @@ mod tests {
         let value = validate_auth(TOKEN).unwrap();
         assert_eq!(email_of(&value).as_deref(), Some("me@example.com"));
         assert_eq!(method_of(&value).as_deref(), Some("consumer"));
+    }
+
+    #[test]
+    fn a_renewed_token_is_the_same_login() {
+        let renewed = TOKEN.replace("ya29.x", "ya29.y");
+        assert!(same_login(TOKEN, &renewed));
+        let other = TOKEN.replace("1//r", "1//s");
+        assert!(!same_login(TOKEN, &other));
+        assert!(!same_login(
+            r#"{"token":{"access_token":"a"}}"#,
+            r#"{"token":{"access_token":"b"}}"#
+        ));
     }
 
     #[test]
