@@ -486,6 +486,15 @@ fn hidden_accounts_run_only_when_named() {
 
     // With only hidden accounts left, the provider falls back to its active account as before.
     run(&["hide", "codex", "primary"]);
+    // Without an active account either, nothing runs: a hidden account is never the stand-in.
+    let refused = fixture
+        .command()
+        .env("AAS_SHIM_BIN", &bin)
+        .args(["e", "codex"])
+        .output()
+        .unwrap();
+    assert!(!refused.status.success(), "{refused:?}");
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("No active account"));
     std::fs::write(fixture.0.join(".active.json"), r#"{"codex":"primary"}"#).unwrap();
     assert_eq!(run(&["e", "codex"]), home("primary"));
 

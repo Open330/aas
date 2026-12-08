@@ -414,7 +414,7 @@ async fn resolve_exec_target(
         // login does not make one): run an account rather than refuse.
         if store.get_active(&provider)?.is_none() {
             let mut accounts = store.list(Some(&provider))?;
-            accounts.retain(|account| !fallback.contains(&account.name));
+            accounts.retain(|account| !account.hidden && !fallback.contains(&account.name));
             if let Some(account) = accounts.into_iter().next() {
                 eprintln!("aas: no active {provider} account; using {}.", account.name);
                 return Ok((account, rest));
