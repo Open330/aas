@@ -337,6 +337,7 @@ pub fn link_shared_state(
 /// - `.gemini` holds agy's credential, caches and state; [`AGY`] shares the parts worth sharing.
 /// - agy's application data directory holds the scope its keyring entries are filed under, so a
 ///   profile that shared it would share the system keyring credential too.
+#[cfg(unix)]
 const AGY_PRIVATE: &[&str] = &[
     ".gemini",
     "Library/Application Support/antigravity",
@@ -348,7 +349,7 @@ const AGY_PRIVATE: &[&str] = &[
 /// agy offers no variable that moves its state, so `aas exec` hands it the profile as its home
 /// directory. Everything agy starts — a shell, git, ssh, gh, a package manager — inherits that
 /// home and would find no `.gitconfig`, no `.ssh`, no credentials. Each entry of the real home
-/// is therefore linked into the profile, except agy's own state ([`AGY_PRIVATE`]); a directory
+/// is therefore linked into the profile, except agy's own state (`AGY_PRIVATE`); a directory
 /// that contains private state is recreated and mirrored entry by entry instead.
 ///
 /// Links are refreshed on every launch: an entry that appeared in the home since is linked, one

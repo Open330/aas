@@ -314,20 +314,19 @@ mod tests {
     fn real_home_wins_over_a_profile_home_inherited_as_home() {
         let _guard = crate::ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
         let real = home_dir();
-        std::env::set_var(REAL_HOME_ENV, "/tmp/aas-real-home");
-        assert_eq!(home_dir(), PathBuf::from("/tmp/aas-real-home"));
-        assert_eq!(agy_home(), PathBuf::from("/tmp/aas-real-home"));
-        assert_eq!(
-            agy_token_path(),
-            PathBuf::from("/tmp/aas-real-home/.gemini/antigravity-cli/antigravity-oauth-token")
-        );
+        let chosen = std::env::temp_dir().join("aas-real-home");
+        std::env::set_var(REAL_HOME_ENV, &chosen);
+        assert_eq!(home_dir(), chosen);
+        assert_eq!(agy_home(), chosen);
+        assert_eq!(agy_token_path(), chosen.join(crate::naming::AGY_TOKEN_FILE));
         // A relative value is not a home anyone chose.
         std::env::set_var(REAL_HOME_ENV, "relative");
         assert_eq!(home_dir(), real);
         std::env::remove_var(REAL_HOME_ENV);
 
-        set_home_override(AGY_HOME_ENV, Path::new("/tmp/aas-login-stage"));
-        assert_eq!(agy_home(), PathBuf::from("/tmp/aas-login-stage"));
+        let stage = std::env::temp_dir().join("aas-login-stage");
+        set_home_override(AGY_HOME_ENV, &stage);
+        assert_eq!(agy_home(), stage);
         clear_home_override(AGY_HOME_ENV);
         assert_eq!(agy_home(), real);
     }
