@@ -5,12 +5,18 @@ All notable user-facing changes are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.2.7] - 2026-12-08
+
 ### Added
 
 - Support the Antigravity CLI (`agy`, alias `antigravity`): `aas login agy` (headless-friendly
   URL-and-code sign-in, or a token passed in `AAS_AGY_TOKEN_JSON`), `aas exec`, `aas usage`
   (5-hour and weekly quota), `aas switch`, `aas shim` and `aas update`. Each account runs with
   its own profile as `$HOME`, with the rest of the real home linked in.
+
+### Security
+
+- Update `serde_json` to 1.0.157 (RUSTSEC-2026-0649, RUSTSEC-2026-0650, RUSTSEC-2026-0659).
 
 ## [0.2.6] - 2026-12-07
 
@@ -544,7 +550,8 @@ All notable user-facing changes are recorded here. The format follows
 - Hardened account storage, provider adapters, proxy authentication, retries, installers, and
   portable app packaging.
 
-[Unreleased]: https://github.com/Open330/aas/compare/v0.2.6...HEAD
+[Unreleased]: https://github.com/Open330/aas/compare/v0.2.7...HEAD
+[0.2.7]: https://github.com/Open330/aas/compare/v0.2.6...v0.2.7
 [0.2.6]: https://github.com/Open330/aas/compare/v0.2.5...v0.2.6
 [0.2.5]: https://github.com/Open330/aas/compare/v0.2.4...v0.2.5
 [0.2.4]: https://github.com/Open330/aas/compare/v0.2.3...v0.2.4
