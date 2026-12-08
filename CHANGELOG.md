@@ -5,6 +5,8 @@ All notable user-facing changes are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.2.8] - 2026-12-08
+
 ### Changed
 
 - `aas usage` no longer waits about 5 seconds for agy. Once agy's snapshot is older than 10
@@ -557,7 +559,8 @@ All notable user-facing changes are recorded here. The format follows
 - Hardened account storage, provider adapters, proxy authentication, retries, installers, and
   portable app packaging.
 
-[Unreleased]: https://github.com/Open330/aas/compare/v0.2.7...HEAD
+[Unreleased]: https://github.com/Open330/aas/compare/v0.2.8...HEAD
+[0.2.8]: https://github.com/Open330/aas/compare/v0.2.7...v0.2.8
 [0.2.7]: https://github.com/Open330/aas/compare/v0.2.6...v0.2.7
 [0.2.6]: https://github.com/Open330/aas/compare/v0.2.5...v0.2.6
 [0.2.5]: https://github.com/Open330/aas/compare/v0.2.4...v0.2.5
