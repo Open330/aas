@@ -53,8 +53,10 @@ fn override_env(provider: &str) -> &'static [&'static str] {
         "codex" => &["CODEX_HOME", "OPENAI_API_KEY", "OPENAI_BASE_URL"],
         "grok" => &["GROK_HOME", "XAI_API_KEY", "GROK_API_KEY"],
         "pi" => &["PI_CODING_AGENT_DIR", "PI_AUTH_JSON"],
-        // agy's home is `$HOME`, which is always set, so only an explicit sign-in choice counts.
-        "agy" => &["GEMINI_API_KEY", "AGY_ADC_AUTH"],
+        // agy's home is `$HOME`, which is always set, so it cannot mark a chosen profile. aas sets
+        // `AAS_REAL_HOME` whenever it hands agy a profile home (exec, usage, login), so that is
+        // what says the profile has already been chosen.
+        "agy" => &["AAS_REAL_HOME", "GEMINI_API_KEY", "AGY_ADC_AUTH"],
         _ => &[],
     }
 }
@@ -510,6 +512,36 @@ mod tests {
                 "selected\n--version\nargument with spaces\n'literal'\n"
             );
         }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_agy_that_aas_started_is_not_rerouted() {
+        let dir = std::env::temp_dir().join(format!("aas-agy-shim-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let real = dir.join("agy");
+        std::fs::write(&real, "#!/bin/sh\necho real\n").unwrap();
+        set_executable(&real).unwrap();
+        let aas = dir.join("aas");
+        std::fs::write(
+            &aas,
+            "#!/bin/sh\nif [ \"$1\" = active ]; then echo other; else echo rerouted; fi\n",
+        )
+        .unwrap();
+        set_executable(&aas).unwrap();
+        let shim = dir.join("shim");
+        std::fs::write(&shim, shim_body("agy", &real, &aas)).unwrap();
+        let run = |real_home: Option<&str>| {
+            let mut cmd = std::process::Command::new("/bin/sh");
+            cmd.env_clear().env("HOME", &dir).arg(&shim);
+            if let Some(home) = real_home {
+                cmd.env("AAS_REAL_HOME", home);
+            }
+            String::from_utf8(cmd.output().unwrap().stdout).unwrap()
+        };
+        assert_eq!(run(None), "rerouted\n");
+        assert_eq!(run(Some("/home/u")), "real\n");
         std::fs::remove_dir_all(dir).unwrap();
     }
 

@@ -19,7 +19,7 @@ pub fn refresh_stale(items: &[AccountUsage]) {
     for item in stale {
         let mut command = Command::new(&exe);
         command
-            .args(["usage", &item.name, "--fresh", "--json"])
+            .args(["usage", scope(item), "--fresh", "--json"])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
@@ -27,6 +27,17 @@ pub fn refresh_stale(items: &[AccountUsage]) {
         // Not waited on: the refresh writes the shared cache, and its exit status reports nothing
         // a caller could act on.
         let _ = command.spawn();
+    }
+}
+
+/// What `aas usage` should be given to refresh `item`. It reads a provider name as the provider
+/// before an account name, so an account named after a provider (an agy account called `codex`)
+/// is refreshed by scanning its own provider instead, which includes it.
+fn scope(item: &AccountUsage) -> &str {
+    if aas_core::naming::normalize_provider(&item.name).is_some() {
+        &item.provider
+    } else {
+        &item.name
     }
 }
 
@@ -48,3 +59,27 @@ fn detach(command: &mut Command) {
 
 #[cfg(not(any(unix, windows)))]
 fn detach(_command: &mut Command) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn item(provider: &str, name: &str) -> AccountUsage {
+        AccountUsage {
+            provider: provider.into(),
+            name: name.into(),
+            email: None,
+            active: false,
+            usage: Default::default(),
+            cached: true,
+            fetched_at_ms: None,
+            stale: true,
+        }
+    }
+
+    #[test]
+    fn an_account_named_after_a_provider_is_refreshed_through_its_own() {
+        assert_eq!(scope(&item("agy", "work")), "work");
+        assert_eq!(scope(&item("agy", "codex")), "agy");
+    }
+}

@@ -139,11 +139,7 @@ fn now_ms() -> i64 {
 /// Fraction of a time-boxed window (5h / 7d) still remaining, from its reset time.
 /// Shown next to the time-left so both the amount and the % refer to what remains.
 fn remaining_window_pct(label: &str, reset_ms: i64) -> Option<f64> {
-    let dur_ms = match label {
-        "5h" => 5.0 * 3_600_000.0,
-        "7d" => 7.0 * 86_400_000.0,
-        _ => return None,
-    };
+    let dur_ms = aas_core::pick::window_ms(label)? as f64;
     let rem = reset_ms as f64 - now_ms() as f64;
     Some((rem / dur_ms).clamp(0.0, 1.0) * 100.0)
 }

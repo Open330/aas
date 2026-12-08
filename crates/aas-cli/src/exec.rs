@@ -344,7 +344,14 @@ async fn native_credential(provider: &str) -> Option<String> {
 async fn is_current_system_profile(provider: &str, name: &str) -> bool {
     let stored = secure_store::get_secret(provider, name);
     let live = native_credential(provider).await;
-    matches!((stored, live), (Some(s), Some(l)) if s == l)
+    matches!((stored, live), (Some(s), Some(l)) if same_credential(provider, &s, &l))
+}
+
+fn same_credential(provider: &str, stored: &str, live: &str) -> bool {
+    match get_adapter(provider) {
+        Some(adapter) => adapter.same_credential(stored, live),
+        None => stored == live,
+    }
 }
 
 /// `raw`, the caller's own value for a provider home, unless it only names a profile aas handed
@@ -374,6 +381,11 @@ fn resolve_target(store: &AccountStore, name: &str) -> anyhow::Result<aas_core::
 /// How long `aas exec <provider>` waits for usage before falling back to the active account.
 const PICK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(4);
 
+/// The wait for a provider whose live usage read takes seconds (agy starts its CLI for it). It
+/// outlasts that read, so the first pick also fills the snapshot later picks are served from;
+/// cutting it short would kill the read and leave every later pick to time out the same way.
+const SLOW_PICK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(25);
+
 /// `exec`'s target: an account name runs that account; a provider name auto-picks the account
 /// with the best quota pace unless `--pick active` asks for the provider's active account. The
 /// `--pick` flag is consumed only for provider targets, so account runs forward it untouched.
@@ -398,6 +410,16 @@ async fn resolve_exec_target(
         if let Some(account) = auto_pick(store, &provider, &fallback).await? {
             return Ok((account, rest));
         }
+        // Ranking gave no answer and there is no active account to fall back on (an interactive
+        // login does not make one): run an account rather than refuse.
+        if store.get_active(&provider)?.is_none() {
+            let mut accounts = store.list(Some(&provider))?;
+            accounts.retain(|account| !fallback.contains(&account.name));
+            if let Some(account) = accounts.into_iter().next() {
+                eprintln!("aas: no active {provider} account; using {}.", account.name);
+                return Ok((account, rest));
+            }
+        }
     }
     Ok((resolve_target(store, name)?, rest))
 }
@@ -413,8 +435,13 @@ async fn auto_pick(
     if accounts.len() <= 1 || get_adapter(provider).is_none() {
         return Ok(accounts.into_iter().next());
     }
+    let slow = get_adapter(provider).is_some_and(|adapter| adapter.slow_usage());
     let ranked = match tokio::time::timeout(
-        PICK_TIMEOUT,
+        if slow {
+            SLOW_PICK_TIMEOUT
+        } else {
+            PICK_TIMEOUT
+        },
         crate::candidates::rank(
             store,
             Some(provider),
@@ -612,19 +639,31 @@ pub async fn cmd_exec(store: &AccountStore, name: &str, rest: &[String]) -> anyh
             let Some(stored) = secret.as_deref() else {
                 anyhow::bail!("No stored credential for {profile_provider}/{account_name}");
             };
+            let live = native_credential(&profile_provider).await;
             if claude_token.is_none()
-                && native_credential(&profile_provider).await.as_deref() != Some(stored)
+                && !live
+                    .as_deref()
+                    .is_some_and(|live| same_credential(&profile_provider, stored, live))
             {
                 anyhow::bail!(
                     "{profile_provider}/{account_name} is a system profile but is not current in system. Run: aas switch {account_name}"
                 );
             }
+            // The native copy of the same login was renewed in place: keep the stored one level
+            // with it, so a later `aas switch` does not write the older token back.
+            if live.as_deref().is_some_and(|live| live != stored) {
+                if let Some(adapter) = get_adapter(&profile_provider) {
+                    if let Err(error) = adapter.load_current(&account_name, None).await {
+                        eprintln!("aas: could not update the stored {profile_provider} credential: {error}");
+                    }
+                }
+            }
             if spec.home_env == platform::AGY_HOME_ENV {
                 // The inherited home may be another agy profile; this account lives in the real one.
-                env.insert(
-                    spec.home_env.into(),
-                    platform::home_dir().display().to_string(),
-                );
+                let real = platform::home_dir().display().to_string();
+                env.insert(spec.home_env.into(), real.clone());
+                // Also tells an installed `agy` shim that the account is already chosen.
+                env.insert(platform::REAL_HOME_ENV.into(), real);
             } else if let Some(dir) = caller_system_home(std::env::var(spec.home_env).ok()) {
                 env.insert(spec.home_env.into(), dir);
             }

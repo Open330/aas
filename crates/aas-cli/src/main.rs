@@ -444,6 +444,16 @@ fn rewrite_default_exec_args(
             args.insert(1, "exec".into());
         }
     }
+    // clap takes a `--` right after the exec target as its own separator and drops it, which
+    // would hand the agent's arguments (`-d`, `-b`, a provider name) to aas's exec options. An
+    // extra `--` survives as the first argument, where exec treats it as "forward the rest".
+    let is_exec = args
+        .get(1)
+        .and_then(|value| value.to_str())
+        .is_some_and(|value| value == "exec" || value == "e");
+    if is_exec && args.get(3).is_some_and(|value| value == "--") {
+        args.insert(3, "--".into());
+    }
     Ok(args)
 }
 
@@ -1279,9 +1289,28 @@ mod tests {
         match parsed.command {
             Command::Exec { name, rest } => {
                 assert_eq!(name, "work");
-                assert_eq!(rest, ["--version"]);
+                assert_eq!(rest, ["--", "--version"]);
             }
             _ => panic!("expected exec command"),
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn arguments_after_the_separator_reach_the_agent() {
+        let (store, dir) = test_store();
+        for argv in [
+            ["aas", "exec", "work", "--", "-d", "claude"],
+            ["aas", "e", "work", "--", "-d", "claude"],
+        ] {
+            let args = argv.iter().map(Into::into).collect();
+            let rewritten = rewrite_default_exec_args(&store, args).unwrap();
+            let Command::Exec { rest, .. } = Cli::try_parse_from(rewritten).unwrap().command else {
+                panic!("expected exec command");
+            };
+            let parsed = aas_core::execargs::parse_exec_args(&rest, false, Some("codex")).unwrap();
+            assert!(!parsed.debug);
+            assert_eq!(parsed.forward_args, ["-d", "claude"]);
         }
         let _ = std::fs::remove_dir_all(dir);
     }

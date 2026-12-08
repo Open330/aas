@@ -144,6 +144,8 @@ fn permits_stale_fallback(error: &str) -> bool {
         "no stored credential",
         "re-login required",
         "access token expired",
+        // agy, signed out: "Please sign in to view account usage."
+        "please sign in",
     ]
     .iter()
     .any(|marker| lower.contains(marker))
@@ -492,6 +494,9 @@ mod tests {
         assert!(!permits_stale_fallback("token invalid (HTTP 401)"));
         assert!(!permits_stale_fallback(
             "credential refresh failed; re-login required"
+        ));
+        assert!(!permits_stale_fallback(
+            "Please sign in to view account usage."
         ));
         assert!(permits_stale_fallback("network error"));
         assert!(permits_stale_fallback("rate limited (HTTP 429)"));
