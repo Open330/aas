@@ -337,10 +337,15 @@ pub fn link_shared_state(
 /// - `.gemini` holds agy's credential, caches and state; [`AGY`] shares the parts worth sharing.
 /// - agy's application data directory holds the scope its keyring entries are filed under, so a
 ///   profile that shared it would share the system keyring credential too.
+/// - On macOS agy files its credential in the login keychain under one fixed item
+///   (`gemini`/`antigravity`), whatever its home, and reads that item before its token file.
+///   `security` finds the login keychain through `$HOME/Library/Keychains`; a profile that could
+///   see it would sign in as whichever account last wrote the item, so the profile gets none.
 #[cfg(unix)]
 const AGY_PRIVATE: &[&str] = &[
     ".gemini",
     "Library/Application Support/antigravity",
+    "Library/Keychains",
     ".config/antigravity",
 ];
 
@@ -396,11 +401,15 @@ fn mirror_home_dir(real: &std::path::Path, home: &std::path::Path, rel: &std::pa
         let Some(rel_str) = rel_path.to_str() else {
             continue;
         };
-        if AGY_PRIVATE.contains(&rel_str) {
-            continue;
-        }
         let target = entry.path();
         let link = here.join(&name);
+        if AGY_PRIVATE.contains(&rel_str) {
+            // A profile laid out before this entry became private still links it.
+            if std::fs::read_link(&link).is_ok_and(|to| to == target) {
+                let _ = std::fs::remove_file(&link);
+            }
+            continue;
+        }
         let holds_private = AGY_PRIVATE
             .iter()
             .any(|private| std::path::Path::new(private).starts_with(&rel_path));
@@ -987,12 +996,20 @@ mod tests {
         std::fs::create_dir_all(real.join("Library/Application Support/antigravity")).unwrap();
         std::fs::create_dir_all(real.join("Library/Application Support/Other")).unwrap();
         std::fs::create_dir_all(real.join("Library/Caches")).unwrap();
+        std::fs::create_dir_all(real.join("Library/Keychains")).unwrap();
         std::env::set_var(crate::platform::REAL_HOME_ENV, &real);
 
         let home = root.join("profile");
         std::fs::create_dir_all(&home).unwrap();
         // An older aas, or a careless user, linked the whole Library.
         std::os::unix::fs::symlink(real.join("Library"), home.join("Library")).unwrap();
+        link_home_overlay("agy", &home);
+        // aas 0.2.7 linked the keychains too; the next launch has to take that back.
+        std::os::unix::fs::symlink(
+            real.join("Library/Keychains"),
+            home.join("Library/Keychains"),
+        )
+        .unwrap();
         link_home_overlay("agy", &home);
         link_shared_state("agy", &home, false, None);
 
@@ -1020,6 +1037,8 @@ mod tests {
         assert!(!home
             .join("Library/Application Support/antigravity")
             .exists());
+        // The login keychain holds agy's one credential item for every home: never reachable.
+        assert!(std::fs::symlink_metadata(home.join("Library/Keychains")).is_err());
 
         // Entries that come and go in the home follow on the next launch.
         std::fs::write(real.join(".npmrc"), "").unwrap();
