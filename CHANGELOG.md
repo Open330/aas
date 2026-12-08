@@ -5,6 +5,13 @@ All notable user-facing changes are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- Keep agy accounts apart on macOS. agy files its credential in a single login-keychain item and
+  reads it before the profile's token file, so once any agy run outside SSH had written that
+  item, every agy profile signed in, and reported usage, as that one account. agy profiles no
+  longer see `~/Library/Keychains`; existing profiles drop the link at their next launch.
+
 ## [0.2.8] - 2026-12-08
 
 ### Changed
