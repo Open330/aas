@@ -21,7 +21,7 @@ pub use agy::LOGIN_FILE_STORAGE_ENV as AGY_LOGIN_FILE_STORAGE_ENV;
 pub use key_adapter::{trusted_endpoint_base, KeyEndpoint};
 pub use snapshot::{
     resolve_scope, snapshot, snapshot_sorted, snapshot_sorted_with_cache, AccountUsage,
-    UsageCacheMode,
+    UsageCacheMode, STALE_MAX_AGE_MS,
 };
 
 /// The adapters the CLI drives. `Grok`/`Zai` share `key_adapter`; `Cursor` is a marker.
@@ -95,6 +95,12 @@ impl Provider {
             Provider::Pi => "pi",
             Provider::Agy => "agy",
         }
+    }
+
+    /// Whether a live usage read takes seconds rather than one HTTP round trip. agy's usage comes
+    /// from starting the CLI itself, which signs in and loads its configuration first.
+    pub fn slow_usage(&self) -> bool {
+        matches!(self, Provider::Agy)
     }
 
     /// Structured usage for the stored account (live fetch; failures land in `Usage::error`).

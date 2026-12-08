@@ -5,6 +5,13 @@ All notable user-facing changes are recorded here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- `aas usage` no longer waits about 5 seconds for agy. Once agy's snapshot is older than 10
+  minutes (up to a day), the last reading is shown at once, marked with its age, and a background
+  `aas usage <account> --fresh` refreshes it for the next call. Auto-pick (`aas exec agy`) gets
+  the same reading instead of timing out to the active account.
+
 ## [0.2.7] - 2026-12-08
 
 ### Added
