@@ -7,7 +7,28 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
+/// Set by `aas exec` for an agent whose profile home replaces `HOME` itself (agy), naming the
+/// user's real home directory.
+///
+/// Everything started inside such an agent — a shell, `aas` again — inherits the profile as
+/// `HOME`, and would otherwise take it for the user's home: resolve the aas state directory, the
+/// agent's system install and every other home-relative path inside one account's profile.
+pub const REAL_HOME_ENV: &str = "AAS_REAL_HOME";
+
+/// The variable agy resolves its home from. agy keeps everything under `~/.gemini` and offers no
+/// variable to move it, so a profile home is handed to it as the home directory itself.
+#[cfg(not(windows))]
+pub const AGY_HOME_ENV: &str = "HOME";
+#[cfg(windows)]
+pub const AGY_HOME_ENV: &str = "USERPROFILE";
+
 pub fn home_dir() -> PathBuf {
+    if let Some(real) = std::env::var_os(REAL_HOME_ENV)
+        .map(PathBuf::from)
+        .filter(|dir| dir.is_absolute())
+    {
+        return real;
+    }
     dirs::home_dir().unwrap_or_else(|| PathBuf::from("."))
 }
 
@@ -197,6 +218,19 @@ pub fn pi_auth_path() -> PathBuf {
     pi_agent_dir().join("auth.json")
 }
 
+/// The home directory the Antigravity CLI (`agy`) reads `.gemini` from: an override set while
+/// `aas login` reads a fresh sign-in back out of a profile, else the user's home.
+pub fn agy_home() -> PathBuf {
+    if let Some(dir) = lock_overrides().get(AGY_HOME_ENV) {
+        return dir.clone();
+    }
+    home_dir()
+}
+
+pub fn agy_token_path() -> PathBuf {
+    agy_home().join(crate::naming::AGY_TOKEN_FILE)
+}
+
 /// Installed Grok CLI version used by the cloud proxy's client-identification headers.
 pub fn grok_version() -> String {
     std::fs::read_to_string(grok_home().join("version.json"))
@@ -221,6 +255,7 @@ pub fn system_home_for(provider: &str) -> Option<PathBuf> {
         "codex" => Some(codex_home()),
         "grok" => Some(grok_home()),
         "pi" => Some(pi_agent_dir()),
+        "agy" => Some(agy_home()),
         _ => None,
     }
 }
@@ -273,6 +308,28 @@ mod tests {
 
         std::env::remove_var("CLAUDE_CONFIG_DIR");
         std::env::remove_var("AAS_CONFIG_DIR");
+    }
+
+    #[test]
+    fn real_home_wins_over_a_profile_home_inherited_as_home() {
+        let _guard = crate::ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let real = home_dir();
+        std::env::set_var(REAL_HOME_ENV, "/tmp/aas-real-home");
+        assert_eq!(home_dir(), PathBuf::from("/tmp/aas-real-home"));
+        assert_eq!(agy_home(), PathBuf::from("/tmp/aas-real-home"));
+        assert_eq!(
+            agy_token_path(),
+            PathBuf::from("/tmp/aas-real-home/.gemini/antigravity-cli/antigravity-oauth-token")
+        );
+        // A relative value is not a home anyone chose.
+        std::env::set_var(REAL_HOME_ENV, "relative");
+        assert_eq!(home_dir(), real);
+        std::env::remove_var(REAL_HOME_ENV);
+
+        set_home_override(AGY_HOME_ENV, Path::new("/tmp/aas-login-stage"));
+        assert_eq!(agy_home(), PathBuf::from("/tmp/aas-login-stage"));
+        clear_home_override(AGY_HOME_ENV);
+        assert_eq!(agy_home(), real);
     }
 
     #[test]

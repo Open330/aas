@@ -13,7 +13,7 @@ use aas_core::platform::config_dir;
 use std::path::{Path, PathBuf};
 
 /// Providers whose native CLI `aas exec` can launch.
-pub const SHIMMABLE: &[&str] = &["claude", "codex", "grok", "pi"];
+pub const SHIMMABLE: &[&str] = &["claude", "codex", "grok", "pi", "agy"];
 
 #[derive(clap::Subcommand, Debug)]
 pub enum ShimAction {
@@ -53,6 +53,8 @@ fn override_env(provider: &str) -> &'static [&'static str] {
         "codex" => &["CODEX_HOME", "OPENAI_API_KEY", "OPENAI_BASE_URL"],
         "grok" => &["GROK_HOME", "XAI_API_KEY", "GROK_API_KEY"],
         "pi" => &["PI_CODING_AGENT_DIR", "PI_AUTH_JSON"],
+        // agy's home is `$HOME`, which is always set, so only an explicit sign-in choice counts.
+        "agy" => &["GEMINI_API_KEY", "AGY_ADC_AUTH"],
         _ => &[],
     }
 }

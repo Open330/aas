@@ -24,7 +24,7 @@ brew install open330/tap/aas
   success cache; use `--fresh` for an explicit live request.
 - **Cross-provider execution:** run one agent's UI against another provider's backend (aas proxy).
 - **One static binary, no dependencies.** Supports Claude Code, Codex, Grok/xAI, Z.AI,
-  Kimi/Moonshot, Cursor and Pi.
+  Kimi/Moonshot, Cursor, Pi and Antigravity (`agy`).
 - **Coming from [`asx`](https://github.com/jiunbae/asx)?** aas moves its state directory
   (`…/asx` → `…/aas`) on first run, so existing logins appear without re-login. Agents already
   running keep working; `aas migrate` shows when the old path can go.
@@ -95,6 +95,9 @@ aas login codex server --headless     # CLI-only box: device-code flow (no brows
 # Pi authenticates in its TUI; snapshot its complete auth.json afterwards
 pi                                      # run /login
 aas load pi personal
+
+# Antigravity CLI: open the printed URL, sign in, paste the code back (works over SSH too)
+aas login agy work
 
 # See what you have, and live quota for every account (parallel fetch)
 aas list
@@ -301,7 +304,21 @@ changes. Authentication failures do not display quota from an earlier successful
 the corresponding links from the profile. Windows profiles keep their own state.
 
 **Providers:** `claude`, `codex`, `grok` (alias `xai`), `zai`, `kimi` (alias `moonshot`),
-`cursor`, `pi`.
+`cursor`, `pi`, `agy` (alias `antigravity`).
+
+**Antigravity CLI (`agy`).** agy keeps everything under `~/.gemini` and has no variable to move
+it, so `aas exec` runs it with the account's profile as `$HOME`. The rest of your home
+(`.gitconfig`, `.ssh`, `.config`, …) is linked into the profile, so the tools agy starts keep
+working; `$AAS_REAL_HOME` names your real home inside the session. Settings, skills and
+conversations under `~/.gemini` are shared per the share flags.
+
+- `aas login agy <name>` signs in with agy's URL-and-code flow and stops agy once the token is
+  saved. The flow needs no local browser, so it also works over SSH and on headless hosts.
+- On a host where agy cannot run interactively, sign in elsewhere and pass the token file:
+  `AAS_AGY_TOKEN_JSON="$(cat ~/.gemini/antigravity-cli/antigravity-oauth-token)" aas login agy <name>`.
+- `aas usage` reads agy's 5-hour and weekly quota through `agy usage`.
+- agy runs only on its own accounts: it cannot be a cross-provider frontend or backend, and
+  `aas export` does not apply to it.
 
 **Kimi / Moonshot.** Kimi serves an Anthropic-compatible API, so Claude Code runs on it directly:
 
