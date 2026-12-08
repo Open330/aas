@@ -5,6 +5,8 @@ All notable user-facing changes are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.2.9] - 2026-12-08
+
 ### Fixed
 
 - Keep agy accounts apart on macOS. agy files its credential in a single login-keychain item and
@@ -566,7 +568,8 @@ All notable user-facing changes are recorded here. The format follows
 - Hardened account storage, provider adapters, proxy authentication, retries, installers, and
   portable app packaging.
 
-[Unreleased]: https://github.com/Open330/aas/compare/v0.2.8...HEAD
+[Unreleased]: https://github.com/Open330/aas/compare/v0.2.9...HEAD
+[0.2.9]: https://github.com/Open330/aas/compare/v0.2.8...v0.2.9
 [0.2.8]: https://github.com/Open330/aas/compare/v0.2.7...v0.2.8
 [0.2.7]: https://github.com/Open330/aas/compare/v0.2.6...v0.2.7
 [0.2.6]: https://github.com/Open330/aas/compare/v0.2.5...v0.2.6
