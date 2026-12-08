@@ -1,6 +1,7 @@
 //! `aas` CLI entry point. Command surface mirrors asx (see `docs/PARITY_SPEC.md` §A).
 //! Includes storage, account management, same-provider exec, and the cross-provider proxy.
 
+mod background;
 mod candidates;
 mod exec;
 mod export;
@@ -494,6 +495,7 @@ async fn cmd_list(
         // Shared fetch path (also used by aas-bar): parallel usage for every account.
         let items =
             aas_providers::snapshot_sorted_with_cache(store, provider, sort, cache_mode).await?;
+        background::refresh_stale(&items);
         let rows: Vec<UsageRow> = items
             .into_iter()
             .map(|it| {
@@ -608,6 +610,7 @@ async fn cmd_usage_json(
 ) -> anyhow::Result<()> {
     let items =
         aas_providers::snapshot_sorted_with_cache(store, provider, sort, cache_mode).await?;
+    background::refresh_stale(&items);
     println!("{}", serde_json::to_string(&usage_json_response(&items))?);
     Ok(())
 }
@@ -1423,6 +1426,7 @@ mod tests {
             active: true,
             cached: true,
             fetched_at_ms: Some(456),
+            stale: false,
             usage: aas_core::usage::Usage {
                 headline: "Grok team".into(),
                 plan: Some("team".into()),

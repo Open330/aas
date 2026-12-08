@@ -57,6 +57,7 @@ pub async fn rank(
 ) -> anyhow::Result<Vec<Candidate>> {
     let items =
         aas_providers::snapshot_sorted_with_cache(store, provider, AccountSort::Name, mode).await?;
+    crate::background::refresh_stale(&items);
     let now = now_ms();
     let mut ranked: Vec<Candidate> = items
         .into_iter()

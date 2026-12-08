@@ -47,13 +47,22 @@ pub struct AccountUsage {
     pub cached: bool,
     /// Epoch milliseconds of the successful provider response, when available.
     pub fetched_at_ms: Option<i64>,
+    /// `usage` is an older snapshot served in place of a slow live read (see
+    /// [`Provider::slow_usage`]). The caller should refresh it without waiting, for example with a
+    /// background `aas usage <account> --fresh`.
+    pub stale: bool,
 }
 
 struct FetchedUsage {
     usage: Usage,
     cached: bool,
     fetched_at_ms: Option<i64>,
+    stale: bool,
 }
+
+/// How old a snapshot of a slow provider may be and still be shown while it refreshes. Quota
+/// windows run for hours, so a day-old reading still says roughly where an account stands.
+pub const STALE_MAX_AGE_MS: i64 = 24 * 60 * 60 * 1000;
 
 fn cache_key(provider: Provider, account: &str) -> String {
     format!("{}/{account}", provider.id())
@@ -76,7 +85,19 @@ fn from_cache(mut entry: CacheEntry, error: Option<String>) -> FetchedUsage {
         usage: entry.usage,
         cached: true,
         fetched_at_ms: Some(entry.fetched_at_ms),
+        stale: false,
     }
+}
+
+/// Serve an expired snapshot instead of waiting on a slow live read, flagged for a refresh.
+fn stale_from_cache(entry: CacheEntry, now_ms: i64) -> FetchedUsage {
+    let minutes = (now_ms - entry.fetched_at_ms).max(0) / 60_000;
+    let mut fetched = from_cache(entry, None);
+    fetched.usage.notes.push(format!(
+        "as of {minutes}m ago; refreshing in the background"
+    ));
+    fetched.stale = true;
+    fetched
 }
 
 fn failure_with_cache(key: &str, headline: &str, error: String) -> FetchedUsage {
@@ -86,6 +107,7 @@ fn failure_with_cache(key: &str, headline: &str, error: String) -> FetchedUsage 
             usage: Usage::error(headline, error),
             cached: false,
             fetched_at_ms: None,
+            stale: false,
         })
 }
 
@@ -136,6 +158,7 @@ fn usage_failure(key: &str, usage: Usage, requested_at_ms: i64) -> FetchedUsage 
             usage,
             cached: false,
             fetched_at_ms: None,
+            stale: false,
         })
 }
 
@@ -174,10 +197,13 @@ async fn fetch_account(provider: Provider, account: &str, mode: UsageCacheMode) 
     }
 
     if mode == UsageCacheMode::PreferCache {
-        if let Some(entry) = usage_cache::get(&key)
-            .filter(|entry| entry.is_fresh(requested_at_ms, DEFAULT_MAX_AGE_MS))
-        {
-            return from_cache(entry, None);
+        if let Some(entry) = usage_cache::get(&key) {
+            if entry.is_fresh(requested_at_ms, DEFAULT_MAX_AGE_MS) {
+                return from_cache(entry, None);
+            }
+            if provider.slow_usage() && entry.is_fresh(requested_at_ms, STALE_MAX_AGE_MS) {
+                return stale_from_cache(entry, requested_at_ms);
+            }
         }
     }
 
@@ -292,6 +318,7 @@ async fn fetch_account(provider: Provider, account: &str, mode: UsageCacheMode) 
         usage,
         cached: false,
         fetched_at_ms: Some(fetched_at_ms),
+        stale: false,
     }
 }
 
@@ -378,6 +405,7 @@ pub async fn snapshot_sorted_with_cache(
             usage: Usage::error("", "usage fetch task failed"),
             cached: false,
             fetched_at_ms: None,
+            stale: false,
         });
         output.push(AccountUsage {
             provider,
@@ -387,6 +415,7 @@ pub async fn snapshot_sorted_with_cache(
             usage: fetched.usage,
             cached: fetched.cached,
             fetched_at_ms: fetched.fetched_at_ms,
+            stale: fetched.stale,
         });
     }
     Ok(output)
@@ -430,6 +459,32 @@ mod tests {
         assert_eq!(fetched.usage.meters[0].used_pct, 100.0);
         assert!(fetched.usage.error.is_none());
         assert!(fetched.usage.notes[0].contains("not a live check"));
+    }
+
+    #[test]
+    fn a_slow_providers_expired_snapshot_is_served_and_flagged_for_refresh() {
+        let now = now_ms();
+        let fetched = stale_from_cache(
+            CacheEntry {
+                fetched_at_ms: now - 25 * 60_000,
+                usage: Usage {
+                    meters: vec![aas_core::usage::Meter::new("7d", 36.0, None)],
+                    ..Default::default()
+                },
+            },
+            now,
+        );
+        assert!(fetched.cached);
+        assert!(fetched.stale);
+        assert_eq!(fetched.usage.meters[0].used_pct, 36.0);
+        assert!(fetched.usage.error.is_none());
+        assert_eq!(
+            fetched.usage.notes,
+            ["as of 25m ago; refreshing in the background"]
+        );
+        // Only agy is slow enough to be answered from an expired snapshot.
+        assert!(Provider::Agy.slow_usage());
+        assert!(!Provider::Claude.slow_usage() && !Provider::Codex.slow_usage());
     }
 
     #[test]
