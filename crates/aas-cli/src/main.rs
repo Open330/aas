@@ -207,6 +207,19 @@ enum Command {
         #[command(flatten)]
         share: ShareArgs,
     },
+    /// Keep an account out of automatic picks (`aas exec <provider>`, `aas candidates`); it then
+    /// runs only when named, e.g. `aas e <name>`.
+    Hide {
+        /// `[provider] <name>`
+        #[arg(num_args = 1..=2, required = true)]
+        args: Vec<String>,
+    },
+    /// Let a hidden account be picked automatically again.
+    Unhide {
+        /// `[provider] <name>`
+        #[arg(num_args = 1..=2, required = true)]
+        args: Vec<String>,
+    },
     /// Refresh (rotate) a stored credential.
     Refresh {
         #[arg(value_name = "PROVIDER_OR_ACCOUNT")]
@@ -363,6 +376,8 @@ async fn main() {
         Command::Rename { from, to } => cmd_rename(&store, &from, &to),
         Command::Remove { args } => cmd_remove(&store, &args),
         Command::Sharing { name, share } => cmd_sharing(&store, &name, &share),
+        Command::Hide { args } => cmd_set_hidden(&store, &args, true),
+        Command::Unhide { args } => cmd_set_hidden(&store, &args, false),
         Command::Refresh {
             provider,
             name,
@@ -423,6 +438,8 @@ fn rewrite_default_exec_args(
         "remove",
         "rm",
         "sharing",
+        "hide",
+        "unhide",
         "refresh",
         "exec",
         "e",
@@ -592,6 +609,7 @@ async fn cmd_list(
                 active: active.as_deref() == Some(a.name.as_str()),
                 current_in_system: current,
                 sharing,
+                hidden: a.hidden,
             });
         }
     }
@@ -1184,6 +1202,44 @@ fn cmd_remove(store: &AccountStore, args: &[String]) -> anyhow::Result<()> {
         }
     }
     aas_core::usage_cache::invalidate(&format!("{prov}/{name}"));
+    Ok(())
+}
+
+fn cmd_set_hidden(store: &AccountStore, args: &[String], hidden: bool) -> anyhow::Result<()> {
+    let account = match args {
+        [name] => store.get_by_name(name)?,
+        [provider, name] => store.get(&normalize_provider_key(provider), name)?,
+        _ => anyhow::bail!(
+            "Usage: aas {} [provider] <name>",
+            if hidden { "hide" } else { "unhide" }
+        ),
+    };
+    let Some(account) = account else {
+        anyhow::bail!("Account not found: {}", args.join(" "));
+    };
+    let id = format!("{}/{}", account.provider, account.name);
+    if account.hidden == hidden {
+        ui::success(format!(
+            "{id} is already {}",
+            if hidden { "hidden" } else { "visible" }
+        ));
+        return Ok(());
+    }
+    store.set_hidden(&account.provider, &account.name, hidden)?;
+    if hidden {
+        ui::success(format!(
+            "Hid {id}: automatic picks skip it; run it with `aas e {}`",
+            account.name
+        ));
+        if store.get_active(&account.provider)?.as_deref() == Some(account.name.as_str()) {
+            ui::warn(format!(
+                "{id} is still the active {} account; `aas switch` to another to stop using it by default",
+                account.provider
+            ));
+        }
+    } else {
+        ui::success(format!("{id} can be picked automatically again"));
+    }
     Ok(())
 }
 

@@ -353,6 +353,9 @@ impl AccountStore {
                 rec.share = rec.share.or_else(|| existing.share.clone());
                 rec.profile_type = rec.profile_type.or(existing.profile_type);
                 rec.meta = rec.meta.or_else(|| existing.meta.clone());
+                // Signing in again or restoring a bundle written before the flag existed must not
+                // bring a hidden account back into automatic picks; only `unhide` does that.
+                rec.hidden = rec.hidden || existing.hidden;
                 *existing = rec.clone();
             } else {
                 store.accounts.push(rec.clone());
@@ -469,6 +472,24 @@ impl AccountStore {
                     name: name.into(),
                 })?;
             acc.share = share;
+            self.save_unlocked(&store)
+        })
+    }
+
+    /// Hide an account from automatic selection, or show it again.
+    pub fn set_hidden(&self, provider: &str, name: &str, hidden: bool) -> Result<(), StoreError> {
+        self.with_exclusive(|| {
+            let prov = canonical_provider(provider);
+            let mut store = self.load_unlocked()?;
+            let acc = store
+                .accounts
+                .iter_mut()
+                .find(|a| canonical_provider(&a.provider) == prov && a.name == name)
+                .ok_or_else(|| StoreError::NotFound {
+                    provider: provider.into(),
+                    name: name.into(),
+                })?;
+            acc.hidden = hidden;
             self.save_unlocked(&store)
         })
     }
@@ -700,6 +721,23 @@ mod tests {
         assert_eq!(s.list(Some("claude")).unwrap().len(), 1);
         assert!(s.remove("claude", "a@x").unwrap());
         assert_eq!(s.list(None).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn hidden_flag_persists_and_clears() {
+        let s = AccountStore::at(tmp());
+        s.add(AccountRecord::new("claude", "spare")).unwrap();
+        s.set_hidden("Claude", "spare", true).unwrap();
+        assert!(s.get("claude", "spare").unwrap().unwrap().hidden);
+        // Re-adding the account (a fresh login, an older bundle) keeps it hidden.
+        s.add(AccountRecord::new("claude", "spare")).unwrap();
+        assert!(s.get("claude", "spare").unwrap().unwrap().hidden);
+        s.set_hidden("claude", "spare", false).unwrap();
+        assert!(!s.get("claude", "spare").unwrap().unwrap().hidden);
+        assert!(matches!(
+            s.set_hidden("claude", "missing", true),
+            Err(StoreError::NotFound { .. })
+        ));
     }
 
     #[test]

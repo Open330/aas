@@ -64,17 +64,22 @@ pub struct ListRow {
     pub active: bool,
     pub current_in_system: bool,
     pub sharing: Sharing,
+    /// Skipped by automatic picks; runs only when named.
+    pub hidden: bool,
 }
 
 pub fn render_list_table(rows: &[ListRow]) {
     let mut table = new_table();
     table.set_header(vec!["", "Provider", "Account", "Sharing"]);
     for r in rows {
-        let (txt, color) = match &r.sharing {
+        let (mut txt, color) = match &r.sharing {
             Sharing::Categories(s) => (s.clone(), Color::Yellow),
             Sharing::CurrentInSystem => ("current in system".to_string(), Color::Cyan),
             Sharing::System => ("system".to_string(), Color::DarkGrey),
         };
+        if r.hidden {
+            txt.push_str(" · hidden");
+        }
         table.add_row(vec![
             marker_cell(r.active, r.current_in_system),
             Cell::new(&r.provider),

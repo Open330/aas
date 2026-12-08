@@ -185,7 +185,7 @@ aas exec primary.codex --fallback backup.codex -- <agent arguments>
 `cached`, `fetchedAtMs`, `remainingPct`, `paceScore`, `usageCooldownUntilMs`, and `meters`.
 Eligible entries sort first, then by pace (below) descending, remaining quota descending, the
 active account, and ID ascending.
-Reasons are `quota_available`, `excluded`, `usage_rate_limited`, `usage_error`,
+Reasons are `quota_available`, `hidden`, `excluded`, `usage_rate_limited`, `usage_error`,
 `usage_unknown`, or `quota_exhausted`. Eligibility is quota evidence, not a model
 compatibility or inference-auth guarantee. `--fresh` bypasses success and failure caches;
 usage endpoint cooldowns remain authoritative. Empty results are an empty array.
@@ -207,6 +207,12 @@ account has usable quota, the provider's active account runs instead. A system p
 picked while it is the live system credential, and accounts named with `--fallback` are never
 picked as the primary. The active account is never changed.
 `--pick active` (consumed only for provider targets) restores the active-account behavior.
+
+`aas hide <name>` keeps an account out of every automatic pick: `aas exec <provider>` skips it
+and `candidates` lists it as ineligible with reason `hidden`, so tools that rank through
+`candidates` skip it too. It still runs when named (`aas e <name>`), and `aas list` marks it
+`hidden`. `aas unhide <name>` makes it pickable again. Hiding the active account does not change
+the active account; `aas switch` to another one to stop using it by default.
 
 `--fallback` must precede `--`; every named account must match the primary's provider
 and endpoint. It opts into the local translating proxy, including same-provider

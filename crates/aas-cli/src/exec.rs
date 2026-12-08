@@ -414,7 +414,7 @@ async fn resolve_exec_target(
         // login does not make one): run an account rather than refuse.
         if store.get_active(&provider)?.is_none() {
             let mut accounts = store.list(Some(&provider))?;
-            accounts.retain(|account| !fallback.contains(&account.name));
+            accounts.retain(|account| !account.hidden && !fallback.contains(&account.name));
             if let Some(account) = accounts.into_iter().next() {
                 eprintln!("aas: no active {provider} account; using {}.", account.name);
                 return Ok((account, rest));
@@ -431,7 +431,8 @@ async fn auto_pick(
     exclude: &[String],
 ) -> anyhow::Result<Option<aas_core::AccountRecord>> {
     let mut accounts = store.list(Some(provider))?;
-    accounts.retain(|account| !exclude.contains(&account.name));
+    // A hidden account runs only when named, never as an automatic pick.
+    accounts.retain(|account| !account.hidden && !exclude.contains(&account.name));
     if accounts.len() <= 1 || get_adapter(provider).is_none() {
         return Ok(accounts.into_iter().next());
     }
@@ -466,6 +467,10 @@ async fn auto_pick(
         let Some(account) = store.get(&candidate.provider, &candidate.name)? else {
             continue;
         };
+        // Hidden while the accounts were being ranked.
+        if account.hidden {
+            continue;
+        }
         // A system profile only runs while it is the live system credential.
         if account.profile_type == Some(ProfileType::System)
             && !is_current_system_profile(&account.provider, &account.name).await

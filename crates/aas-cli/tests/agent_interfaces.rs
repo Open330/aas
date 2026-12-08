@@ -425,6 +425,83 @@ fn provider_exec_auto_picks_the_best_paced_account_unless_told_active() {
     assert!((body["accounts"][0]["paceScore"].as_f64().unwrap() - 2.8).abs() < 1e-3);
 }
 
+#[cfg(unix)]
+#[test]
+fn hidden_accounts_run_only_when_named() {
+    use std::os::unix::fs::PermissionsExt;
+    let fixture = Fixture::new();
+    let bin = fixture.0.join("codex");
+    std::fs::write(&bin, "#!/bin/sh\nprintf '%s\\n' \"$CODEX_HOME\"\n").unwrap();
+    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis();
+    // backup has far more quota left, so it would win the pick if it were visible.
+    let entry = |used| json!({"fetchedAtMs":now,"usage":{"headline":"test","plan":null,"meters":[{"label":"5h","used_pct":used,"reset_ms":null}],"notes":[],"error":null}});
+    std::fs::write(
+        fixture.0.join("usage-cache.json"),
+        json!({"version":1,"entries":{"codex/primary":entry(80),"codex/backup":entry(10)}})
+            .to_string(),
+    )
+    .unwrap();
+    let run = |args: &[&str]| {
+        let output = fixture
+            .command()
+            .env("AAS_SHIM_BIN", &bin)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{args:?}: {output:?}");
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    };
+    let home = |name: &str| {
+        format!(
+            "{}\n",
+            fixture.0.join(format!("profiles/codex-{name}")).display()
+        )
+    };
+
+    run(&["hide", "backup"]);
+    let stored: Value =
+        serde_json::from_str(&std::fs::read_to_string(fixture.0.join("accounts.json")).unwrap())
+            .unwrap();
+    let backup = stored["accounts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["name"] == "backup")
+        .unwrap();
+    assert_eq!(backup["hidden"], true);
+
+    assert_eq!(run(&["e", "codex"]), home("primary"));
+    assert_eq!(run(&["e", "backup"]), home("backup"));
+    let body: Value =
+        serde_json::from_str(&run(&["candidates", "--provider", "codex", "--json"])).unwrap();
+    assert_eq!(body["accounts"][0]["name"], "primary");
+    assert_eq!(body["accounts"][1]["name"], "backup");
+    assert_eq!(body["accounts"][1]["eligible"], false);
+    assert_eq!(body["accounts"][1]["reason"], "hidden");
+    assert!(run(&["list", "codex"]).contains("hidden"));
+
+    // With only hidden accounts left, the provider falls back to its active account as before.
+    run(&["hide", "codex", "primary"]);
+    // Without an active account either, nothing runs: a hidden account is never the stand-in.
+    let refused = fixture
+        .command()
+        .env("AAS_SHIM_BIN", &bin)
+        .args(["e", "codex"])
+        .output()
+        .unwrap();
+    assert!(!refused.status.success(), "{refused:?}");
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("No active account"));
+    std::fs::write(fixture.0.join(".active.json"), r#"{"codex":"primary"}"#).unwrap();
+    assert_eq!(run(&["e", "codex"]), home("primary"));
+
+    run(&["unhide", "backup"]);
+    assert_eq!(run(&["e", "codex"]), home("backup"));
+}
+
 #[test]
 fn invalid_fallback_pools_fail_before_launch_or_refresh() {
     let fixture = Fixture::new();
