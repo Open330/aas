@@ -5,6 +5,13 @@ All notable user-facing changes are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Support the Antigravity CLI (`agy`, alias `antigravity`): `aas login agy` (headless-friendly
+  URL-and-code sign-in, or a token passed in `AAS_AGY_TOKEN_JSON`), `aas exec`, `aas usage`
+  (5-hour and weekly quota), `aas switch`, `aas shim` and `aas update`. Each account runs with
+  its own profile as `$HOME`, with the rest of the real home linked in.
+
 ## [0.2.6] - 2026-12-07
 
 ### Changed

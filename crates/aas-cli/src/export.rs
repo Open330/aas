@@ -137,6 +137,15 @@ pub fn cmd_export(store: &AccountStore, name: &str, shell: Shell) -> anyhow::Res
         .to_string();
     let secret = secure_store::get_secret(&acct.provider, &acct.name);
 
+    if key == "agy" && !system {
+        // agy reads its profile from `$HOME`; exporting that would move the whole shell's home.
+        ui::warn(format!(
+            "{}/{} runs with its profile as the home directory, which a shell export cannot do safely.",
+            acct.provider, acct.name
+        ));
+        ui::hint(format!("run under it:  aas exec {name}"));
+        return Ok(());
+    }
     let vars = profile_env_vars(&key, system, home, secret.as_deref());
 
     if vars.is_empty() {

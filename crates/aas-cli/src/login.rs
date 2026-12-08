@@ -30,6 +30,7 @@ fn home_env_var(provider_key: &str) -> Option<&'static str> {
         "codex" => Some("CODEX_HOME"),
         "grok" => Some("GROK_HOME"),
         "pi" => Some("PI_CODING_AGENT_DIR"),
+        "agy" => Some(platform::AGY_HOME_ENV),
         _ => None,
     }
 }
@@ -83,6 +84,87 @@ fn run_native(
     Ok(status)
 }
 
+/// Whether `raw` is an agy token document that can sign in.
+fn is_agy_token(raw: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(raw)
+        .ok()
+        .and_then(|v| {
+            v.pointer("/token/refresh_token")
+                .and_then(|t| t.as_str())
+                .map(|t| !t.is_empty())
+        })
+        .unwrap_or(false)
+}
+
+/// Sign agy in with `home` as its home directory.
+///
+/// agy has no login subcommand: started bare, it signs in first and then opens its interactive
+/// session. The sign-in is complete once a new token lands in the profile, so agy is stopped
+/// there instead of leaving the user inside a session they did not ask for.
+///
+/// [`aas_providers::AGY_LOGIN_FILE_STORAGE_ENV`] makes agy keep the token in its file (where aas
+/// reads it back) and sign in through a URL and a pasted code, which works without a local
+/// browser — a headless login needs nothing more.
+async fn run_agy_login(home: &Path) -> anyhow::Result<()> {
+    let token = home.join(aas_core::naming::AGY_TOKEN_FILE);
+    let before = std::fs::read_to_string(&token).ok();
+    let signed_in = || {
+        std::fs::read_to_string(&token)
+            .ok()
+            .filter(|raw| Some(raw) != before.as_ref() && is_agy_token(raw))
+            .is_some()
+    };
+    let (marker, value) = aas_providers::AGY_LOGIN_FILE_STORAGE_ENV;
+    let mut child = tokio::process::Command::new(platform::native_agent_program("agy"))
+        .env(platform::AGY_HOME_ENV, home)
+        .env(platform::REAL_HOME_ENV, platform::home_dir())
+        .env(marker, value)
+        .env_remove("GEMINI_API_KEY")
+        .env_remove("AGY_ADC_AUTH")
+        .current_dir(home)
+        .spawn()
+        .map_err(|error| anyhow::anyhow!("could not start agy: {error}"))?;
+    loop {
+        tokio::select! {
+            status = child.wait() => {
+                let status = status?;
+                if signed_in() {
+                    return Ok(());
+                }
+                anyhow::bail!(match status.code() {
+                    Some(code) => format!("agy exited with code {code} before the sign-in finished"),
+                    None => "agy was terminated before the sign-in finished".to_string(),
+                });
+            }
+            _ = tokio::time::sleep(std::time::Duration::from_millis(500)) => {
+                if signed_in() {
+                    stop_agy(&mut child).await;
+                    return Ok(());
+                }
+            }
+        }
+    }
+}
+
+/// End agy politely so it restores the terminal, then forcibly if it does not.
+async fn stop_agy(child: &mut tokio::process::Child) {
+    #[cfg(unix)]
+    if let Some(pid) = child.id() {
+        // SAFETY: signalling a child this process spawned and has not yet reaped.
+        unsafe {
+            libc::kill(pid as libc::pid_t, libc::SIGTERM);
+        }
+        if tokio::time::timeout(std::time::Duration::from_secs(3), child.wait())
+            .await
+            .is_ok()
+        {
+            return;
+        }
+    }
+    let _ = child.kill().await;
+    let _ = child.wait().await;
+}
+
 async fn login_in_home(
     provider: Provider,
     target: &str,
@@ -102,18 +184,26 @@ async fn login_in_home(
         provider.id(),
         if device_auth { " (headless)" } else { "" }
     ));
-    if device_auth {
-        ui::hint("follow the device-code prompt below");
+    if provider == Provider::Agy {
+        ui::hint("open the URL agy prints, sign in, then paste the code it shows back here");
+        let home = home
+            .map(Path::to_path_buf)
+            .unwrap_or_else(platform::home_dir);
+        run_agy_login(&home).await?;
     } else {
-        ui::hint("a browser will open — finish the sign-in there");
-    }
-    let status = run_native(&cmd, env)?;
-    if !status.success() {
-        let message = match status.code() {
-            Some(code) => format!("native login exited with code {code}"),
-            None => "native login was terminated by a signal".to_string(),
-        };
-        anyhow::bail!(message);
+        if device_auth {
+            ui::hint("follow the device-code prompt below");
+        } else {
+            ui::hint("a browser will open — finish the sign-in there");
+        }
+        let status = run_native(&cmd, env)?;
+        if !status.success() {
+            let message = match status.code() {
+                Some(code) => format!("native login exited with code {code}"),
+                None => "native login was terminated by a signal".to_string(),
+            };
+            anyhow::bail!(message);
+        }
     }
 
     // Load the newly logged-in session out of the profile home, not the system install.
@@ -223,6 +313,17 @@ pub async fn run_login_flow(
         anyhow::bail!(
             "Pi has no non-interactive login command. Run `pi`, complete `/login`, then `aas load pi {target}`. Or set PI_AUTH_JSON to a complete auth.json document."
         );
+    }
+
+    // agy signs in through its own TUI (below). A token document issued on another machine can
+    // be supplied instead, for a host where agy cannot run interactively.
+    if provider == Provider::Agy {
+        if let Ok(raw) = std::env::var("AAS_AGY_TOKEN_JSON") {
+            if !raw.trim().is_empty() {
+                provider.load_agy_token_json(&target, raw.trim()).await?;
+                return Ok(Some(target));
+            }
+        }
     }
 
     // 4. Providers without a native login flow.

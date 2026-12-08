@@ -465,7 +465,7 @@ fn can_show_sharing(provider: &str, profile_type: Option<ProfileType>) -> bool {
     profile_type != Some(ProfileType::System)
         && matches!(
             normalize_provider_key(provider).as_str(),
-            "claude" | "codex" | "grok" | "pi"
+            "claude" | "codex" | "grok" | "pi" | "agy"
         )
 }
 
@@ -703,6 +703,7 @@ fn provider_title(provider: &str) -> &'static str {
         "grok" => "Grok",
         "cursor" => "Cursor",
         "pi" => "Pi",
+        "agy" => "Antigravity",
         _ => "Other",
     }
 }
@@ -980,7 +981,7 @@ async fn cmd_load(
                     ui::hint(format!("shell env:     eval \"$(aas export {prov})\""));
                 } else {
                     ui::error(format!("Unknown provider: {prov}"));
-                    ui::hint("providers: claude · codex · grok · zai · kimi · cursor · pi");
+                    ui::hint("providers: claude · codex · grok · zai · kimi · cursor · pi · agy");
                     ui::hint("`load` snapshots the currently logged-in credential, e.g.:  aas load codex");
                 }
                 std::process::exit(1);
@@ -1041,7 +1042,7 @@ async fn cmd_login(
         (Some(p), n) => (p.clone(), n.clone()),
         (None, _) => {
             ui::error("Specify a provider to log in.");
-            ui::hint("providers:  claude · codex · grok · zai · kimi · pi");
+            ui::hint("providers:  claude · codex · grok · zai · kimi · pi · agy");
             ui::hint("example:    aas login claude work");
             std::process::exit(2);
         }
@@ -1179,9 +1180,11 @@ fn cmd_sharing(store: &AccountStore, name: &str, share: &ShareArgs) -> anyhow::R
     };
     if !matches!(
         normalize_provider_key(&acct.provider).as_str(),
-        "claude" | "codex" | "grok" | "pi"
+        "claude" | "codex" | "grok" | "pi" | "agy"
     ) {
-        anyhow::bail!("Sharing is only available for agent profiles (claude, codex, grok, pi).");
+        anyhow::bail!(
+            "Sharing is only available for agent profiles (claude, codex, grok, pi, agy)."
+        );
     }
     if acct.profile_type == Some(ProfileType::System) {
         anyhow::bail!(

@@ -103,6 +103,14 @@ fn agent_spec(provider: &str) -> Option<AgentSpec> {
             bypass: &[],
             stub: Some("{}"),
         }),
+        // agy has no home variable of its own: a profile home is handed to it as `$HOME`.
+        "agy" => Some(AgentSpec {
+            bin: "agy",
+            home_env: platform::AGY_HOME_ENV,
+            file: aas_core::naming::AGY_TOKEN_FILE,
+            bypass: &["--dangerously-skip-permissions"],
+            stub: None,
+        }),
         _ => None,
     }
 }
@@ -199,6 +207,10 @@ fn set_0600(p: &Path) {
 fn set_0600(_p: &Path) {}
 
 fn seed_agent_home(provider_key: &str, dir: &Path) {
+    if provider_key == "agy" {
+        seed_agy_onboarding(dir);
+        return;
+    }
     if provider_key != "claude" {
         return;
     }
@@ -215,6 +227,26 @@ fn seed_agent_home(provider_key: &str, dir: &Path) {
     }
     if std::fs::write(&p, serde_json::to_string(&json).unwrap_or_default()).is_ok() {
         set_0600(&p);
+    }
+}
+
+/// Carry the user's finished agy onboarding into a profile, so its first start does not walk
+/// through the theme and sign-in wizard again. Only a profile that has no record of its own gets
+/// one; best effort.
+fn seed_agy_onboarding(home: &Path) {
+    const ONBOARDING: &str = ".gemini/antigravity-cli/cache/onboarding.json";
+    let here = home.join(ONBOARDING);
+    if here.exists() {
+        return;
+    }
+    let Ok(raw) = std::fs::read_to_string(platform::home_dir().join(ONBOARDING)) else {
+        return;
+    };
+    if let Some(parent) = here.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if std::fs::write(&here, raw).is_ok() {
+        set_0600(&here);
     }
 }
 
@@ -261,6 +293,9 @@ fn scrub_inherited_credentials(env: &mut HashMap<String, String>) {
         "MOONSHOT_KEY",
         "AAS_KIMI_API_KEY",
         "PI_AUTH_JSON",
+        // agy signs in with these ahead of its own credential.
+        "GEMINI_API_KEY",
+        "AGY_ADC_AUTH",
         "CURSOR_ACCESS_TOKEN",
         "AAS_PROXY_API_KEY",
         "ANTHROPIC_BASE_URL",
@@ -518,6 +553,15 @@ pub async fn cmd_exec(store: &AccountStore, name: &str, rest: &[String]) -> anyh
         fallback_names.push(candidate.name.clone());
     }
     let use_proxy = is_cross || !fallback_credentials.is_empty();
+    // agy cannot be pointed at another endpoint, nor its credential served to another agent.
+    if use_proxy
+        && (normalize_provider_key(&agent_provider) == "agy"
+            || normalize_provider_key(&profile_provider) == "agy")
+    {
+        anyhow::bail!(
+            "agy runs only under its own accounts; proxy and fallback runs do not support it"
+        );
+    }
     if use_proxy && aas_proxy::adapters::pick_backend(&profile_provider, acct.endpoint()).is_none()
     {
         anyhow::bail!("Proxy execution is not supported for provider '{profile_provider}'");
@@ -575,7 +619,13 @@ pub async fn cmd_exec(store: &AccountStore, name: &str, rest: &[String]) -> anyh
                     "{profile_provider}/{account_name} is a system profile but is not current in system. Run: aas switch {account_name}"
                 );
             }
-            if let Some(dir) = caller_system_home(std::env::var(spec.home_env).ok()) {
+            if spec.home_env == platform::AGY_HOME_ENV {
+                // The inherited home may be another agy profile; this account lives in the real one.
+                env.insert(
+                    spec.home_env.into(),
+                    platform::home_dir().display().to_string(),
+                );
+            } else if let Some(dir) = caller_system_home(std::env::var(spec.home_env).ok()) {
                 env.insert(spec.home_env.into(), dir);
             }
         } else {
@@ -590,6 +640,15 @@ pub async fn cmd_exec(store: &AccountStore, name: &str, rest: &[String]) -> anyh
             // Codex resolves its package root from CODEX_HOME, so `codex update` run inside a
             // session would install into this profile alone and repoint the shared launcher at it.
             share::link_codex_package_root(&normalize_provider_key(&agent_provider), &home);
+            // An agy profile is the agent's whole home directory, so it has to carry the user's.
+            share::link_home_overlay(&profile_provider, &home);
+        }
+        if spec.home_env == platform::AGY_HOME_ENV {
+            // Whatever agy starts sees the profile as `$HOME`; this names the user's own.
+            env.insert(
+                platform::REAL_HOME_ENV.into(),
+                platform::home_dir().display().to_string(),
+            );
         }
     } else {
         let home = cross_session_home(&agent_provider, &account_name);

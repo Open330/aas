@@ -38,6 +38,7 @@ pub fn shared_entries(provider: &str) -> &'static [SharedEntry] {
         "codex" => &CODEX,
         "grok" => &GROK,
         "pi" => &PI,
+        "agy" => &AGY,
         _ => &[],
     }
 }
@@ -89,6 +90,23 @@ static PI: [SharedEntry; 7] = [
     dir("themes", "settings"),
     file("AGENTS.md", "settings"),
     file("settings.json", "settings"),
+];
+
+/// agy's system home is the user's home itself (see [`crate::platform::agy_home`]), so its entries
+/// are paths below `.gemini` rather than names directly inside the home.
+static AGY: [SharedEntry; 9] = [
+    dir(".gemini/antigravity-cli/conversations", "sessions"),
+    file(
+        ".gemini/antigravity-cli/conversation_summaries.db",
+        "sessions",
+    ),
+    dir(".gemini/antigravity/brain", "sessions"),
+    dir(".gemini/antigravity-cli/skills", "skills"),
+    dir(".gemini/config", "settings"),
+    file(".gemini/antigravity-cli/settings.json", "settings"),
+    file(".gemini/antigravity-cli/hooks.json", "settings"),
+    file(".gemini/GEMINI.md", "settings"),
+    file(".gemini/AGENTS.md", "settings"),
 ];
 
 /// Categories a provider actually supports, ordered by SHARE_CATEGORIES. asx
@@ -305,6 +323,108 @@ pub fn link_shared_state(
             Ok(_) => continue, // preserve existing data and working links
             Err(_) => {}
         }
+        // Entries may sit below the home (agy's `.gemini/...`), so their parent can be missing.
+        if let Some(parent) = link.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let _ = symlink(&target, &link);
+    }
+}
+
+/// Paths below the user's home that an agy profile keeps for itself. Everything else in the home
+/// is linked into the profile by [`link_home_overlay`].
+///
+/// - `.gemini` holds agy's credential, caches and state; [`AGY`] shares the parts worth sharing.
+/// - agy's application data directory holds the scope its keyring entries are filed under, so a
+///   profile that shared it would share the system keyring credential too.
+#[cfg(unix)]
+const AGY_PRIVATE: &[&str] = &[
+    ".gemini",
+    "Library/Application Support/antigravity",
+    ".config/antigravity",
+];
+
+/// Make a profile home that stands in for `$HOME` (agy) look like the user's home.
+///
+/// agy offers no variable that moves its state, so `aas exec` hands it the profile as its home
+/// directory. Everything agy starts — a shell, git, ssh, gh, a package manager — inherits that
+/// home and would find no `.gitconfig`, no `.ssh`, no credentials. Each entry of the real home
+/// is therefore linked into the profile, except agy's own state (`AGY_PRIVATE`); a directory
+/// that contains private state is recreated and mirrored entry by entry instead.
+///
+/// Links are refreshed on every launch: an entry that appeared in the home since is linked, one
+/// that disappeared loses its dangling link, and anything the profile created for itself stays.
+#[cfg(unix)]
+pub fn link_home_overlay(provider: &str, home: &std::path::Path) {
+    if normalize_provider_key(provider) != "agy" {
+        return;
+    }
+    let real = crate::platform::home_dir();
+    let canon = |p: &std::path::Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    if canon(&real) == canon(home) {
+        return;
+    }
+    mirror_home_dir(&real, home, std::path::Path::new(""));
+}
+
+#[cfg(not(unix))]
+pub fn link_home_overlay(_provider: &str, _home: &std::path::Path) {}
+
+#[cfg(unix)]
+fn mirror_home_dir(real: &std::path::Path, home: &std::path::Path, rel: &std::path::Path) {
+    use std::os::unix::fs::symlink;
+
+    let source = real.join(rel);
+    let here = home.join(rel);
+    // Drop links to entries the home no longer has.
+    if let Ok(entries) = std::fs::read_dir(&here) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let ours =
+                std::fs::read_link(&path).is_ok_and(|to| to == source.join(entry.file_name()));
+            if ours && !path.exists() {
+                let _ = std::fs::remove_file(&path);
+            }
+        }
+    }
+    let Ok(entries) = std::fs::read_dir(&source) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let rel_path = rel.join(&name);
+        let Some(rel_str) = rel_path.to_str() else {
+            continue;
+        };
+        if AGY_PRIVATE.contains(&rel_str) {
+            continue;
+        }
+        let target = entry.path();
+        let link = here.join(&name);
+        let holds_private = AGY_PRIVATE
+            .iter()
+            .any(|private| std::path::Path::new(private).starts_with(&rel_path));
+        if holds_private {
+            if !target.is_dir() {
+                continue;
+            }
+            // An older link to the whole directory would share the private entry inside it.
+            if std::fs::read_link(&link).is_ok_and(|to| to == target) {
+                let _ = std::fs::remove_file(&link);
+            }
+            if std::fs::create_dir_all(&link).is_ok() {
+                mirror_home_dir(real, home, &rel_path);
+            }
+            continue;
+        }
+        match std::fs::symlink_metadata(&link) {
+            Ok(meta) if meta.file_type().is_symlink() && !link.exists() => {
+                let _ = std::fs::remove_file(&link);
+            }
+            Ok(_) => continue, // the profile's own entry, or a working link
+            Err(_) => {}
+        }
+        let _ = std::fs::create_dir_all(&here);
         let _ = symlink(&target, &link);
     }
 }
@@ -847,5 +967,90 @@ mod tests {
             describe_share(Some(&["sessions".to_string()]), Some("codex")),
             "shared: sessions (isolated: skills, settings)"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_agy_profile_carries_the_home_but_keeps_its_own_agy_state() {
+        let _guard = crate::ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let root = std::env::temp_dir().join(format!("aas-agy-overlay-{}", std::process::id()));
+        let real = root.join("home");
+        std::fs::create_dir_all(real.join(".ssh")).unwrap();
+        std::fs::write(real.join(".gitconfig"), "[user]").unwrap();
+        std::fs::create_dir_all(real.join(".gemini/antigravity-cli")).unwrap();
+        std::fs::write(
+            real.join(".gemini/antigravity-cli/antigravity-oauth-token"),
+            "{}",
+        )
+        .unwrap();
+        std::fs::write(real.join(".gemini/GEMINI.md"), "rules").unwrap();
+        std::fs::create_dir_all(real.join("Library/Application Support/antigravity")).unwrap();
+        std::fs::create_dir_all(real.join("Library/Application Support/Other")).unwrap();
+        std::fs::create_dir_all(real.join("Library/Caches")).unwrap();
+        std::env::set_var(crate::platform::REAL_HOME_ENV, &real);
+
+        let home = root.join("profile");
+        std::fs::create_dir_all(&home).unwrap();
+        // An older aas, or a careless user, linked the whole Library.
+        std::os::unix::fs::symlink(real.join("Library"), home.join("Library")).unwrap();
+        link_home_overlay("agy", &home);
+        link_shared_state("agy", &home, false, None);
+
+        let is_link = |p: &std::path::Path| {
+            std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink())
+        };
+        assert!(is_link(&home.join(".ssh")));
+        assert!(is_link(&home.join(".gitconfig")));
+        // agy's state stays the profile's: the credential is never linked from the real home.
+        assert!(!is_link(&home.join(".gemini")));
+        assert!(!home
+            .join(".gemini/antigravity-cli/antigravity-oauth-token")
+            .exists());
+        // Shared settings reach it through links below `.gemini`.
+        assert!(is_link(&home.join(".gemini/GEMINI.md")));
+        assert_eq!(
+            std::fs::read_to_string(home.join(".gemini/GEMINI.md")).unwrap(),
+            "rules"
+        );
+        // A directory holding private state is mirrored, not linked.
+        assert!(!is_link(&home.join("Library")));
+        assert!(!is_link(&home.join("Library/Application Support")));
+        assert!(is_link(&home.join("Library/Caches")));
+        assert!(is_link(&home.join("Library/Application Support/Other")));
+        assert!(!home
+            .join("Library/Application Support/antigravity")
+            .exists());
+
+        // Entries that come and go in the home follow on the next launch.
+        std::fs::write(real.join(".npmrc"), "").unwrap();
+        std::fs::remove_file(real.join(".gitconfig")).unwrap();
+        std::fs::write(home.join(".profile-own"), "mine").unwrap();
+        link_home_overlay("agy", &home);
+        assert!(is_link(&home.join(".npmrc")));
+        assert!(std::fs::symlink_metadata(home.join(".gitconfig")).is_err());
+        assert_eq!(
+            std::fs::read_to_string(home.join(".profile-own")).unwrap(),
+            "mine"
+        );
+
+        // Other agents' homes are not touched.
+        let codex = root.join("codex");
+        std::fs::create_dir_all(&codex).unwrap();
+        link_home_overlay("codex", &codex);
+        assert!(std::fs::read_dir(&codex).unwrap().next().is_none());
+
+        std::env::remove_var(crate::platform::REAL_HOME_ENV);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn agy_shares_sessions_skills_and_settings() {
+        assert_eq!(
+            supported_share_categories("agy"),
+            ["sessions", "skills", "settings"]
+        );
+        assert!(shared_entries("agy")
+            .iter()
+            .all(|entry| entry.name.starts_with(".gemini/")));
     }
 }

@@ -110,7 +110,7 @@ fn detect(real: &Path, provider: &str) -> Option<Method> {
             });
         }
     }
-    matches!(provider, "claude" | "codex" | "grok").then_some(Method::SelfUpdate)
+    matches!(provider, "claude" | "codex" | "grok" | "agy").then_some(Method::SelfUpdate)
 }
 
 /// A standalone install keeps one entry per version under `releases/` (Codex) or `versions/`
@@ -451,6 +451,8 @@ mod tests {
         let grok = Path::new("/home/u/.grok/downloads/grok-linux-x86_64");
         assert_eq!(detect(grok, "grok"), Some(Method::SelfUpdate));
         assert_eq!(detect(Path::new("/usr/bin/pi"), "pi"), None);
+        let agy = Path::new("/Users/a/.local/bin/agy");
+        assert_eq!(detect(agy, "agy"), Some(Method::SelfUpdate));
     }
 
     #[test]

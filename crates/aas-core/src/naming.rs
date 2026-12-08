@@ -5,7 +5,14 @@
 use std::path::PathBuf;
 
 /// Providers with a registered adapter (asx `listKnownProviders()`), minus the `claude-code` alias.
-pub const KNOWN_PROVIDERS: &[&str] = &["claude", "codex", "zai", "grok", "kimi", "cursor", "pi"];
+pub const KNOWN_PROVIDERS: &[&str] = &[
+    "claude", "codex", "zai", "grok", "kimi", "cursor", "pi", "agy",
+];
+
+/// Where the Antigravity CLI keeps its OAuth token, relative to the home directory it runs under.
+/// agy has no home variable of its own: everything it stores lives under `$HOME/.gemini`, so a
+/// profile home stands in for `$HOME` and its credential sits this deep inside it.
+pub const AGY_TOKEN_FILE: &str = ".gemini/antigravity-cli/antigravity-oauth-token";
 
 /// asx `normalizeProvider`: canonical provider id, or `None` if unrecognized.
 pub fn normalize_provider(p: &str) -> Option<String> {
@@ -15,8 +22,10 @@ pub fn normalize_provider(p: &str) -> Option<String> {
         "xai" => Some("grok".into()),
         // Moonshot AI ships the Kimi models; both names appear in their own docs and env vars.
         "moonshot" => Some("kimi".into()),
+        // The Antigravity CLI installs as `agy`; its product name is accepted as well.
+        "antigravity" => Some("agy".into()),
         "openai" => Some("openai".into()),
-        "claude" | "codex" | "zai" | "grok" | "kimi" | "cursor" | "pi" => Some(k),
+        "claude" | "codex" | "zai" | "grok" | "kimi" | "cursor" | "pi" | "agy" => Some(k),
         _ => None,
     }
 }
@@ -41,6 +50,7 @@ pub fn provider_short_name(p: &str) -> String {
         "zai" => "zai".into(),
         "kimi" | "moonshot" => "kimi".into(),
         "pi" => "pi".into(),
+        "agy" | "antigravity" => "agy".into(),
         _ => {
             let stripped = k.strip_suffix("-code").unwrap_or(&k);
             stripped.split('-').next().unwrap_or(stripped).to_string()
@@ -58,6 +68,8 @@ pub fn normalize_provider_key(p: &str) -> String {
         "grok".into()
     } else if k == "moonshot" {
         "kimi".into()
+    } else if k == "antigravity" {
+        "agy".into()
     } else {
         k
     }
@@ -77,6 +89,7 @@ pub fn native_cred_file(provider: &str) -> &'static str {
     match normalize_provider_key(provider).as_str() {
         "claude" => ".credentials.json",
         "codex" | "grok" | "pi" => "auth.json",
+        "agy" => AGY_TOKEN_FILE,
         _ => "credential",
     }
 }
@@ -153,5 +166,18 @@ mod tests {
         assert_eq!(native_cred_file("codex"), "auth.json");
         assert_eq!(native_cred_file("pi"), "auth.json");
         assert_eq!(native_cred_file("cursor"), "credential");
+        assert_eq!(
+            native_cred_file("agy"),
+            ".gemini/antigravity-cli/antigravity-oauth-token"
+        );
+    }
+
+    #[test]
+    fn antigravity_is_an_alias_for_agy() {
+        assert_eq!(normalize_provider("Antigravity").as_deref(), Some("agy"));
+        assert_eq!(normalize_provider("agy").as_deref(), Some("agy"));
+        assert_eq!(normalize_provider_key("antigravity"), "agy");
+        assert_eq!(provider_short_name("agy"), "agy");
+        assert_eq!(derive_account_name(Some("me@example.com"), "agy"), "me.agy");
     }
 }

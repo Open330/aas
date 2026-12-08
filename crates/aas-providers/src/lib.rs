@@ -1,4 +1,4 @@
-//! Provider adapters (claude/codex/grok/zai/cursor/pi): credential storage, auth/switch/refresh,
+//! Provider adapters (claude/codex/grok/zai/cursor/pi/agy): credential storage, auth/switch/refresh,
 //! and structured [`Usage`]. Ported from asx `src/providers/*`. See `docs/PARITY_SPEC.md` §F.
 //!
 //! Unlike asx (which returns a preformatted color string), `usage()` returns structured
@@ -8,6 +8,7 @@ use aas_core::naming::normalize_provider;
 use aas_core::usage::Usage;
 use std::fs::File;
 
+mod agy;
 mod claude;
 mod codex;
 mod common;
@@ -16,6 +17,7 @@ mod key_adapter;
 mod pi;
 mod snapshot;
 
+pub use agy::LOGIN_FILE_STORAGE_ENV as AGY_LOGIN_FILE_STORAGE_ENV;
 pub use key_adapter::{trusted_endpoint_base, KeyEndpoint};
 pub use snapshot::{
     resolve_scope, snapshot, snapshot_sorted, snapshot_sorted_with_cache, AccountUsage,
@@ -32,6 +34,7 @@ pub enum Provider {
     Kimi,
     Cursor,
     Pi,
+    Agy,
 }
 
 /// Result of a credential refresh. `needs_relogin` = the refresh token is revoked/absent, so
@@ -54,12 +57,13 @@ pub fn get_adapter(name: &str) -> Option<Provider> {
         "kimi" => Some(Provider::Kimi),
         "cursor" => Some(Provider::Cursor),
         "pi" => Some(Provider::Pi),
+        "agy" => Some(Provider::Agy),
         _ => None,
     }
 }
 
 /// asx `listKnownProviders()` order, with third-party key providers grouped after the natives.
-pub fn all_providers() -> [Provider; 7] {
+pub fn all_providers() -> [Provider; 8] {
     [
         Provider::Claude,
         Provider::Codex,
@@ -68,6 +72,7 @@ pub fn all_providers() -> [Provider; 7] {
         Provider::Kimi,
         Provider::Cursor,
         Provider::Pi,
+        Provider::Agy,
     ]
 }
 
@@ -88,6 +93,7 @@ impl Provider {
             Provider::Kimi => "kimi",
             Provider::Cursor => "cursor",
             Provider::Pi => "pi",
+            Provider::Agy => "agy",
         }
     }
 
@@ -101,6 +107,7 @@ impl Provider {
             Provider::Kimi => key_adapter::usage("kimi", account).await,
             Provider::Cursor => cursor::usage(account),
             Provider::Pi => pi::usage(account).await,
+            Provider::Agy => agy::usage(account).await,
         }
     }
 
@@ -114,6 +121,7 @@ impl Provider {
             Provider::Kimi => key_adapter::current_credential("kimi").await,
             Provider::Cursor => cursor::current_credential().await,
             Provider::Pi => pi::current_credential().await,
+            Provider::Agy => agy::current_credential().await,
         }
     }
 
@@ -140,6 +148,7 @@ impl Provider {
             Provider::Kimi => key_adapter::current_email("kimi").await,
             Provider::Cursor => cursor::current_email().await,
             Provider::Pi => pi::current_email().await,
+            Provider::Agy => agy::current_email().await,
         }
     }
 
@@ -154,6 +163,7 @@ impl Provider {
             Provider::Kimi => key_adapter::load_current("kimi", account, label).await,
             Provider::Cursor => cursor::load_current(account, label).await,
             Provider::Pi => pi::load_current(account, label).await,
+            Provider::Agy => agy::load_current(account, label).await,
         }
     }
 
@@ -168,6 +178,7 @@ impl Provider {
             Provider::Kimi => key_adapter::switch_to("kimi", account).await,
             Provider::Cursor => cursor::switch_to(account).await,
             Provider::Pi => pi::switch_to(account).await,
+            Provider::Agy => agy::switch_to(account).await,
         }
     }
 
@@ -182,6 +193,7 @@ impl Provider {
             Provider::Kimi => key_adapter::clear_current("kimi").await,
             Provider::Cursor => cursor::clear_current().await,
             Provider::Pi => pi::clear_current().await,
+            Provider::Agy => agy::clear_current().await,
         }
     }
 
@@ -192,7 +204,10 @@ impl Provider {
             Provider::Codex => codex::is_expired(account).await,
             // Key/marker providers have no expiry.
             Provider::Grok => key_adapter::is_grok_expired(account),
-            Provider::Zai | Provider::Kimi | Provider::Cursor | Provider::Pi => false,
+            // agy renews its own access token at start-up and writes it back into the profile.
+            Provider::Zai | Provider::Kimi | Provider::Cursor | Provider::Pi | Provider::Agy => {
+                false
+            }
         }
     }
 
@@ -260,6 +275,11 @@ impl Provider {
                 message: "pi auth.json does not require a unified refresh".into(),
                 needs_relogin: false,
             },
+            Provider::Agy => RefreshOutcome {
+                ok: true,
+                message: "agy renews its own access token when it starts".into(),
+                needs_relogin: false,
+            },
         }
     }
 
@@ -273,6 +293,8 @@ impl Provider {
             Provider::Kimi => key_adapter::login_command("kimi"),
             Provider::Cursor => cursor::login_command(),
             Provider::Pi => None,
+            // agy has no login subcommand: a bare start signs in first (see `aas login`).
+            Provider::Agy => Some(vec!["agy".to_string()]),
         }
     }
 
@@ -319,6 +341,17 @@ impl Provider {
         }
     }
 
+    /// Store an agy token document supplied through the headless `AAS_AGY_TOKEN_JSON` flow.
+    pub async fn load_agy_token_json(&self, account: &str, raw: &str) -> anyhow::Result<()> {
+        match self {
+            Provider::Agy => {
+                let _lock = self.lifecycle_lock().await.map_err(anyhow::Error::msg)?;
+                agy::load_raw_and_activate(account, raw)
+            }
+            other => anyhow::bail!("{} does not accept AAS_AGY_TOKEN_JSON", other.id()),
+        }
+    }
+
     /// Store a complete Pi auth.json supplied through the headless `PI_AUTH_JSON` flow.
     pub async fn load_pi_auth_json(&self, account: &str, raw: &str) -> anyhow::Result<()> {
         match self {
@@ -344,6 +377,8 @@ mod tests {
         assert_eq!(get_adapter("zai"), Some(Provider::Zai));
         assert_eq!(get_adapter("cursor"), Some(Provider::Cursor));
         assert_eq!(get_adapter("pi"), Some(Provider::Pi));
+        assert_eq!(get_adapter("agy"), Some(Provider::Agy));
+        assert_eq!(get_adapter("antigravity"), Some(Provider::Agy)); // alias
         assert_eq!(get_adapter("openai"), None); // known target, but no local adapter
         assert_eq!(get_adapter("nope"), None);
     }
@@ -357,7 +392,7 @@ mod tests {
         let order: Vec<&str> = all_providers().iter().map(|p| p.id()).collect();
         assert_eq!(
             order,
-            ["claude", "codex", "zai", "grok", "kimi", "cursor", "pi"]
+            ["claude", "codex", "zai", "grok", "kimi", "cursor", "pi", "agy"]
         );
     }
 
