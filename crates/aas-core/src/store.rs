@@ -353,6 +353,9 @@ impl AccountStore {
                 rec.share = rec.share.or_else(|| existing.share.clone());
                 rec.profile_type = rec.profile_type.or(existing.profile_type);
                 rec.meta = rec.meta.or_else(|| existing.meta.clone());
+                // Signing in again or restoring a bundle written before the flag existed must not
+                // bring a hidden account back into automatic picks; only `unhide` does that.
+                rec.hidden = rec.hidden || existing.hidden;
                 *existing = rec.clone();
             } else {
                 store.accounts.push(rec.clone());
@@ -725,6 +728,9 @@ mod tests {
         let s = AccountStore::at(tmp());
         s.add(AccountRecord::new("claude", "spare")).unwrap();
         s.set_hidden("Claude", "spare", true).unwrap();
+        assert!(s.get("claude", "spare").unwrap().unwrap().hidden);
+        // Re-adding the account (a fresh login, an older bundle) keeps it hidden.
+        s.add(AccountRecord::new("claude", "spare")).unwrap();
         assert!(s.get("claude", "spare").unwrap().unwrap().hidden);
         s.set_hidden("claude", "spare", false).unwrap();
         assert!(!s.get("claude", "spare").unwrap().unwrap().hidden);

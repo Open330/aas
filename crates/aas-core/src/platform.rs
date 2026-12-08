@@ -281,6 +281,7 @@ mod tests {
 
     #[test]
     fn expand_home_replaces_tilde() {
+        let _guard = crate::ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
         assert_eq!(expand_home("~/x/y"), home_dir().join("x/y"));
         assert_eq!(expand_home("/abs/path"), PathBuf::from("/abs/path"));
     }
@@ -353,6 +354,8 @@ mod tests {
 
     #[test]
     fn pi_defaults_to_nested_agent_dir() {
+        // Another test points the home at a temporary directory while it holds this lock.
+        let _guard = crate::ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
         std::env::remove_var("PI_CODING_AGENT_DIR");
         assert_eq!(pi_agent_dir(), home_dir().join(".pi/agent"));
     }

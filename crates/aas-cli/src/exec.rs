@@ -467,6 +467,10 @@ async fn auto_pick(
         let Some(account) = store.get(&candidate.provider, &candidate.name)? else {
             continue;
         };
+        // Hidden while the accounts were being ranked.
+        if account.hidden {
+            continue;
+        }
         // A system profile only runs while it is the live system credential.
         if account.profile_type == Some(ProfileType::System)
             && !is_current_system_profile(&account.provider, &account.name).await

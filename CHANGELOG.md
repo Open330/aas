@@ -9,7 +9,8 @@ All notable user-facing changes are recorded here. The format follows
 
 - `aas hide <name>` / `aas unhide <name>` keep an account out of automatic picks. A hidden
   account is skipped by `aas exec <provider>`, reported by `aas candidates` as ineligible with
-  reason `hidden`, marked in `aas list`, and still runs when named.
+  reason `hidden`, marked in `aas list`, and still runs when named. Signing in to it again
+  keeps it hidden.
 
 ## [0.2.10] - 2026-12-09
 
