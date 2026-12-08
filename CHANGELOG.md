@@ -5,6 +5,8 @@ All notable user-facing changes are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.2.10] - 2026-12-09
+
 ### Fixed
 
 - An agy started by aas (`exec`, `usage`, `login`) is no longer rerouted by an installed `agy`
@@ -588,7 +590,8 @@ All notable user-facing changes are recorded here. The format follows
 - Hardened account storage, provider adapters, proxy authentication, retries, installers, and
   portable app packaging.
 
-[Unreleased]: https://github.com/Open330/aas/compare/v0.2.9...HEAD
+[Unreleased]: https://github.com/Open330/aas/compare/v0.2.10...HEAD
+[0.2.10]: https://github.com/Open330/aas/compare/v0.2.9...v0.2.10
 [0.2.9]: https://github.com/Open330/aas/compare/v0.2.8...v0.2.9
 [0.2.8]: https://github.com/Open330/aas/compare/v0.2.7...v0.2.8
 [0.2.7]: https://github.com/Open330/aas/compare/v0.2.6...v0.2.7
