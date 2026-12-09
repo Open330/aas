@@ -430,10 +430,13 @@ fn mirror_home_dir(real: &std::path::Path, home: &std::path::Path, rel: &std::pa
             Ok(meta) if meta.file_type().is_symlink() && !link.exists() => {
                 let _ = std::fs::remove_file(&link);
             }
-            // An empty directory something created while the entry was missing (macOS makes
-            // `Library/Keychains` when asked for a keychain it cannot find) gives way to the
-            // link; `remove_dir` leaves one with anything in it alone.
-            Ok(meta) if meta.is_dir() && std::fs::remove_dir(&link).is_ok() => {}
+            // While aas 0.2.9 kept the keychains out, macOS made an empty `Library/Keychains`
+            // in their place when asked for a keychain it could not find; it gives way to the
+            // link. `remove_dir` leaves one with anything in it alone.
+            Ok(meta)
+                if rel_str == "Library/Keychains"
+                    && meta.is_dir()
+                    && std::fs::remove_dir(&link).is_ok() => {}
             Ok(_) => continue, // the profile's own entry, or a working link
             Err(_) => {}
         }
@@ -1012,10 +1015,9 @@ mod tests {
         // the next launch links them again.
         let _ = std::fs::remove_file(home.join("Library/Keychains"));
         std::fs::create_dir(home.join("Library/Keychains")).unwrap();
-        // A directory the profile filled itself is its own.
+        // Any other directory the profile made is its own, even an empty one.
         std::fs::create_dir_all(real.join(".docker")).unwrap();
         std::fs::create_dir_all(home.join(".docker")).unwrap();
-        std::fs::write(home.join(".docker/own"), "").unwrap();
         link_home_overlay("agy", &home);
         link_shared_state("agy", &home, false, None);
 
@@ -1046,7 +1048,7 @@ mod tests {
         // The login keychain stays reachable for the tools run inside agy.
         assert!(is_link(&home.join("Library/Keychains")));
         assert!(!is_link(&home.join(".docker")));
-        assert!(home.join(".docker/own").exists());
+        assert!(home.join(".docker").is_dir());
 
         // Entries that come and go in the home follow on the next launch.
         std::fs::write(real.join(".npmrc"), "").unwrap();
