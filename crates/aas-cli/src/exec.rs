@@ -619,6 +619,12 @@ pub async fn cmd_exec(store: &AccountStore, name: &str, rest: &[String]) -> anyh
     // for every shell it will ever spawn — and each of those takes the shim's guard branch and
     // runs the bare CLI unrouted, silently ignoring the active account.
     env.remove(SHIM_GUARD_ENV);
+    if spec.home_env == platform::AGY_HOME_ENV {
+        // Keep the credential in the profile's token file, out of the login keychain item every
+        // agy home shares (see `aas_providers::AGY_FILE_TOKEN_STORAGE_ENV`).
+        let (key, value) = aas_providers::AGY_FILE_TOKEN_STORAGE_ENV;
+        env.insert(key.into(), value.into());
+    }
     let secret = secure_store::get_secret(&profile_provider, &account_name);
 
     // Claude long-lived token → env auth (same-provider claude only).

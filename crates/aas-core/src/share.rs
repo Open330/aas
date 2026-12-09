@@ -337,15 +337,15 @@ pub fn link_shared_state(
 /// - `.gemini` holds agy's credential, caches and state; [`AGY`] shares the parts worth sharing.
 /// - agy's application data directory holds the scope its keyring entries are filed under, so a
 ///   profile that shared it would share the system keyring credential too.
-/// - On macOS agy files its credential in the login keychain under one fixed item
-///   (`gemini`/`antigravity`), whatever its home, and reads that item before its token file.
-///   `security` finds the login keychain through `$HOME/Library/Keychains`; a profile that could
-///   see it would sign in as whichever account last wrote the item, so the profile gets none.
+///
+/// The login keychain (`Library/Keychains`) is linked like the rest of the home: aas starts agy
+/// with its keychain storage turned off, so the keychain stays usable for everything else run
+/// inside an agy session (`gh`, git's `osxkeychain` helper), and macOS has a keychain to offer
+/// when something asks for one.
 #[cfg(unix)]
 const AGY_PRIVATE: &[&str] = &[
     ".gemini",
     "Library/Application Support/antigravity",
-    "Library/Keychains",
     ".config/antigravity",
 ];
 
@@ -430,6 +430,10 @@ fn mirror_home_dir(real: &std::path::Path, home: &std::path::Path, rel: &std::pa
             Ok(meta) if meta.file_type().is_symlink() && !link.exists() => {
                 let _ = std::fs::remove_file(&link);
             }
+            // An empty directory something created while the entry was missing (macOS makes
+            // `Library/Keychains` when asked for a keychain it cannot find) gives way to the
+            // link; `remove_dir` leaves one with anything in it alone.
+            Ok(meta) if meta.is_dir() && std::fs::remove_dir(&link).is_ok() => {}
             Ok(_) => continue, // the profile's own entry, or a working link
             Err(_) => {}
         }
@@ -1004,12 +1008,14 @@ mod tests {
         // An older aas, or a careless user, linked the whole Library.
         std::os::unix::fs::symlink(real.join("Library"), home.join("Library")).unwrap();
         link_home_overlay("agy", &home);
-        // aas 0.2.7 linked the keychains too; the next launch has to take that back.
-        std::os::unix::fs::symlink(
-            real.join("Library/Keychains"),
-            home.join("Library/Keychains"),
-        )
-        .unwrap();
+        // aas 0.2.9 kept the keychains out, and macOS left an empty directory in their place;
+        // the next launch links them again.
+        let _ = std::fs::remove_file(home.join("Library/Keychains"));
+        std::fs::create_dir(home.join("Library/Keychains")).unwrap();
+        // A directory the profile filled itself is its own.
+        std::fs::create_dir_all(real.join(".docker")).unwrap();
+        std::fs::create_dir_all(home.join(".docker")).unwrap();
+        std::fs::write(home.join(".docker/own"), "").unwrap();
         link_home_overlay("agy", &home);
         link_shared_state("agy", &home, false, None);
 
@@ -1037,8 +1043,10 @@ mod tests {
         assert!(!home
             .join("Library/Application Support/antigravity")
             .exists());
-        // The login keychain holds agy's one credential item for every home: never reachable.
-        assert!(std::fs::symlink_metadata(home.join("Library/Keychains")).is_err());
+        // The login keychain stays reachable for the tools run inside agy.
+        assert!(is_link(&home.join("Library/Keychains")));
+        assert!(!is_link(&home.join(".docker")));
+        assert!(home.join(".docker/own").exists());
 
         // Entries that come and go in the home follow on the next launch.
         std::fs::write(real.join(".npmrc"), "").unwrap();

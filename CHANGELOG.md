@@ -12,6 +12,15 @@ All notable user-facing changes are recorded here. The format follows
   reason `hidden`, marked in `aas list`, and still runs when named. Signing in to it again
   keeps it hidden.
 
+### Fixed
+
+- No more macOS keychain prompts around agy. aas now starts agy with
+  `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true`, which keeps each account's credential in its profile's
+  token file without reading or writing the shared login-keychain item. The keychain workaround
+  from 0.2.9 hid `~/Library/Keychains` from agy profiles, so every token renewal made macOS ask
+  for a keychain it could not find; profiles see the keychain again (also for `gh` and git
+  inside an agy session).
+
 ## [0.2.10] - 2026-12-09
 
 ### Fixed
