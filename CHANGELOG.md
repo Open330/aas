@@ -5,6 +5,8 @@ All notable user-facing changes are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.2.11] - 2026-12-09
+
 ### Added
 
 - `aas hide <name>` / `aas unhide <name>` keep an account out of automatic picks. A hidden
@@ -606,7 +608,8 @@ All notable user-facing changes are recorded here. The format follows
 - Hardened account storage, provider adapters, proxy authentication, retries, installers, and
   portable app packaging.
 
-[Unreleased]: https://github.com/Open330/aas/compare/v0.2.10...HEAD
+[Unreleased]: https://github.com/Open330/aas/compare/v0.2.11...HEAD
+[0.2.11]: https://github.com/Open330/aas/compare/v0.2.10...v0.2.11
 [0.2.10]: https://github.com/Open330/aas/compare/v0.2.9...v0.2.10
 [0.2.9]: https://github.com/Open330/aas/compare/v0.2.8...v0.2.9
 [0.2.8]: https://github.com/Open330/aas/compare/v0.2.7...v0.2.8
