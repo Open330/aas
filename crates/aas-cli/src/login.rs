@@ -119,6 +119,10 @@ async fn run_agy_login(home: &Path) -> anyhow::Result<()> {
         .env(platform::AGY_HOME_ENV, home)
         .env(platform::REAL_HOME_ENV, platform::home_dir())
         .env(marker, value)
+        .env(
+            aas_providers::AGY_FILE_TOKEN_STORAGE_ENV.0,
+            aas_providers::AGY_FILE_TOKEN_STORAGE_ENV.1,
+        )
         .env_remove("GEMINI_API_KEY")
         .env_remove("AGY_ADC_AUTH")
         .current_dir(home)

@@ -325,10 +325,10 @@ conversations under `~/.gemini` are shared per the share flags.
 - `aas usage` reads agy's 5-hour and weekly quota through `agy usage`.
 - agy runs only on its own accounts: it cannot be a cross-provider frontend or backend, and
   `aas export` does not apply to it.
-- On macOS, agy keeps its credential in one login-keychain item shared by every home and reads
-  it before its token file, so an agy profile does not get `~/Library/Keychains`. Inside an agy
-  session, tools that read the login keychain (`gh`, git's `osxkeychain` helper) need another
-  source, such as `GH_TOKEN` or an SSH remote.
+- aas starts agy with `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true`, so each account's credential
+  stays in its profile's token file. Left to itself, agy on macOS keeps it in one login-keychain
+  item shared by every home. The keychain itself stays available inside an agy session, for
+  `gh`, git's `osxkeychain` helper and the like. agy 1.5.26 and later honor the variable.
 
 **Kimi / Moonshot.** Kimi serves an Anthropic-compatible API, so Claude Code runs on it directly:
 

@@ -31,6 +31,14 @@ use std::time::Duration;
 /// URL-and-code flow that needs no local browser, which is what a headless login wants anyway.
 pub const LOGIN_FILE_STORAGE_ENV: (&str, &str) = ("SSH_CONNECTION", "aas-agy-login 0 localhost 0");
 
+/// Set on every agy aas starts, so it keeps its credential in the profile's token file.
+///
+/// Otherwise agy on macOS reads and writes one login-keychain item (`gemini`/`antigravity`) that
+/// every home shares, ahead of its token file: each profile would sign in as whichever account
+/// last wrote it, and a profile cut off from the keychain makes macOS ask for one whenever agy
+/// renews its token. With this set agy neither reads nor writes the keychain.
+pub const FILE_TOKEN_STORAGE_ENV: (&str, &str) = ("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "true");
+
 /// How long `agy usage` may take before the reading is abandoned.
 const USAGE_TIMEOUT: Duration = Duration::from_secs(20);
 
@@ -186,6 +194,7 @@ async fn run_usage(home: &Path) -> anyhow::Result<String> {
         .env(REAL_HOME_ENV, aas_core::platform::home_dir())
         // A usage probe must not start a self-update in the background.
         .env("AGY_CLI_DISABLE_AUTO_UPDATE", "true")
+        .env(FILE_TOKEN_STORAGE_ENV.0, FILE_TOKEN_STORAGE_ENV.1)
         .env_remove("GEMINI_API_KEY")
         .env_remove("AGY_ADC_AUTH")
         .current_dir(home)

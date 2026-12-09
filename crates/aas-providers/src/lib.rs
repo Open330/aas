@@ -17,6 +17,7 @@ mod key_adapter;
 mod pi;
 mod snapshot;
 
+pub use agy::FILE_TOKEN_STORAGE_ENV as AGY_FILE_TOKEN_STORAGE_ENV;
 pub use agy::LOGIN_FILE_STORAGE_ENV as AGY_LOGIN_FILE_STORAGE_ENV;
 pub use key_adapter::{trusted_endpoint_base, KeyEndpoint};
 pub use snapshot::{
