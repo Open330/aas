@@ -52,17 +52,10 @@ fn seed_agent_home(provider_key: &str, dir: &Path) -> anyhow::Result<()> {
         return Ok(());
     }
     let p = dir.join(".claude.json");
-    let mut json = std::fs::read_to_string(&p)
-        .ok()
-        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
-        .unwrap_or_else(|| serde_json::json!({}));
-    if let Some(obj) = json.as_object_mut() {
-        obj.insert(
-            "hasCompletedOnboarding".into(),
-            serde_json::Value::Bool(true),
-        );
+    let current = std::fs::read_to_string(&p).ok();
+    if let Some(seeded) = crate::exec::claude_onboarding_seed(current.as_deref()) {
+        secure_store::write_restricted_file(&p, &seeded)?;
     }
-    secure_store::write_restricted_file(&p, &serde_json::to_string(&json)?)?;
     Ok(())
 }
 
