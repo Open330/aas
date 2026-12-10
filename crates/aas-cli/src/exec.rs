@@ -215,19 +215,34 @@ fn seed_agent_home(provider_key: &str, dir: &Path) {
         return;
     }
     let p = dir.join(".claude.json");
-    let mut json = std::fs::read_to_string(&p)
-        .ok()
-        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
-        .unwrap_or_else(|| serde_json::json!({}));
-    if let Some(obj) = json.as_object_mut() {
-        obj.insert(
-            "hasCompletedOnboarding".into(),
-            serde_json::Value::Bool(true),
-        );
+    if let Some(seeded) = claude_onboarding_seed(std::fs::read_to_string(&p).ok().as_deref()) {
+        let _ = secure_store::write_restricted_file(&p, &seeded);
     }
-    if std::fs::write(&p, serde_json::to_string(&json).unwrap_or_default()).is_ok() {
-        set_0600(&p);
+}
+
+/// The `.claude.json` to write so Claude skips its onboarding, or `None` to leave the file alone.
+///
+/// Claude rewrites this file constantly, and a restore starts many Claude panes at once. A
+/// read-modify-write here races those writes: a plain truncating write that lands just after
+/// Claude's own has left `{"hasCompletedOnboarding":true}` over the head of the real config,
+/// which Claude then set aside as corrupted, losing every folder trust. So: never write when the
+/// flag is already set, never replace a file that does not parse (it may be mid-write), and
+/// let the caller replace the file atomically.
+pub(crate) fn claude_onboarding_seed(current: Option<&str>) -> Option<String> {
+    let mut json = match current {
+        None => serde_json::json!({}),
+        Some(text) if text.trim().is_empty() => return None,
+        Some(text) => serde_json::from_str::<serde_json::Value>(text).ok()?,
+    };
+    let obj = json.as_object_mut()?;
+    if obj.get("hasCompletedOnboarding") == Some(&serde_json::Value::Bool(true)) {
+        return None;
     }
+    obj.insert(
+        "hasCompletedOnboarding".into(),
+        serde_json::Value::Bool(true),
+    );
+    serde_json::to_string(&json).ok()
 }
 
 /// Carry the user's finished agy onboarding into a profile, so its first start does not walk
@@ -1010,5 +1025,40 @@ mod tests {
         assert_eq!(shim_bin_override(None, "codex"), None);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod claude_onboarding_seed_tests {
+    use super::claude_onboarding_seed;
+
+    #[test]
+    fn a_seeded_config_is_not_rewritten() {
+        assert_eq!(
+            claude_onboarding_seed(Some(r#"{"hasCompletedOnboarding":true,"projects":{}}"#)),
+            None
+        );
+    }
+
+    #[test]
+    fn an_unreadable_or_empty_config_is_left_alone() {
+        // Claude may be mid-write: replacing it would drop the whole config.
+        assert_eq!(claude_onboarding_seed(Some(r#"{"projects":{"/a":"#)), None);
+        assert_eq!(claude_onboarding_seed(Some("")), None);
+    }
+
+    #[test]
+    fn the_flag_is_added_and_the_rest_kept() {
+        let seeded = claude_onboarding_seed(Some(
+            r#"{"projects":{"/a":{"hasTrustDialogAccepted":true}}}"#,
+        ))
+        .unwrap();
+        let v: serde_json::Value = serde_json::from_str(&seeded).unwrap();
+        assert_eq!(v["hasCompletedOnboarding"], true);
+        assert_eq!(v["projects"]["/a"]["hasTrustDialogAccepted"], true);
+        assert_eq!(
+            claude_onboarding_seed(None).as_deref(),
+            Some(r#"{"hasCompletedOnboarding":true}"#)
+        );
     }
 }
