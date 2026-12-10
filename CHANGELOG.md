@@ -5,6 +5,18 @@ All notable user-facing changes are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.2.12] - 2026-12-10
+
+### Fixed
+
+- Launching Claude through aas no longer corrupts the profile's `.claude.json`. Every
+  `aas exec … claude` rewrote that file to set `hasCompletedOnboarding`, with a plain truncating
+  write that could land just after Claude's own; when many Claude panes started at once (a tmux
+  restore) it left `{"hasCompletedOnboarding":true}` over the head of the real config. Claude set
+  the file aside as corrupted and started fresh, forgetting every trusted folder, so each
+  restored pane stopped on the folder-trust prompt. aas now writes only when the flag is missing,
+  never replaces a file it cannot parse, and replaces it atomically.
+
 ## [0.2.11] - 2026-12-09
 
 ### Added
@@ -608,7 +620,8 @@ All notable user-facing changes are recorded here. The format follows
 - Hardened account storage, provider adapters, proxy authentication, retries, installers, and
   portable app packaging.
 
-[Unreleased]: https://github.com/Open330/aas/compare/v0.2.11...HEAD
+[Unreleased]: https://github.com/Open330/aas/compare/v0.2.12...HEAD
+[0.2.12]: https://github.com/Open330/aas/compare/v0.2.11...v0.2.12
 [0.2.11]: https://github.com/Open330/aas/compare/v0.2.10...v0.2.11
 [0.2.10]: https://github.com/Open330/aas/compare/v0.2.9...v0.2.10
 [0.2.9]: https://github.com/Open330/aas/compare/v0.2.8...v0.2.9
