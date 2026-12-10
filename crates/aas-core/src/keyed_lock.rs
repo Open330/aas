@@ -98,7 +98,16 @@ mod tests {
         drop(first);
         acquired_rx.recv_timeout(Duration::from_secs(1)).unwrap();
         waiter.join().unwrap();
-        assert!(try_exclusive(&probe).unwrap());
+        // A process spawned by a parallel test can briefly inherit the waiter's descriptor
+        // between fork and exec, which keeps the flock alive for a moment after the drop.
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while !try_exclusive(&probe).unwrap() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "lock still held after its owners dropped it"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
         drop(probe);
         let _ = std::fs::remove_dir_all(dir);
     }
