@@ -146,8 +146,14 @@ fn shim_bin_override(recorded: Option<PathBuf>, bin: &str) -> Option<PathBuf> {
 /// whatever sits ahead of the shim, so a third-party wrapper around the same CLI (cmux wraps
 /// `codex` to inject its hook flags) runs a second time and contributes its arguments twice —
 /// which the agent rejects: "'--dangerously-bypass-hook-trust' cannot be used multiple times".
+///
+/// A direct `aas exec` (not through the shim) also runs the installed shim's pin when there is
+/// one, so it runs the same CLI `aas update` updates. Without that, a second install earlier on
+/// `PATH` (Codex standalone in `~/.local/bin` beside an npm copy) is what sessions ran while
+/// `aas update` kept updating the pinned one.
 fn agent_program(spec: &AgentSpec) -> PathBuf {
     shim_bin_override(std::env::var_os(SHIM_BIN_ENV).map(PathBuf::from), spec.bin)
+        .or_else(|| crate::shim::pinned_binary(spec.bin))
         .unwrap_or_else(|| platform::native_agent_program(spec.bin))
 }
 
