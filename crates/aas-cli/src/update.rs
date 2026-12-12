@@ -110,6 +110,12 @@ fn detect(real: &Path, provider: &str) -> Option<Method> {
             });
         }
     }
+    // The Codex desktop app's daemon keeps its own copy under `packages/app-server-daemon` and
+    // updates it itself; `codex update` there fails ("Could not detect the Codex installation
+    // method"). A launcher pointing into it is not a standalone install.
+    if provider == "codex" && parts.contains(&"app-server-daemon") {
+        return None;
+    }
     matches!(provider, "claude" | "codex" | "grok" | "agy").then_some(Method::SelfUpdate)
 }
 
@@ -462,6 +468,16 @@ mod tests {
         assert_eq!(detect(Path::new("/usr/bin/pi"), "pi"), None);
         let agy = Path::new("/Users/a/.local/bin/agy");
         assert_eq!(detect(agy, "agy"), Some(Method::SelfUpdate));
+        let standalone =
+            Path::new("/Users/a/.codex/packages/standalone/releases/0.177.3-arm/bin/codex");
+        assert_eq!(detect(standalone, "codex"), Some(Method::SelfUpdate));
+        let daemon =
+            Path::new("/Users/a/.codex/packages/app-server-daemon/releases/0.171.0-arm/bin/codex");
+        assert_eq!(
+            detect(daemon, "codex"),
+            None,
+            "the desktop app's daemon updates itself"
+        );
     }
 
     #[test]

@@ -110,14 +110,23 @@ fn real_binary(bin: &str) -> Option<PathBuf> {
     real_binaries(bin).into_iter().next()
 }
 
-/// The CLI `aas exec` runs for `bin`: the installed shim's pinned path, else the first real
-/// CLI on `PATH`.
-pub(crate) fn launched_binary(bin: &str) -> Option<PathBuf> {
-    std::fs::read_to_string(shim_dir().join(bin))
+/// The CLI the installed shim for `bin` pins, while it is still executable.
+pub(crate) fn pinned_binary(bin: &str) -> Option<PathBuf> {
+    pinned_in(&shim_dir(), bin)
+}
+
+fn pinned_in(shims: &Path, bin: &str) -> Option<PathBuf> {
+    std::fs::read_to_string(shims.join(bin))
         .ok()
         .and_then(|body| recorded_binary(&body))
         .filter(|path| is_executable(path))
-        .or_else(|| real_binary(bin))
+}
+
+/// The CLI `aas exec` runs for `bin`: the installed shim's pinned path, else the first real
+/// CLI on `PATH`. `exec::agent_program` resolves the same way, so `aas update` updates the
+/// binary sessions actually run.
+pub(crate) fn launched_binary(bin: &str) -> Option<PathBuf> {
+    pinned_binary(bin).or_else(|| real_binary(bin))
 }
 
 fn real_binaries(bin: &str) -> Vec<PathBuf> {
@@ -418,6 +427,35 @@ pub fn status() -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn pinned_binary_reads_the_shim_and_requires_an_executable() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("aas-pin-{}", uuid::Uuid::new_v4()));
+        let shims = dir.join("shims");
+        std::fs::create_dir_all(&shims).unwrap();
+        let real = dir.join("bin").join("codex");
+        std::fs::create_dir_all(real.parent().unwrap()).unwrap();
+        std::fs::write(&real, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        assert_eq!(pinned_in(&shims, "codex"), None, "no shim, no pin");
+        std::fs::write(
+            shims.join("codex"),
+            format!("#!/bin/sh\n{SHIM_BIN_ENV}={}\n", sh_quote(&real)),
+        )
+        .unwrap();
+        assert_eq!(pinned_in(&shims, "codex"), Some(real.clone()));
+
+        std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(
+            pinned_in(&shims, "codex"),
+            None,
+            "a pin that no longer runs is ignored"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn status_reads_the_pinned_path_without_evaluating_shell() {

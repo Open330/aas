@@ -5,6 +5,18 @@ All notable user-facing changes are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- `aas update` now updates the CLI sessions run. A direct `aas exec` (not through the shim)
+  looked the agent up on `PATH`, while `aas update` updated the shim's pinned binary. With two
+  installs, such as Codex standalone in `~/.local/bin` beside an npm copy, sessions kept running
+  the standalone Codex while every update went to the npm one and reported it up to date.
+  `aas exec` now runs the shim's pinned binary as well, so both commands act on the same CLI.
+- `aas update` no longer runs `codex update` on the Codex desktop app's daemon copy
+  (`~/.codex/packages/app-server-daemon`), which fails with "Could not detect the Codex
+  installation method". It now says it cannot update that path, so you can pin the standalone
+  launcher instead.
+
 ## [0.2.12] - 2026-12-10
 
 ### Fixed
