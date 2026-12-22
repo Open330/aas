@@ -394,6 +394,7 @@ pub fn status() -> anyhow::Result<()> {
     let installed = installed_shims(&dir);
     if installed.is_empty() {
         ui::hint("no shims installed — run `aas shim install`.");
+        crate::warn_stale_startup_files();
         return Ok(());
     }
     if !on_path {
@@ -404,6 +405,8 @@ pub fn status() -> anyhow::Result<()> {
     } else {
         ui::warn("on PATH but *after* a real CLI — that CLI still wins.");
     }
+    // Shown even when this process's PATH is right: an interactive shell reads other files.
+    crate::warn_stale_startup_files();
 
     for bin in installed {
         let body = std::fs::read_to_string(dir.join(bin))?;

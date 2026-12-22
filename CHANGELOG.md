@@ -5,6 +5,14 @@ All notable user-facing changes are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `aas migrate` and `aas shim status` list zsh and bash startup-file lines that still name the old
+  `asx` state directory, as `file:line` without the line's content. Such a line stops putting the
+  shims on `PATH` once the old path is gone, so the bare `claude`/`codex` no longer follows
+  `aas switch`, while `aas migrate` used to report that nothing was left. aas does not edit the
+  files.
+
 ### Fixed
 
 - `aas update` now updates the CLI sessions run. A direct `aas exec` (not through the shim)

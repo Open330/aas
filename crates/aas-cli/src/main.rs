@@ -840,10 +840,13 @@ fn cmd_migrate(finish: bool, force: bool) -> anyhow::Result<()> {
                     "{} also exists and is not used; remove it once nothing in it is needed.",
                     legacy.display()
                 ));
+                warn_stale_startup_files();
                 return Ok(());
             }
         }
-        ui::success("Nothing left from the old asx directory.");
+        if !warn_stale_startup_files() {
+            ui::success("Nothing left from the old asx directory.");
+        }
         return Ok(());
     };
     if finish {
@@ -855,6 +858,7 @@ fn cmd_migrate(finish: bool, force: bool) -> anyhow::Result<()> {
                     done.keychain_removed,
                     done.hook_trust_pruned
                 ));
+                warn_stale_startup_files();
                 Ok(())
             }
             Err(migrate::FinishError::InUse(users)) => {
@@ -881,7 +885,26 @@ fn cmd_migrate(finish: bool, force: bool) -> anyhow::Result<()> {
     } else {
         println!("Restart them, then run `aas migrate --finish`.");
     }
+    warn_stale_startup_files();
     Ok(())
+}
+
+/// Point at shell startup lines that still name the old directory. Only the location is shown:
+/// startup files often hold secrets. Returns whether there were any.
+pub(crate) fn warn_stale_startup_files() -> bool {
+    let stale = aas_core::shell_startup::stale_references();
+    if stale.is_empty() {
+        return false;
+    }
+    ui::warn("shell startup files still name the old asx directory:");
+    for reference in &stale {
+        ui::hint(format!("{}:{}", reference.file.display(), reference.line));
+    }
+    ui::hint(format!(
+        "change asx to aas in those paths, then open a new shell (state is in {}).",
+        aas_core::platform::config_dir().display()
+    ));
+    true
 }
 
 /// Redo the shared-state links of every Codex profile, so a `skills` link left by an older aas
