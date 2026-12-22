@@ -19,6 +19,7 @@ pub mod pick;
 pub mod platform;
 pub mod secure_store;
 pub mod share;
+pub mod shell_startup;
 pub mod store;
 pub mod usage;
 pub mod usage_cache;

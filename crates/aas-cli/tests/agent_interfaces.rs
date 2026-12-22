@@ -606,6 +606,8 @@ fn state_moves_from_the_old_directory_and_the_link_is_removed_on_finish() {
             .env_remove("XDG_CONFIG_HOME")
             .env_remove("CODEX_HOME")
             .env_remove("CLAUDE_CONFIG_DIR")
+            .env_remove("ZDOTDIR")
+            .env_remove("AAS_REAL_HOME")
             .args(args)
             .output()
             .unwrap()
@@ -639,5 +641,26 @@ fn state_moves_from_the_old_directory_and_the_link_is_removed_on_finish() {
 
     let output = aas(&["list"]);
     assert!(String::from_utf8_lossy(&output.stdout).contains("primary"));
+
+    let output = aas(&["migrate"]);
+    assert!(String::from_utf8_lossy(&output.stdout).contains("Nothing left"));
+
+    // A startup file that still uses the old path is located, not quoted or edited.
+    let rc = root.join(".zshrc.local");
+    let body = "\nTOKEN=synthetic-secret PATH=\"$HOME/.config/asx/shims:$PATH\"\n";
+    std::fs::write(&rc, body).unwrap();
+    for args in [&["migrate"][..], &["shim", "status"]] {
+        let output = aas(args);
+        assert!(output.status.success(), "{output:?}");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains(&format!("{}:2", rc.display())),
+            "{args:?}: {stderr}"
+        );
+        assert!(!stdout.contains("Nothing left"), "{stdout}");
+        assert!(!format!("{stdout}{stderr}").contains("synthetic-secret"));
+    }
+    assert_eq!(std::fs::read_to_string(&rc).unwrap(), body);
     let _ = std::fs::remove_dir_all(&root);
 }

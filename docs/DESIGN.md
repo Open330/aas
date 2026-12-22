@@ -121,6 +121,11 @@ shared `<configBase>/asx` with the TypeScript `asx`; that sharing is gone.
   (`PATH` entries alone do not count). `aas migrate --finish` refuses while any remain, then
   deletes the old Keychain items, the Codex hook-trust entries recorded for old profile paths,
   and the link.
+- **Startup files:** `aas migrate` and `aas shim status` list lines in the zsh (`ZDOTDIR`-aware)
+  and bash startup files that still use the old directory, as `file:line` only, since those files
+  can hold secrets. Comments and code that merely matches or rewrites the old path (`*…asx…*`
+  patterns, sed scripts) are skipped, and files sourced under other names are not followed. aas
+  never edits them.
 - **`aas import <file>`** restores a portable credential bundle (plain JSON or age/scrypt).
 - **Formats** are unchanged: `accounts.json` `version: 1`, `profiles/<safeProfileDirName>/`.
 
