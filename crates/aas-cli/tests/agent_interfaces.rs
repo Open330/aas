@@ -665,6 +665,100 @@ fn state_moves_from_the_old_directory_and_the_link_is_removed_on_finish() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// A native CLI stand-in whose `login` writes the given files into the profile home.
+#[cfg(unix)]
+fn fake_cli(fixture: &Fixture, name: &str, script: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let bin = fixture.0.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let path = bin.join(name);
+    std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    bin
+}
+
+#[cfg(unix)]
+#[test]
+fn login_never_replaces_another_persons_account() {
+    let fixture = Fixture::new();
+    let bin = fake_cli(
+        &fixture,
+        "codex",
+        r#"printf '{"email":"%s","tokens":{"access_token":"token-%s"}}' "$WHO" "$WHO" > "$CODEX_HOME/auth.json""#,
+    );
+    let aas = |who: &str, args: &[&str]| {
+        let output = fixture
+            .command()
+            .env("PATH", &bin)
+            .env("WHO", who)
+            .args(args)
+            .output()
+            .unwrap();
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        (output.status.success(), text)
+    };
+    let stored = |token: &str| aas("", &["list", "-d"]).1.contains(token);
+
+    assert!(aas("alice@example.com", &["login", "codex", "work"]).0);
+    let (ok, text) = aas("bob@example.com", &["login", "codex", "work"]);
+    assert!(!ok, "{text}");
+    assert!(text.contains("belongs to alice@example.com"), "{text}");
+    assert!(stored("token-alice@example.com") && !stored("token-bob@example.com"));
+    // The same person signs in again whatever the case; handing the name over is explicit.
+    assert!(aas("Alice@example.com", &["login", "codex", "work"]).0);
+    assert!(aas("", &["email", "work", "bob@example.com"]).0);
+    assert!(aas("bob@example.com", &["login", "codex", "work"]).0);
+    assert!(stored("token-bob@example.com"));
+
+    // Unnamed logins share one default name, so the second is refused before it signs in.
+    assert!(aas("alice@example.com", &["login", "codex"]).0);
+    let (ok, text) = aas("carol@example.com", &["login", "codex"]);
+    assert!(
+        !ok && text.contains("personal.codex already exists"),
+        "{text}"
+    );
+    assert!(!text.contains("Signing in"), "{text}");
+    assert!(stored("token-alice@example.com"));
+}
+
+#[cfg(unix)]
+#[test]
+fn claude_login_inside_a_session_stores_the_new_sign_in() {
+    let fixture = Fixture::new();
+    let bin = fake_cli(
+        &fixture,
+        "claude",
+        r#"printf '{"claudeAiOauth":{"accessToken":"new-sign-in"}}' > "$CLAUDE_CONFIG_DIR/.credentials.json"
+printf '{"oauthAccount":{"emailAddress":"new@example.com"}}' > "$CLAUDE_CONFIG_DIR/.claude.json""#,
+    );
+    let run = |args: &[&str]| {
+        fixture
+            .command()
+            .env("PATH", &bin)
+            // What `aas exec` leaves in a session's shells; the proxy keeps the test offline.
+            .env("CLAUDE_CODE_OAUTH_TOKEN", "parent-session")
+            .env("HTTPS_PROXY", "http://127.0.0.1:9")
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let output = run(&["login", "claude", "fresh"]);
+    assert!(output.status.success(), "{output:?}");
+    let dump = String::from_utf8(run(&["list", "-d"]).stdout).unwrap();
+    assert!(dump.contains("new-sign-in"), "{dump}");
+    assert!(!dump.contains("parent-session"), "{dump}");
+    // The profile request failed; the email Claude recorded is used instead.
+    let email = run(&["email", "fresh"]);
+    assert_eq!(
+        String::from_utf8_lossy(&email.stdout).trim(),
+        "new@example.com"
+    );
+}
+
 #[test]
 fn email_command_records_what_a_login_could_not() {
     let fixture = Fixture::new();
