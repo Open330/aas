@@ -664,3 +664,23 @@ fn state_moves_from_the_old_directory_and_the_link_is_removed_on_finish() {
     assert_eq!(std::fs::read_to_string(&rc).unwrap(), body);
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn email_command_records_what_a_login_could_not() {
+    let fixture = Fixture::new();
+    let run = |args: &[&str]| fixture.command().args(args).output().unwrap();
+    assert!(!run(&["email", "primary"]).status.success());
+    assert!(!run(&["email", "primary", "not-an-address"])
+        .status
+        .success());
+    assert!(!run(&["email", "missing", "me@example.com"])
+        .status
+        .success());
+    assert!(run(&["email", "primary", "me@example.com"])
+        .status
+        .success());
+    let list = run(&["list"]);
+    assert!(String::from_utf8_lossy(&list.stdout).contains("me@example.com"));
+    assert!(run(&["email", "primary", "--clear"]).status.success());
+    assert!(!run(&["email", "primary"]).status.success());
+}

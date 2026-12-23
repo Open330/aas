@@ -99,6 +99,10 @@ aas load pi personal
 # Antigravity CLI: open the printed URL, sign in, paste the code back (works over SSH too)
 aas login agy work
 
+# Claude long-lived tokens do not say whose they are; record it so `aas list` shows it
+aas login claude server --long-lived
+aas email server me@example.com
+
 # See what you have, and live quota for every account (parallel fetch)
 aas list
 aas usage

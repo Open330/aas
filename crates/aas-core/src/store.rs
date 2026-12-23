@@ -494,6 +494,29 @@ impl AccountStore {
         })
     }
 
+    /// Record, or with `None` clear, the email shown for an account.
+    pub fn set_email(
+        &self,
+        provider: &str,
+        name: &str,
+        email: Option<String>,
+    ) -> Result<(), StoreError> {
+        self.with_exclusive(|| {
+            let prov = canonical_provider(provider);
+            let mut store = self.load_unlocked()?;
+            let acc = store
+                .accounts
+                .iter_mut()
+                .find(|a| canonical_provider(&a.provider) == prov && a.name == name)
+                .ok_or_else(|| StoreError::NotFound {
+                    provider: provider.into(),
+                    name: name.into(),
+                })?;
+            acc.email = email;
+            self.save_unlocked(&store)
+        })
+    }
+
     /// asx `setProfileType`: setting `System` also clears `share`.
     pub fn set_profile_type(
         &self,
@@ -721,6 +744,24 @@ mod tests {
         assert_eq!(s.list(Some("claude")).unwrap().len(), 1);
         assert!(s.remove("claude", "a@x").unwrap());
         assert_eq!(s.list(None).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn email_is_set_kept_by_a_login_without_one_and_cleared() {
+        let s = AccountStore::at(tmp());
+        s.add(AccountRecord::new("claude", "work")).unwrap();
+        s.set_email("Claude", "work", Some("me@example.com".into()))
+            .unwrap();
+        // A long-lived token login reports no email; what was recorded stays.
+        s.add(AccountRecord::new("claude", "work")).unwrap();
+        let email = || s.get("claude", "work").unwrap().unwrap().email;
+        assert_eq!(email().as_deref(), Some("me@example.com"));
+        s.set_email("claude", "work", None).unwrap();
+        assert_eq!(email(), None);
+        assert!(matches!(
+            s.set_email("claude", "missing", None),
+            Err(StoreError::NotFound { .. })
+        ));
     }
 
     #[test]
