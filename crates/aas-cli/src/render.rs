@@ -168,7 +168,7 @@ fn time_amount(reset_ms: i64) -> String {
     if diff <= 0 {
         return "now".to_string();
     }
-    crate::exec::short_duration(diff)
+    aas_core::usage::short_duration(diff)
 }
 
 /// Combine subscription + short tier, using current Claude product names.

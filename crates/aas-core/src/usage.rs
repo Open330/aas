@@ -155,6 +155,14 @@ mod tests {
     }
 
     #[test]
+    fn short_durations_scale_their_units() {
+        assert_eq!(short_duration(-5), "0m");
+        assert_eq!(short_duration(45 * 60_000), "45m");
+        assert_eq!(short_duration(200 * 60_000), "3h 20m");
+        assert_eq!(short_duration((2 * 1440 + 4 * 60 + 10) * 60_000), "2d 4h");
+    }
+
+    #[test]
     fn a_short_retry_wait_is_given_in_seconds() {
         assert_eq!(retry_wait(12_000), "12s");
         assert_eq!(retry_wait(400), "1s");
