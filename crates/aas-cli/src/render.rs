@@ -160,19 +160,13 @@ fn used_level(used_pct: f64) -> BarLevel {
     }
 }
 
-/// Compact time to reset without a suffix, e.g. `9m`, `7h 59m`, `now`.
+/// Compact time to reset without a suffix, e.g. `9m`, `7h 59m`, `3d 5h`, `now`.
 fn time_amount(reset_ms: i64) -> String {
     let diff = reset_ms - now_ms();
     if diff <= 0 {
         return "now".to_string();
     }
-    let mins = (diff as f64 / 60000.0).round() as i64;
-    let (h, m) = (mins / 60, mins % 60);
-    if h > 0 {
-        format!("{h}h {m}m")
-    } else {
-        format!("{m}m")
-    }
+    crate::exec::short_duration(diff)
 }
 
 /// Combine subscription + short tier, using current Claude product names.
@@ -271,6 +265,17 @@ pub fn render_usage_table(rows: &[UsageRow]) {
 mod tests {
     use super::*;
     use aas_core::usage::Meter;
+
+    #[test]
+    fn reset_times_past_a_day_are_shown_in_days() {
+        const MIN: i64 = 60_000;
+        // A little slack keeps the rounding stable while the test runs.
+        let at = |mins: i64| time_amount(now_ms() + mins * MIN + MIN / 4);
+        assert_eq!(at(9), "9m");
+        assert_eq!(at(7 * 60 + 59), "7h 59m");
+        assert_eq!(at(77 * 60 + 10), "3d 5h");
+        assert_eq!(time_amount(now_ms() - 1), "now");
+    }
 
     #[test]
     fn ultra_labels_normalize_cached_max20_without_hiding_reported_limits() {

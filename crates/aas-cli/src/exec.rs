@@ -506,7 +506,7 @@ async fn auto_pick(
 }
 
 /// `45m`, `3h 20m`, `2d 4h`.
-fn short_duration(ms: i64) -> String {
+pub(crate) fn short_duration(ms: i64) -> String {
     let mins = (ms.max(0) as f64 / 60_000.0).round() as i64;
     let (d, h, m) = (mins / 1440, mins % 1440 / 60, mins % 60);
     match (d, h) {

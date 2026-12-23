@@ -16,6 +16,11 @@ All notable user-facing changes are recorded here. The format follows
   account. A Claude long-lived token cannot report its owner, so those accounts stayed blank unless
   `accounts.json` was edited by hand; `aas login` now says so when it ends without an email.
 
+### Changed
+
+- The usage table shows resets more than a day away in days (`3d 5h` instead of `77h 10m`), as
+  `aas exec <provider>` already did.
+
 ### Fixed
 
 - `aas login` no longer replaces an account with someone else's. A browser signed in as another
