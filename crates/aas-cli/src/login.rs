@@ -199,8 +199,9 @@ pub(crate) async fn reject_other_identity(
         Some(email) if !email.eq_ignore_ascii_case(&recorded) => anyhow::bail!(
             "signed in as {email}, but {target} belongs to {recorded}; {target} was left as it was. \
              Sign in as {recorded}, or store this one under its own name: aas {command} {} <new-name>. \
-             To hand {target} over to {email}, run `aas email {target} {email}` first.",
-            provider.id()
+             To hand {target} over to {email}, run `aas email {} {email}` first.",
+            provider.id(),
+            aas_core::naming::shell_arg(target)
         ),
         _ => Ok(()),
     }
@@ -235,8 +236,9 @@ pub(crate) fn reject_unknown_identity(
     anyhow::bail!(
         "could not tell whose {0} credential this is, and {target} belongs to {recorded}; {target} \
          was left as it was. Store this one under its own name: aas load {0} <new-name>. To renew \
-         {target} instead, run: aas login {0} {target}{1}",
+         {target} instead, run: aas login {0} {1}{2}",
         provider.id(),
+        aas_core::naming::shell_arg(target),
         if long_lived { " --long-lived" } else { "" }
     )
 }
@@ -326,8 +328,9 @@ pub async fn run_login_flow(
     if name.is_none() && store.get(provider.id(), &target)?.is_some() {
         anyhow::bail!(
             "{target} already exists. To add another account: aas login {0} <new-name>. \
-             To sign in to it again: aas login {0} {target}",
-            provider.id()
+             To sign in to it again: aas login {0} {1}",
+            provider.id(),
+            aas_core::naming::shell_arg(&target)
         );
     }
 
@@ -407,7 +410,8 @@ pub async fn run_login_flow(
             }
         }
         anyhow::bail!(
-            "Pi has no non-interactive login command. Run `pi`, complete `/login`, then `aas load pi {target}`. Or set PI_AUTH_JSON to a complete auth.json document."
+            "Pi has no non-interactive login command. Run `pi`, complete `/login`, then `aas load pi {}`. Or set PI_AUTH_JSON to a complete auth.json document.",
+            aas_core::naming::shell_arg(&target)
         );
     }
 

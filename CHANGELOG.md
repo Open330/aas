@@ -23,6 +23,8 @@ All notable user-facing changes are recorded here. The format follows
 
 ### Fixed
 
+- Commands that aas suggests quote an account name a shell would split, such as `my work`. Pasted as
+  printed, `aas email my work <address>` failed.
 - `aas login` no longer replaces an account with someone else's. A browser signed in as another
   person silently overwrote the named account's credential, and every login without a name
   overwrote the same `personal.<provider>` account. Both are now refused and the stored credential

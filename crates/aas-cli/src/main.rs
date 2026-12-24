@@ -1050,9 +1050,10 @@ async fn cmd_load(
             if provider.is_some() {
                 if store.get_by_name(&prov).ok().flatten().is_some() {
                     ui::error(format!("\"{prov}\" is an account, not a provider."));
-                    ui::hint(format!("activate it:   aas switch {prov}"));
-                    ui::hint(format!("run under it:  aas exec {prov}"));
-                    ui::hint(format!("shell env:     eval \"$(aas export {prov})\""));
+                    let name = aas_core::naming::shell_arg(&prov);
+                    ui::hint(format!("activate it:   aas switch {name}"));
+                    ui::hint(format!("run under it:  aas exec {name}"));
+                    ui::hint(format!("shell env:     eval \"$(aas export {name})\""));
                 } else {
                     ui::error(format!("Unknown provider: {prov}"));
                     ui::hint("providers: claude · codex · grok · zai · kimi · cursor · pi · agy");
@@ -1201,7 +1202,8 @@ async fn cmd_login(
             .and_then(|account| account.email);
         if email.is_none() && !adapter.takes_api_key_login() {
             ui::hint(format!(
-                "the provider did not report whose account this is; record it with: aas email {final_name} <address>"
+                "the provider did not report whose account this is; record it with: aas email {} <address>",
+                aas_core::naming::shell_arg(&final_name)
             ));
         }
     }
@@ -1260,7 +1262,10 @@ fn cmd_email(
     } else {
         match account.email {
             Some(email) => println!("{email}"),
-            None => anyhow::bail!("No email recorded for {id}; set it: aas email {name} <address>"),
+            None => anyhow::bail!(
+                "No email recorded for {id}; set it: aas email {} <address>",
+                aas_core::naming::shell_arg(name)
+            ),
         }
     }
     Ok(())
@@ -1299,7 +1304,8 @@ fn cmd_remove(store: &AccountStore, args: &[String]) -> anyhow::Result<()> {
         Ok(true) => {
             if let Err(cleanup) = quarantine.commit() {
                 ui::warn(format!(
-                    "Removed {prov}/{name}; {cleanup}. Retry `aas remove {prov} {name}` after open files close."
+                    "Removed {prov}/{name}; {cleanup}. Retry `aas remove {prov} {}` after open files close.",
+                    aas_core::naming::shell_arg(&name)
                 ));
             } else {
                 ui::success(format!("Removed {prov}/{name}"));
@@ -1346,7 +1352,7 @@ fn cmd_set_hidden(store: &AccountStore, args: &[String], hidden: bool) -> anyhow
     if hidden {
         ui::success(format!(
             "Hid {id}: automatic picks skip it; run it with `aas e {}`",
-            account.name
+            aas_core::naming::shell_arg(&account.name)
         ));
         if store.get_active(&account.provider)?.as_deref() == Some(account.name.as_str()) {
             ui::warn(format!(
