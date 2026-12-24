@@ -130,10 +130,10 @@ mod tests {
 
     #[test]
     fn summarizes_provider_entries_and_email() {
-        let raw = r#"{"anthropic":{"type":"oauth","email":"june@example.com"},"openai":{"type":"api_key"}}"#;
+        let raw = r#"{"anthropic":{"type":"oauth","email":"alex@example.com"},"openai":{"type":"api_key"}}"#;
         let (label, email) = auth_summary(raw);
         assert_eq!(label.as_deref(), Some("anthropic+openai"));
-        assert_eq!(email.as_deref(), Some("june@example.com"));
+        assert_eq!(email.as_deref(), Some("alex@example.com"));
     }
 
     #[test]

@@ -784,9 +784,9 @@ mod tests {
     #[test]
     fn global_name_uniqueness() {
         let s = AccountStore::at(tmp());
-        s.add(AccountRecord::new("claude", "e-ed@callabo")).unwrap();
+        s.add(AccountRecord::new("claude", "j-do@example")).unwrap();
         let err = s
-            .add(AccountRecord::new("codex", "e-ed@callabo"))
+            .add(AccountRecord::new("codex", "j-do@example"))
             .unwrap_err();
         assert!(matches!(err, StoreError::NameConflict { .. }));
     }

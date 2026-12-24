@@ -138,12 +138,12 @@ A meter whose reset passed after it was measured describes an earlier window. It
 ├──────────────────────────────────────┤
 │  CLAUDE                                │
 │  ┌──────────────────────────────────┐ │
-│  │ ● k-june@callabo        max · 20x │ │
+│  │ ● k-alex@example        max · 20x │ │
 │  │ 5h ▐███▌░░░░░  38%  resets 3:26 PM │ │  ← green fill
 │  │ 7d ▐████████▌ 85%  resets Jul 12  │ │  ← yellow fill
 │  └──────────────────────────────────┘ │
 │  ┌──────────────────────────────────┐ │
-│  │   june@rtzr             team · 5x │ │
+│  │   alex@corp             team · 5x │ │
 │  │ 5h ▐██████████ 100% resets 1:42…  │ │  ← red fill
 │  └──────────────────────────────────┘ │
 │  CODEX  …                              │

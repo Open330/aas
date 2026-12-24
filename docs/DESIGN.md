@@ -178,9 +178,9 @@ operation-level detail is in [`PARITY_SPEC.md`](./PARITY_SPEC.md); the essential
 ```jsonc
 { "version": 1, "accounts": [ {
   "provider": "claude",          // 'claude'|'codex'|'grok'|'zai'|'cursor'|'pi'
-  "name": "e-ed@callabo",        // GLOBALLY UNIQUE across providers
-  "label": "e-ed@callabo",
-  "email": "e-ed@callabo.ai",
+  "name": "j-do@example",        // GLOBALLY UNIQUE across providers
+  "label": "j-do@example",
+  "email": "j-do@example.com",
   "addedAt": "2026-07-06T...Z",
   "profileType": "isolated",     // 'system' | 'isolated' (absent on legacy)
   "share": ["sessions","skills"] // absent = share all, [] = fully isolated
@@ -190,8 +190,8 @@ Written pretty, `0600`, through an fsynced same-directory temp file and atomic r
 holding a cross-process lock; malformed/version-incompatible stores fail closed and a last-valid
 backup is retained. `add_account` enforces **global name uniqueness** (same name under a
 different provider → error) plus unique resolved profile homes. This is exactly the constraint we hit during migration
-(`e-ed@callabo` claude vs codex) — keep it, and keep `asx`'s provider-scoped auto-name
-`deriveAccountName` = `<email-local>.<providerShort>` (e.g. `e-ed.codex`) to avoid collisions.
+(`j-do@example` claude vs codex) — keep it, and keep `asx`'s provider-scoped auto-name
+`deriveAccountName` = `<email-local>.<providerShort>` (e.g. `j-do.codex`) to avoid collisions.
 
 **Active marker** — a **separate** `<config>/.active.json`: `{ "<provider>": "<name>", "updated": "<iso>" }`
 (one key per provider, lowercased provider). Not inside `accounts.json`.

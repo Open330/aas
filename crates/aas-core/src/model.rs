@@ -152,12 +152,12 @@ mod tests {
     #[test]
     fn roundtrips_the_stored_shape() {
         let json = r#"{"version":1,"accounts":[
-          {"provider":"claude","name":"june@rtzr","label":"june@rtzr","email":"june@rtzr.ai",
+          {"provider":"claude","name":"alex@corp","label":"alex@corp","email":"alex@corp.example",
            "addedAt":"2026-07-06T02:02:35.648Z","profileType":"isolated"}]}"#;
         let store: Store = serde_json::from_str(json).unwrap();
         assert_eq!(store.version, 1);
         let a = &store.accounts[0];
-        assert_eq!(a.name, "june@rtzr");
+        assert_eq!(a.name, "alex@corp");
         assert_eq!(a.profile_type, Some(ProfileType::Isolated));
         assert!(a.share.is_none());
         // re-serialize: camelCase key preserved, None fields omitted

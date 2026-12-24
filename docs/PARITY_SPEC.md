@@ -6,7 +6,7 @@
 
 The behavioral contract `aas` (Rust) reproduces from `asx` (TypeScript v0.3.0 plus current-main
 commits `fa24cfa` and `0e819cd`). Every
-`file:line` points into `/Users/june/personal/asx/src/`. This is the port checklist; wire
+`file:line` points into the `src/` directory of `asx`. This is the port checklist; wire
 contracts (endpoints/headers/JSON shapes) must **not** drift.
 
 This document separates inherited parity from aas-only extensions. As of v0.1.13, the extensions
@@ -54,7 +54,7 @@ only on win32 (`:47-49`).
 `normalizeProviderKey` (contains `claude`→claude, `xai`→grok — `profile-home.ts:15-20`,
 `shared-state.ts:58-63`); `agentSpec` key = `provider.includes('claude')?'claude':provider` (`cli.ts:44`).
 
-**`deriveAccountName(email,provider)`** (`cli.ts:29-33`): `(email?email.split('@')[0]:'personal') + '.' + getProviderShortName(provider)` → e.g. `e-ed.codex`.
+**`deriveAccountName(email,provider)`** (`cli.ts:29-33`): `(email?email.split('@')[0]:'personal') + '.' + getProviderShortName(provider)` → e.g. `j-do.codex`.
 
 **`resolveProviderName(a,b)`** (`cli.ts:113-123`): both→`{provider:norm(a),name:b}`; none→`{}`;
 only a → `getAccountByName(a)` hit → `{provider:acct.provider,name:a}`, else `{provider:norm(a)}`.
