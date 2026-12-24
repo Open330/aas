@@ -1203,6 +1203,27 @@ fn grok_login_stores_the_sign_in_and_load_the_key_in_the_environment() {
     assert!(output.status.success(), "{output:?}");
     let output = run("XAI_API_KEY", &["load", "grok", "keyed"]);
     assert!(output.status.success(), "{output:?}");
+    // A scan takes neither: the key was not asked for, and it hides the sign-in. Claude is pointed
+    // at an empty home, which on macOS also keeps the scan off the real Keychain item.
+    let empty = fixture.0.join("empty-claude");
+    std::fs::create_dir_all(&empty).unwrap();
+    let scan = |variable: &str| {
+        fixture
+            .command()
+            .env("PATH", &bin)
+            .env("CLAUDE_CONFIG_DIR", &empty)
+            .env(variable, "shell-key")
+            .arg("load")
+            .output()
+            .unwrap()
+    };
+    let output = scan("XAI_API_KEY");
+    let text = String::from_utf8_lossy(&output.stderr);
+    assert!(text.contains("skipped grok"), "{output:?}");
+    assert!(!fixture.0.join("profiles/grok-personal.grok").exists());
+    let output = scan("UNRELATED_KEY");
+    assert!(output.status.success(), "{output:?}");
+    assert!(fixture.credential("file.grok").contains("file-sign-in"));
     let output = run("UNRELATED_KEY", &["load", "grok", "from-file"]);
     assert!(output.status.success(), "{output:?}");
     assert!(fixture.credential("from-file").contains("file-sign-in"));

@@ -1053,8 +1053,20 @@ async fn cmd_load(
         };
         let live = adapter.loadable_credential().await;
         // A scan snapshots sign-ins; a Grok key in the environment is loaded only when asked for.
-        if provider.is_none() && adapter.current_credential().await.is_none() {
-            continue;
+        if provider.is_none() {
+            let signed_in = adapter.current_credential().await;
+            if signed_in.is_none() {
+                continue;
+            }
+            if signed_in != live {
+                ui::warn(format!(
+                    "skipped {0}: a key in the environment hides its sign-in. Load the key by name \
+                     (aas load {0} <name>), or unset it to load the sign-in",
+                    adapter.id()
+                ));
+                refused_any = true;
+                continue;
+            }
         }
         let email = adapter.current_email().await;
         let existing = if let Some(email) = email.as_ref() {
