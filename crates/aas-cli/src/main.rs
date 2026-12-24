@@ -545,7 +545,8 @@ async fn cmd_list(
         return Ok(());
     }
 
-    // `-d` keeps a plain text dump (raw credentials don't belong in a table).
+    // `-d` says whether a credential is stored and readable, never what it is: this output ends
+    // up in scrollback, logs and bug reports.
     if debug {
         for p in &provs {
             let mut accts: Vec<_> = store
@@ -559,8 +560,11 @@ async fn cmd_list(
             }
             println!("{}", ui::heading(&format!("{}:", p.id())));
             for a in &accts {
-                let cred =
-                    secure_store::get_secret(p.id(), &a.name).unwrap_or_else(|| "(none)".into());
+                let cred = match secure_store::get_secret_result(p.id(), &a.name) {
+                    Ok(Some(raw)) => format!("(stored, {} bytes, hidden)", raw.len()),
+                    Ok(None) => "(none)".into(),
+                    Err(error) => format!("(unreadable: {error})"),
+                };
                 println!("   {} {}", a.name, ui::dim(&format!("→ {cred}")));
             }
         }
@@ -1215,7 +1219,12 @@ async fn cmd_switch(store: &AccountStore, a: &str, b: Option<&str>) -> anyhow::R
     let Some(adapter) = get_adapter(&prov) else {
         anyhow::bail!("Unknown provider: {prov}");
     };
-    adapter.switch_to(&name).await?;
+    if let Some(owner) = adapter.switch_to(&name).await? {
+        ui::success(format!(
+            "Saved the login that was in use to {}/{owner}, which held an older copy",
+            adapter.id()
+        ));
+    }
     ui::success(format!("Switched {} → {}", adapter.id(), name));
     Ok(())
 }
