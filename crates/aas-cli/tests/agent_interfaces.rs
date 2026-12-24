@@ -87,6 +87,125 @@ fn a_reading_held_by_a_429_is_dated_and_marked_uncertain() {
     }
 }
 
+/// A long-lived Claude account measures again an hour after its last probe although Retry-After
+/// still has days to run. Requests go to a local proxy that refuses them, so nothing leaves.
+#[test]
+fn a_long_lived_account_held_by_a_429_is_measured_again_hourly() {
+    use std::io::{Read, Write};
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    };
+    const MINUTE: i64 = 60_000;
+    const DAY: i64 = 24 * 60 * MINUTE;
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let proxy = format!("http://{}", listener.local_addr().unwrap());
+    let requests = Arc::new(AtomicUsize::new(0));
+    let seen = requests.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { return };
+            seen.fetch_add(1, Ordering::SeqCst);
+            let _ = stream.read(&mut [0; 1024]);
+            let _ = stream.write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n");
+        }
+    });
+
+    let fixture = Fixture::new();
+    let run = |args: &[&str], input: &str| {
+        let mut command = fixture.command();
+        for name in ["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"] {
+            command.env(name, &proxy);
+        }
+        let mut child = command
+            .env_remove("NO_PROXY")
+            .env_remove("no_proxy")
+            .env_remove("CLAUDE_CODE_OAUTH_TOKEN")
+            .args(args)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        stdin.write_all(input.as_bytes()).unwrap();
+        drop(stdin);
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let long_lived = r#"{"type":"claude-code-oauth-token","token":"synthetic-token"}"#;
+    let oauth =
+        r#"{"claudeAiOauth":{"accessToken":"synthetic","refreshToken":"synthetic","expiresAt":1}}"#;
+    let account = |name: &str, credential: &str| json!({"provider":"claude","name":name,"addedAt":"2026-01-01T00:00:00Z","profileType":"isolated","credential":credential});
+    run(
+        &["import", "-"],
+        &json!({"version":1,"accounts":[account("due", long_lived),account("waiting", long_lived),account("signed-in", oauth)]}).to_string(),
+    );
+
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+    let reading = |age: i64| json!({"fetchedAtMs":now - age,"usage":{"headline":"long-lived token","plan":null,"meters":[{"label":"7d","used_pct":100.0,"reset_ms":now + 3 * DAY}],"notes":["Inference probe was rate limited (HTTP 429); usage read from response headers. Automatic refresh respects Retry-After."],"error":null}});
+    let gate = |age: i64| json!({"until_ms":now + 3 * DAY,"recorded_at_ms":now - age});
+    let gates = fixture.0.join("usage-backoff.json");
+    std::fs::write(
+        fixture.0.join("usage-cache.json"),
+        json!({"version":1,"entries":{"claude/due":reading(2 * DAY),"claude/waiting":reading(30 * MINUTE),"claude/signed-in":reading(2 * DAY)}}).to_string(),
+    )
+    .unwrap();
+    std::fs::write(
+        &gates,
+        json!({"version":2,"entries":{"claude/due":gate(2 * DAY),"claude/waiting":gate(30 * MINUTE),"claude/signed-in":gate(2 * DAY)}}).to_string(),
+    )
+    .unwrap();
+    requests.store(0, Ordering::SeqCst);
+
+    let usage: Value = serde_json::from_str(&run(&["usage", "claude", "--json"], "")).unwrap();
+    assert_eq!(requests.load(Ordering::SeqCst), 1, "{usage}");
+    let saved: Value = serde_json::from_str(&std::fs::read_to_string(&gates).unwrap()).unwrap();
+    let gate = |name: &str| &saved["entries"][format!("claude/{name}")];
+    // The attempt is recorded even though it failed, and does not shorten the provider's wait.
+    assert!(gate("due")["recorded_at_ms"].as_i64().unwrap() >= now);
+    assert!((gate("due")["until_ms"].as_i64().unwrap() - now - 3 * DAY).abs() < MINUTE);
+    assert_eq!(gate("waiting")["recorded_at_ms"], now - 30 * MINUTE);
+    assert_eq!(gate("signed-in")["recorded_at_ms"], now - 2 * DAY);
+
+    let notes = |name: &str| {
+        let account = usage["accounts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|account| account["name"] == name)
+            .unwrap();
+        assert_eq!(account["meters"][0]["usedPct"], 100.0, "{account}");
+        assert_eq!(account["uncertain"], true, "{account}");
+        account["notes"].to_string()
+    };
+    notes("due");
+    let waiting = notes("waiting");
+    assert!(
+        waiting.contains("retry in 29m.") || waiting.contains("retry in 30m."),
+        "{waiting}"
+    );
+    assert!(!waiting.contains("Inference probe"), "{waiting}");
+    assert!(
+        notes("signed-in").contains("retry in 2d 23h.")
+            || notes("signed-in").contains("retry in 3d")
+    );
+
+    // Every later automatic call waits another hour once the short failure cache has passed.
+    let cache = fixture.0.join("usage-cache.json");
+    let mut saved: Value = serde_json::from_str(&std::fs::read_to_string(&cache).unwrap()).unwrap();
+    assert!(saved["failures"]["claude/due"].is_object(), "{saved}");
+    saved["failures"] = json!({});
+    std::fs::write(&cache, saved.to_string()).unwrap();
+    run(&["usage", "claude", "--json"], "");
+    assert_eq!(requests.load(Ordering::SeqCst), 1);
+}
+
 #[test]
 fn credential_bundle_imports_from_stdin_and_exports_again() {
     use std::io::Write;

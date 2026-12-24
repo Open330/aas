@@ -11,6 +11,11 @@
 //! stampeding the endpoint. Extending the provider's window locally is actively harmful across
 //! machines: one Mac can keep displaying an hour-long synthetic limit after another Mac has
 //! already proved that the provider recovered.
+//!
+//! One kind of reading may look past the gate. A Claude long-lived token's quota comes from the
+//! headers of a tiny inference request, which a 429 carries too, and its `Retry-After` can run for
+//! days while the quota has already come back. Such a probe may be repeated [`EXPLICIT_RECHECK_MS`]
+//! after the last one when the user asks, and [`AUTOMATIC_RECHECK_MS`] after it otherwise.
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -22,6 +27,11 @@ use crate::platform::config_dir;
 
 /// Floor for a backoff window when the server sends no (parsable) `Retry-After`.
 const BASE_MS: i64 = 60_000; // 60s
+
+/// How soon after the last probe `--fresh` may send another one past a live gate.
+pub const EXPLICIT_RECHECK_MS: i64 = 60_000;
+/// How soon after the last probe an automatic caller may do the same.
+pub const AUTOMATIC_RECHECK_MS: i64 = 3_600_000;
 
 /// One key's authoritative retry gate. The versioned outer file keeps this schema separate from
 /// the synthetic escalation entries written by aas < 0.1.7.
@@ -144,22 +154,36 @@ pub fn record_rate_limit(key: &str, server_hint_ms: i64) -> i64 {
     record_at(key, server_hint_ms, now_ms())
 }
 
-/// Explicit inference-probe rechecks may retry after one minute. Legacy entries have no
-/// observation time and can be rechecked once; the next 429 records one.
-fn recheck_ready(entry: Entry, now: i64) -> bool {
+/// When a probe may look past the gate. Legacy entries have no observation time and can be
+/// rechecked at once; the recheck records one.
+fn recheck_at(entry: Entry, interval_ms: i64) -> i64 {
     entry
         .recorded_at_ms
-        .is_none_or(|at| now.saturating_sub(at) >= BASE_MS)
+        .map_or(0, |at| at.saturating_add(interval_ms))
 }
 
-pub fn ready_for_recheck(key: &str) -> bool {
+/// Whether `interval_ms` has passed since `key` was last probed.
+pub fn ready_for_recheck(key: &str, interval_ms: i64) -> bool {
     with_lock(false, || {
         Ok(load_unlocked()
             .entries
             .get(key)
-            .is_none_or(|entry| recheck_ready(*entry, now_ms())))
+            .is_none_or(|entry| recheck_at(*entry, interval_ms) <= now_ms()))
     })
     .unwrap_or(false)
+}
+
+/// Unix-ms at which an automatic caller probes `key` again: an hour after the last probe, or when
+/// the gate opens if that is sooner. `None` when nothing holds the key back.
+pub fn next_automatic_recheck(key: &str) -> Option<i64> {
+    with_lock(false, || {
+        Ok(load_unlocked()
+            .entries
+            .get(key)
+            .filter(|entry| entry.until_ms > now_ms())
+            .map(|entry| recheck_at(*entry, AUTOMATIC_RECHECK_MS).min(entry.until_ms)))
+    })
+    .unwrap_or(None)
 }
 
 /// Clear a key's backoff after a successful fetch.
@@ -178,13 +202,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn explicit_rechecks_are_throttled_even_for_long_quota_windows() {
+    fn rechecks_are_throttled_even_for_long_quota_windows() {
         let entry = next_backoff(7 * 24 * 60 * 60 * 1000, 1000);
-        assert!(!recheck_ready(entry, 1000));
-        assert!(!recheck_ready(entry, 60_999));
-        assert!(recheck_ready(entry, 61_000));
+        assert_eq!(recheck_at(entry, EXPLICIT_RECHECK_MS), 61_000);
+        assert_eq!(recheck_at(entry, AUTOMATIC_RECHECK_MS), 3_601_000);
         let legacy: Entry = serde_json::from_str(r#"{"until_ms":999999}"#).unwrap();
-        assert!(recheck_ready(legacy, 1000));
+        assert_eq!(recheck_at(legacy, AUTOMATIC_RECHECK_MS), 0);
     }
 
     #[test]

@@ -261,8 +261,10 @@ pub(crate) fn meters_from_ratelimit_headers(header: impl Fn(&str) -> Option<Stri
     meters
 }
 
+/// How the note on a reading taken off a denied probe starts, in every version of aas that saved one.
+pub(crate) const DENIED_PROBE_NOTE_PREFIX: &str = "Inference probe was rate limited (HTTP 429)";
 /// Attached to a reading taken off a denied probe while it is current.
-pub(crate) const DENIED_PROBE_NOTE: &str = "Inference probe was rate limited (HTTP 429); usage read from response headers. Automatic refresh respects Retry-After.";
+const DENIED_PROBE_NOTE: &str = "Inference probe was rate limited (HTTP 429); usage read from response headers. Measured again at most once an hour until Retry-After ends.";
 
 /// What a long-lived account's usage becomes when its probe is denied with these headers.
 #[cfg(test)]
@@ -504,7 +506,7 @@ pub(crate) async fn usage(account: &str) -> Usage {
     usage_inner(account, false).await
 }
 
-/// Called only under snapshot's fetch lock after the explicit recheck throttle is recorded.
+/// Called only under snapshot's fetch lock after the recheck throttle is recorded.
 pub(crate) async fn usage_recheck(account: &str) -> Usage {
     usage_inner(account, true).await
 }

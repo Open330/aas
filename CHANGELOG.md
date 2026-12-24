@@ -49,6 +49,10 @@ All notable user-facing changes are recorded here. The format follows
   `100% used` although the quota had come back and another machine already showed 1%. A reading
   older than ten minutes is now marked `~100% used` with when it was measured, `aas usage --json`
   and `aas candidates --json` carry `uncertain` (and `worstRemainingUncertain`), and aas-bar shows the same without turning red.
+- A Claude long-lived token account that hit a 429 is measured again once an hour instead of only
+  when `Retry-After` ends, which can be days after its quota came back. Until then automatic account
+  selection skipped it and `aas usage` kept its last reading. Each check is one tiny inference
+  request on that account. Other accounts still wait for `Retry-After`.
 - aas-bar shows resets more than a day away in days (`3d 5h` instead of `77h 10m`).
 
 ## [0.2.12] - 2026-12-10
