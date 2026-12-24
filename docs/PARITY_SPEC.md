@@ -273,7 +273,7 @@ to safe effort tiers. Live model catalogs are fetched once per proxy process.
   table/bars and `usage --json` exposes the typed integration contract used by aas-bar/BarShelf.
 - Successful usage snapshots are shared across processes for 10 minutes; `--fresh` bypasses this
   cache while still honoring persistent 429 backoff. Per-account fetch/refresh locks coalesce
-  concurrent callers, and JSON adds `cached` plus `fetchedAtMs` provenance fields.
+  concurrent callers, and JSON adds `cached`, `fetchedAtMs` and `uncertain` (an older reading that may no longer hold) provenance fields.
 - `shim install|uninstall|status` writes wrappers into `<config>/shims` that re-enter through
   `aas exec <active>`, so a bare `claude`/`codex` follows `switch`. This exists because `switch`
   cannot materialize every credential shape: Claude accepts a long-lived `setup-token` credential

@@ -7,7 +7,7 @@
 
 use aas_core::model::{sort_accounts, AccountSort};
 use aas_core::store::AccountStore;
-use aas_core::usage::Usage;
+use aas_core::usage::{format_measured_at, retry_wait, Usage};
 use aas_core::usage_cache::{self, Entry as CacheEntry, DEFAULT_MAX_AGE_MS};
 use tokio_util::task::AbortOnDropHandle;
 
@@ -51,6 +51,11 @@ pub struct AccountUsage {
     /// [`Provider::slow_usage`]). The caller should refresh it without waiting, for example with a
     /// background `aas usage <account> --fresh`.
     pub stale: bool,
+    /// The meters are an older reading that could not be replaced, not where the account stands
+    /// now. Quota can come back before its reset (a provider resets it early, or another machine
+    /// already read a lower number), so such a reading must not be presented as settled. Decided
+    /// when the reading was chosen, so a slow neighbour cannot age one that was served as fresh.
+    pub uncertain: bool,
 }
 
 struct FetchedUsage {
@@ -58,6 +63,7 @@ struct FetchedUsage {
     cached: bool,
     fetched_at_ms: Option<i64>,
     stale: bool,
+    uncertain: bool,
 }
 
 /// How old a snapshot of a slow provider may be and still be shown while it refreshes. Quota
@@ -69,23 +75,46 @@ fn cache_key(provider: Provider, account: &str) -> String {
 }
 
 fn backoff_message(until_ms: i64) -> String {
-    let seconds = ((until_ms - now_ms()) / 1000).max(0);
-    format!("Usage refresh deferred after HTTP 429; retry in {seconds}s (stored backoff, not a live check).")
+    format!(
+        "Usage refresh deferred after HTTP 429; retry in {}.",
+        retry_wait(until_ms - now_ms())
+    )
 }
 
+/// Older than a reading may be to pass as current. A time in the future (the clock was set back)
+/// says nothing about age, so it does not pass either.
+fn is_dated(fetched_at_ms: i64, now: i64) -> bool {
+    !(0..=DEFAULT_MAX_AGE_MS).contains(&now.saturating_sub(fetched_at_ms))
+}
+
+/// The note that dates a snapshot shown in place of a live reading.
+fn measured_note(fetched_at_ms: i64) -> String {
+    let now = now_ms();
+    let changed = if is_dated(fetched_at_ms, now) {
+        "; may have changed since"
+    } else {
+        ""
+    };
+    format!(
+        "last measured {}{changed}",
+        format_measured_at(fetched_at_ms, now)
+    )
+}
+
+/// Without an `error` the entry is served as current; with one, it stands in for a failed read.
 fn from_cache(mut entry: CacheEntry, error: Option<String>) -> FetchedUsage {
+    let mut uncertain = false;
     if let Some(error) = error {
+        uncertain = !entry.usage.meters.is_empty() && is_dated(entry.fetched_at_ms, now_ms());
         entry.usage.error = Some(error);
-        entry
-            .usage
-            .notes
-            .push("showing the last successful usage snapshot".into());
+        entry.usage.notes.push(measured_note(entry.fetched_at_ms));
     }
     FetchedUsage {
         usage: entry.usage,
         cached: true,
         fetched_at_ms: Some(entry.fetched_at_ms),
         stale: false,
+        uncertain,
     }
 }
 
@@ -97,6 +126,7 @@ fn stale_from_cache(entry: CacheEntry, now_ms: i64) -> FetchedUsage {
         "as of {minutes}m ago; refreshing in the background"
     ));
     fetched.stale = true;
+    fetched.uncertain = !fetched.usage.meters.is_empty();
     fetched
 }
 
@@ -108,23 +138,51 @@ fn failure_with_cache(key: &str, headline: &str, error: String) -> FetchedUsage 
             cached: false,
             fetched_at_ms: None,
             stale: false,
+            uncertain: false,
         })
 }
 
 fn deferred_from_cache(mut entry: CacheEntry, message: String) -> FetchedUsage {
-    entry.usage.notes.push(message);
+    // The 429 behind this reading is reported by `message`, with the time left.
     entry
         .usage
         .notes
-        .push("showing the last successful usage snapshot".into());
-    from_cache(entry, None)
+        .retain(|note| note != crate::claude::DENIED_PROBE_NOTE);
+    entry.usage.notes.push(measured_note(entry.fetched_at_ms));
+    entry.usage.notes.push(message);
+    let uncertain = !entry.usage.meters.is_empty() && is_dated(entry.fetched_at_ms, now_ms());
+    FetchedUsage {
+        uncertain,
+        ..from_cache(entry, None)
+    }
 }
 
-fn deferred_usage(key: &str, provider: &str, until: i64) -> FetchedUsage {
-    let message = backoff_message(until);
+fn is_probed(provider: Provider, account: &str) -> bool {
+    provider == Provider::Claude
+        && aas_core::secure_store::get_secret("claude", account)
+            .is_some_and(|raw| crate::claude::is_long_lived(&raw))
+}
+
+/// The command that re-measures `account` now. A name that is also a provider id would select that
+/// provider's accounts, so such an account is reached through its own provider.
+fn recheck_command(provider: Provider, account: &str) -> String {
+    let target = if get_adapter(account).is_some() {
+        provider.id().to_string()
+    } else {
+        aas_core::naming::shell_arg(account)
+    };
+    format!("aas usage {target} --fresh")
+}
+
+fn deferred_usage(key: &str, provider: Provider, account: &str, until: i64) -> FetchedUsage {
+    let mut message = backoff_message(until);
+    // Only a probe can look past the gate, once a minute; otherwise --fresh would wait as well.
+    if aas_core::backoff::ready_for_recheck(key) && is_probed(provider, account) {
+        message.push_str(&format!(" Now: {}", recheck_command(provider, account)));
+    }
     match usage_cache::get(key).filter(|entry| !entry.usage.meters.is_empty()) {
         Some(entry) => deferred_from_cache(entry, message),
-        None => failure_with_cache(key, provider, message),
+        None => failure_with_cache(key, provider.id(), message),
     }
 }
 
@@ -132,8 +190,7 @@ fn can_recheck_probe(provider: Provider, account: &str, mode: UsageCacheMode, ke
     mode == UsageCacheMode::Refresh
         && provider == Provider::Claude
         && aas_core::backoff::ready_for_recheck(key)
-        && aas_core::secure_store::get_secret("claude", account)
-            .is_some_and(|raw| crate::claude::is_long_lived(&raw))
+        && is_probed(provider, account)
 }
 
 fn permits_stale_fallback(error: &str) -> bool {
@@ -161,6 +218,7 @@ fn usage_failure(key: &str, usage: Usage, requested_at_ms: i64) -> FetchedUsage 
             cached: false,
             fetched_at_ms: None,
             stale: false,
+            uncertain: false,
         })
 }
 
@@ -213,7 +271,7 @@ async fn fetch_account(provider: Provider, account: &str, mode: UsageCacheMode) 
     // per minute, since an inference cooldown is not proof that quota headers are unavailable.
     if let Some(until) = aas_core::backoff::rate_limited_until(&key) {
         if !can_recheck_probe(provider, account, mode, &key) {
-            return deferred_usage(&key, provider.id(), until);
+            return deferred_usage(&key, provider, account, until);
         }
     }
 
@@ -250,7 +308,7 @@ async fn fetch_account(provider: Provider, account: &str, mode: UsageCacheMode) 
             aas_core::backoff::record_rate_limit(&key, until.saturating_sub(now_ms()));
             recheck_probe = true;
         } else {
-            return deferred_usage(&key, provider.id(), until);
+            return deferred_usage(&key, provider, account, until);
         }
     }
 
@@ -321,6 +379,7 @@ async fn fetch_account(provider: Provider, account: &str, mode: UsageCacheMode) 
         cached: false,
         fetched_at_ms: Some(fetched_at_ms),
         stale: false,
+        uncertain: false,
     }
 }
 
@@ -408,6 +467,7 @@ pub async fn snapshot_sorted_with_cache(
             cached: false,
             fetched_at_ms: None,
             stale: false,
+            uncertain: false,
         });
         output.push(AccountUsage {
             provider,
@@ -418,6 +478,7 @@ pub async fn snapshot_sorted_with_cache(
             cached: fetched.cached,
             fetched_at_ms: fetched.fetched_at_ms,
             stale: fetched.stale,
+            uncertain: fetched.uncertain,
         });
     }
     Ok(output)
@@ -441,7 +502,7 @@ mod tests {
         assert!(fetched.cached);
         assert_eq!(fetched.usage.meters.len(), 1);
         assert_eq!(fetched.usage.error.as_deref(), Some("rate limited"));
-        assert!(fetched.usage.notes[0].contains("last successful"));
+        assert!(fetched.usage.notes[0].contains("may have changed since"));
     }
 
     #[test]
@@ -460,7 +521,77 @@ mod tests {
         assert_eq!(fetched.fetched_at_ms, Some(42));
         assert_eq!(fetched.usage.meters[0].used_pct, 100.0);
         assert!(fetched.usage.error.is_none());
-        assert!(fetched.usage.notes[0].contains("not a live check"));
+        assert!(fetched.usage.notes[0].starts_with("last measured "));
+        assert!(fetched.usage.notes[1].contains("retry in 1m."));
+    }
+
+    /// A 429 whose headers say 100% is a real reading when it arrives. It stops being one with
+    /// age, although the provider's Retry-After can hold it in place until the window resets.
+    #[test]
+    fn a_denied_probes_reading_becomes_uncertain_with_age() {
+        let account = |age_ms: i64| {
+            let usage = crate::claude::denied_probe_usage(|name| match name {
+                "anthropic-ratelimit-unified-7d-utilization" => Some("1.0".into()),
+                _ => None,
+            });
+            assert!(usage.error.is_none());
+            let fetched = deferred_from_cache(
+                CacheEntry {
+                    fetched_at_ms: now_ms() - age_ms,
+                    usage,
+                },
+                backoff_message(now_ms() + 277_716_000),
+            );
+            AccountUsage {
+                provider: "claude".into(),
+                name: "work".into(),
+                email: None,
+                active: false,
+                usage: fetched.usage,
+                cached: fetched.cached,
+                fetched_at_ms: fetched.fetched_at_ms,
+                stale: fetched.stale,
+                uncertain: fetched.uncertain,
+            }
+        };
+        let old = account(38 * 3_600_000);
+        assert!(old.uncertain);
+        assert_eq!(old.usage.meters[0].used_pct, 100.0);
+        assert_eq!(old.usage.notes.len(), 2, "{:?}", old.usage.notes);
+        assert!(old.usage.notes[0].ends_with("(1d 14h ago); may have changed since"));
+        assert!(old.usage.notes[1].contains("retry in 3d 5h"));
+
+        let recent = account(60_000);
+        assert!(!recent.uncertain);
+        assert!(!recent.usage.notes[0].contains("may have changed"));
+
+        // Measured "in the future": the clock was set back, so its age is unknown.
+        let ahead = account(-3_600_000);
+        assert!(ahead.uncertain);
+        assert!(ahead.usage.notes[0].contains("may have changed"));
+    }
+
+    /// Accounts are awaited in turn, so one served as fresh can pass ten minutes before the
+    /// slowest answers. It was never due for renewal.
+    #[test]
+    fn a_reading_served_as_fresh_stays_certain() {
+        let entry = || CacheEntry {
+            fetched_at_ms: now_ms() - DEFAULT_MAX_AGE_MS - 5_000,
+            usage: Usage {
+                meters: vec![aas_core::usage::Meter::new("5h", 29.0, None)],
+                ..Default::default()
+            },
+        };
+        assert!(!from_cache(entry(), None).uncertain);
+        assert!(from_cache(entry(), Some("network error".into())).uncertain);
+    }
+
+    #[test]
+    fn the_recheck_command_reaches_the_account_it_is_about() {
+        let command = |name| recheck_command(Provider::Claude, name);
+        assert_eq!(command("work"), "aas usage work --fresh");
+        assert_eq!(command("codex"), "aas usage claude --fresh");
+        assert!(!command("my work").contains("usage my work"));
     }
 
     #[test]
@@ -477,7 +608,7 @@ mod tests {
             now,
         );
         assert!(fetched.cached);
-        assert!(fetched.stale);
+        assert!(fetched.stale && fetched.uncertain);
         assert_eq!(fetched.usage.meters[0].used_pct, 36.0);
         assert!(fetched.usage.error.is_none());
         assert_eq!(

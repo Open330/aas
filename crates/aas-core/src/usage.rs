@@ -76,6 +76,39 @@ pub fn render_bar_plain(remaining_pct: f64, width: usize) -> String {
     format!("[{}{}]", "█".repeat(filled), "░".repeat(empty))
 }
 
+/// `45m`, `3h 20m`, `2d 4h`.
+pub fn short_duration(ms: i64) -> String {
+    let mins = (ms.max(0) as f64 / 60_000.0).round() as i64;
+    let (d, h, m) = (mins / 1440, mins % 1440 / 60, mins % 60);
+    match (d, h) {
+        (0, 0) => format!("{m}m"),
+        (0, _) => format!("{h}h {m}m"),
+        _ => format!("{d}d {h}h"),
+    }
+}
+
+/// Time until a retry. Unlike [`short_duration`] it never reads `0m` while there is time left.
+pub fn retry_wait(ms: i64) -> String {
+    if ms < 60_000 {
+        format!("{}s", ms.max(0).saturating_add(999) / 1000)
+    } else {
+        short_duration(ms)
+    }
+}
+
+/// When a reading was taken, in local time and as an age: `Dec 22, 10:54 AM (1d 14h ago)`.
+pub fn format_measured_at(measured_ms: i64, now_ms: i64) -> String {
+    let age = short_duration(now_ms.saturating_sub(measured_ms));
+    match Timestamp::from_millisecond(measured_ms) {
+        Ok(at) => format!(
+            "{} ({age} ago)",
+            at.to_zoned_datetime(TimeZone::system())
+                .strftime("%b %-d, %-I:%M %p")
+        ),
+        Err(_) => format!("{age} ago"),
+    }
+}
+
 /// asx `formatReset`: `resets Jul 6, 03:26 PM (2h 41m left)` / `(now)`, in local time.
 pub fn format_reset(reset_ms: i64) -> String {
     let Ok(timestamp) = Timestamp::from_millisecond(reset_ms) else {
@@ -119,6 +152,23 @@ mod tests {
     fn meter_remaining() {
         let m = Meter::new("5h", 96.0, None);
         assert!((m.remaining_pct() - 4.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_short_retry_wait_is_given_in_seconds() {
+        assert_eq!(retry_wait(12_000), "12s");
+        assert_eq!(retry_wait(400), "1s");
+        assert_eq!(retry_wait(60_000), "1m");
+        assert_eq!(retry_wait(277_716_000), "3d 5h");
+    }
+
+    #[test]
+    fn measurement_time_carries_its_age() {
+        const HOUR: i64 = 3_600_000;
+        let now = Timestamp::now().as_millisecond();
+        assert!(format_measured_at(now - 38 * HOUR, now).ends_with("(1d 14h ago)"));
+        assert!(format_measured_at(now - 200 * 60_000, now).ends_with("(3h 20m ago)"));
+        assert!(format_measured_at(now + HOUR, now).ends_with("(0m ago)"));
     }
 
     #[test]

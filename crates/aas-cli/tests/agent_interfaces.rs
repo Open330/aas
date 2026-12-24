@@ -37,6 +37,56 @@ impl Drop for Fixture {
     }
 }
 
+/// What another machine left behind: a 429 read as 100% whose Retry-After runs to the reset.
+#[test]
+fn a_reading_held_by_a_429_is_dated_and_marked_uncertain() {
+    const HOUR: i64 = 3_600_000;
+    let fixture = Fixture::new();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+    let entry = |used: f64, age: i64| json!({"fetchedAtMs":now - age,"usage":{"headline":"test","plan":null,"meters":[{"label":"7d","used_pct":used,"reset_ms":now + 77 * HOUR}],"notes":[],"error":null}});
+    std::fs::write(
+        fixture.0.join("usage-cache.json"),
+        json!({"version":1,"entries":{"codex/primary":entry(100.0, 38 * HOUR),"codex/backup":entry(29.0, 60_000)}}).to_string(),
+    )
+    .unwrap();
+    std::fs::write(
+        fixture.0.join("usage-backoff.json"),
+        json!({"version":2,"entries":{"codex/primary":{"until_ms":now + 77 * HOUR,"recorded_at_ms":now - 38 * HOUR}}}).to_string(),
+    )
+    .unwrap();
+    let run = |args: &[&str]| {
+        let output = fixture.command().args(args).output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+
+    let table = run(&["usage", "codex"]);
+    assert!(table.contains("~100% used"), "{table}");
+    assert!(
+        table.contains("(1d 14h ago); may have changed since"),
+        "{table}"
+    );
+    assert!(table.contains("  29% used"), "{table}");
+
+    let usage: Value = serde_json::from_str(&run(&["usage", "codex", "--json"])).unwrap();
+    let candidates: Value =
+        serde_json::from_str(&run(&["candidates", "--provider", "codex", "--json"])).unwrap();
+    assert_eq!(usage["worstRemainingPct"], 0.0);
+    assert_eq!(usage["worstRemainingUncertain"], true);
+    for response in [usage, candidates] {
+        for account in response["accounts"].as_array().unwrap() {
+            assert_eq!(
+                account["uncertain"],
+                account["name"] == "primary",
+                "{account}"
+            );
+        }
+    }
+}
+
 #[test]
 fn credential_bundle_imports_from_stdin_and_exports_again() {
     use std::io::Write;

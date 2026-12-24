@@ -18,7 +18,8 @@ then by `paceScore` (quota left relative to time left before reset).
 to run a specific one. Use `name` as the CLI account argument, not `id`.
 `eligible` means observed quota is available; it does not guarantee model access,
 valid inference credentials, or compatibility. `cached` and `fetchedAtMs` describe
-freshness. Missing meters and usage errors are unknown, not available capacity.
+freshness. `uncertain` marks an older reading that could not be renewed: the real
+quota may be higher or lower. Missing meters and usage errors are unknown, not available capacity.
 `usageCooldownUntilMs` is a usage-endpoint cooldown, not an inference reset time.
 Use `--fresh` to refresh evidence when needed; it still honors usage backoff.
 Repeat `--exclude <name>` to exclude accounts already attempted.

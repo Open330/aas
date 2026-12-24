@@ -110,6 +110,9 @@ Health color (arc, gauge bars, status chip) by **worst remaining %** across ever
 | 🟢 green | worst remaining ≥ 30% |
 | ⚪️ gray | no accounts / never fetched yet |
 
+An uncertain reading (one the CLI could not renew, older than ten minutes) is amber and marked `~`:
+it is never green, and never turns the ring red on its own.
+
 > Glance-tuned thresholds, deliberately **not** `usage::bar_level` (90/70 for the CLI table).
 
 **Visual language** (native macOS, both light & dark):

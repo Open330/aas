@@ -236,7 +236,7 @@ struct AccountRow: View {
                     .lineLimit(1)
                     .truncationMode(.middle)
                 Spacer(minLength: 8)
-                if account.cached == true {
+                if account.cached == true, !account.isUncertain {
                     Text("CACHED")
                         .font(.system(size: 8, weight: .semibold))
                         .foregroundStyle(.secondary)
@@ -268,9 +268,15 @@ struct AccountRow: View {
             } else if !account.meters.isEmpty {
                 VStack(spacing: 3) {
                     ForEach(account.meters) { meter in
-                        LinearMeter(meter: meter)
+                        LinearMeter(meter: meter, uncertain: account.isUncertain)
                     }
                 }
+            }
+            if let measured = account.measuredNote {
+                Text(measured)
+                    .font(.system(size: 9.5, weight: .medium))
+                    .foregroundStyle(.orange)
+                    .lineLimit(1)
             }
             if let refreshWarning = account.notes?.first(where: {
                 $0.localizedCaseInsensitiveContains("refresh failed")
@@ -302,6 +308,7 @@ struct AccountRow: View {
 
 struct LinearMeter: View {
     let meter: Meter
+    var uncertain = false
 
     var body: some View {
         HStack(spacing: 8) {
@@ -315,16 +322,18 @@ struct LinearMeter: View {
                     .fill(Color.primary.opacity(0.09))
                     .overlay(alignment: .leading) {
                         Capsule()
-                            .fill(meterColor(usedPct: meter.usedPct))
+                            .fill(meterColor(usedPct: meter.usedPct, uncertain: uncertain))
                             .frame(width: max(4, geo.size.width * CGFloat(min(1, meter.usedPct / 100))))
                     }
             }
             .frame(height: 5)
 
-            Text("\(Int(meter.usedPct.rounded()))%")
+            Text("\(uncertain ? "~" : "")\(Int(meter.usedPct.rounded()))%")
                 .font(.system(size: 11, weight: .semibold))
                 .monospacedDigit()
-                .frame(width: 34, alignment: .trailing)
+                .lineLimit(1)
+                .fixedSize()
+                .frame(width: 42, alignment: .trailing)
 
             if let eta = shortEta(meter.resetMs) {
                 Text(eta)

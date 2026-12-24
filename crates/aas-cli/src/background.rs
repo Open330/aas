@@ -74,6 +74,7 @@ mod tests {
             cached: true,
             fetched_at_ms: None,
             stale: true,
+            uncertain: true,
         }
     }
 

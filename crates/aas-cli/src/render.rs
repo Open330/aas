@@ -13,6 +13,8 @@ pub struct UsageRow {
     pub active: bool,
     pub current_in_system: bool,
     pub usage: Usage,
+    /// The meters are an older reading (see `AccountUsage::uncertain`).
+    pub uncertain: bool,
 }
 
 /// Rounded, dynamically-arranged base table shared by every view.
@@ -202,7 +204,10 @@ pub fn plan_label(u: &Usage) -> String {
 
 /// Build the `Usage` and `Reset` cell contents for an account — one line per meter (5h/7d),
 /// each line coloured independently (usage green→red by used %, reset green→red by time left).
-fn usage_reset_cells(u: &Usage) -> (String, String) {
+///
+/// An `uncertain` reading is marked `~` and never coloured as if it were settled: neither the
+/// green of spare quota nor the red of an exhausted account.
+fn usage_reset_cells(u: &Usage, uncertain: bool) -> (String, String) {
     let mut usage_lines: Vec<String> = Vec::new();
     let mut reset_lines: Vec<String> = Vec::new();
     if let Some(err) = &u.error {
@@ -213,8 +218,17 @@ fn usage_reset_cells(u: &Usage) -> (String, String) {
         // Bar fills with USED (like Claude Code's /usage): a full bar = at the limit.
         let bar = render_bar_plain(used, 8);
         usage_lines.push(color_line(
-            format!("{:<3}{} {:>3.0}% used", m.label, bar, used),
-            used_level(used),
+            format!(
+                "{:<3}{} {:>4} used",
+                m.label,
+                bar,
+                format!("{}{used:.0}%", if uncertain { "~" } else { "" })
+            ),
+            if uncertain {
+                BarLevel::Warn
+            } else {
+                used_level(used)
+            },
         ));
         // e.g. "7h 7m (4%) left" — the time and the % both refer to what remains.
         let rline = match m.reset_ms {
@@ -246,7 +260,7 @@ pub fn render_usage_table(rows: &[UsageRow]) {
     table.set_header(vec!["", "Provider", "Account", "Plan", "Usage", "Reset"]);
 
     for r in rows {
-        let (usage, reset) = usage_reset_cells(&r.usage);
+        let (usage, reset) = usage_reset_cells(&r.usage, r.uncertain);
         table.add_row(vec![
             marker_cell(r.active, r.current_in_system),
             Cell::new(&r.provider),
@@ -290,7 +304,7 @@ mod tests {
                 ..Default::default()
             };
             assert_eq!(plan_label(&usage), "Ultra");
-            let (text, _) = usage_reset_cells(&usage);
+            let (text, _) = usage_reset_cells(&usage, false);
             assert!(text.contains("5h"));
             assert!(text.contains("7d"));
         }
@@ -299,7 +313,7 @@ mod tests {
             meters: vec![Meter::new("7d", 30.0, None)],
             ..Default::default()
         };
-        let (text, _) = usage_reset_cells(&weekly);
+        let (text, _) = usage_reset_cells(&weekly, false);
         assert!(!text.contains("5h"));
         assert!(text.contains("7d"));
         assert_eq!(
@@ -317,5 +331,15 @@ mod tests {
             }),
             "long-lived token"
         );
+    }
+
+    #[test]
+    fn an_uncertain_reading_is_marked_approximate() {
+        let usage = Usage {
+            meters: vec![Meter::new("7d", 100.0, None)],
+            ..Default::default()
+        };
+        assert!(usage_reset_cells(&usage, false).0.ends_with(" 100% used"));
+        assert!(usage_reset_cells(&usage, true).0.ends_with("~100% used"));
     }
 }

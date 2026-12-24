@@ -75,6 +75,19 @@ pub fn normalize_provider_key(p: &str) -> String {
     }
 }
 
+/// An account name as typed in a suggested command: quoted only when a shell would split or
+/// expand it. Double quotes on Windows, where cmd.exe does not know single ones.
+pub fn shell_arg(name: &str) -> String {
+    let plain = |c: char| c.is_ascii_alphanumeric() || "@._-+".contains(c);
+    if !name.is_empty() && name.chars().all(plain) {
+        name.to_string()
+    } else if cfg!(windows) {
+        format!("\"{}\"", name.replace('"', "\\\""))
+    } else {
+        format!("'{}'", name.replace('\'', "'\\''"))
+    }
+}
+
 /// asx `deriveAccountName`: `<email-local>.<providerShort>`, or `personal.<short>`.
 pub fn derive_account_name(email: Option<&str>, provider: &str) -> String {
     let local = email
@@ -130,6 +143,17 @@ mod tests {
         assert_eq!(normalize_provider("XAI").as_deref(), Some("grok"));
         assert_eq!(normalize_provider("Codex").as_deref(), Some("codex"));
         assert_eq!(normalize_provider("nope"), None);
+    }
+
+    #[test]
+    fn suggested_commands_quote_only_what_a_shell_would_break() {
+        assert_eq!(shell_arg("me@claude"), "me@claude");
+        if cfg!(windows) {
+            assert_eq!(shell_arg("my work"), "\"my work\"");
+        } else {
+            assert_eq!(shell_arg("my work"), "'my work'");
+            assert_eq!(shell_arg("it's"), "'it'\\''s'");
+        }
     }
 
     #[test]
