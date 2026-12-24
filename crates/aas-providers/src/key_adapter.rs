@@ -977,6 +977,15 @@ fn grok_failure_if_no_success(successful_responses: usize, errors: &[String]) ->
     })
 }
 
+/// A usage request the provider refused. `HTTP <status>` is the form the snapshot cache looks for:
+/// after a 401 or 403 it must not go on showing the last reading.
+pub(crate) fn usage_http_error(spec: &KeyProviderSpec, status: u16, hint: &str) -> Usage {
+    Usage::error(
+        spec.id,
+        format!("{} usage fetch failed: HTTP {status}{hint}", spec.display),
+    )
+}
+
 /// Percent-of-quota usage (Z.AI). The endpoint is absolute because Z.AI serves quota off a
 /// different host than its API.
 async fn percent_quota_usage(
@@ -1002,10 +1011,7 @@ async fn percent_quota_usage(
         Ok(res) => {
             let status = res.status().as_u16();
             if !(200..300).contains(&status) {
-                return Usage::error(
-                    spec.id,
-                    format!("{} usage fetch failed: {status}", spec.display),
-                );
+                return usage_http_error(spec, status, "");
             }
             let payload = res.json::<Value>().await.unwrap_or(Value::Null);
             match parse_zai_quota_used_pct(&payload) {
@@ -1100,10 +1106,7 @@ async fn currency_balance_usage(
                 } else {
                     String::new()
                 };
-                return Usage::error(
-                    spec.id,
-                    format!("{} usage fetch failed: {status}{hint}", spec.display),
-                );
+                return usage_http_error(spec, status, &hint);
             }
             let payload = res.json::<Value>().await.unwrap_or(Value::Null);
             currency_balance_usage_from(spec, endpoint.label, &payload)

@@ -72,6 +72,8 @@ All notable user-facing changes are recorded here. The format follows
   was red under an amber card.
 - The BarShelf usage widget marks an uncertain reading with `~` and shows it in amber, as aas-bar
   does.
+- A Z.AI or Kimi key the provider rejects (401 or 403) no longer keeps showing the last cached usage
+  behind the error. The error text now names the status as `HTTP 401`, as for other providers.
 
 ## [0.2.12] - 2026-12-10
 

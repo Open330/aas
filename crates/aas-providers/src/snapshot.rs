@@ -643,4 +643,19 @@ mod tests {
         assert!(permits_stale_fallback("network error"));
         assert!(permits_stale_fallback("rate limited (HTTP 429)"));
     }
+
+    #[test]
+    fn a_rejected_api_key_does_not_fall_back_to_stale_usage() {
+        for provider in ["zai", "kimi"] {
+            let spec = crate::key_adapter::spec(provider).unwrap();
+            let permits = |status: u16| {
+                let usage = crate::key_adapter::usage_http_error(spec, status, " (hint)");
+                permits_stale_fallback(usage.error.as_deref().unwrap())
+            };
+            assert!(!permits(401), "{provider}");
+            assert!(!permits(403), "{provider}");
+            assert!(permits(429), "{provider}");
+            assert!(permits(500), "{provider}");
+        }
+    }
 }
