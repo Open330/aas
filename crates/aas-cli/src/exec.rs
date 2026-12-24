@@ -212,6 +212,20 @@ fn set_0600(p: &Path) {
 #[cfg(not(unix))]
 fn set_0600(_p: &Path) {}
 
+/// Why a system profile cannot run. The CLI renews its own login, and a renewed login no longer
+/// equals the stored one: `aas switch` would then overwrite its only working copy.
+fn not_current_message(provider: &str, account: &str, signed_in: bool) -> String {
+    let base = format!(
+        "{provider}/{account} is a system profile but is not current in system. Run: aas switch {account}"
+    );
+    if !signed_in {
+        return base;
+    }
+    format!(
+        "{base}\nThat replaces the {provider} login on this machine. If that login is {account}, renewed since, keep it with: aas load {provider} {account}"
+    )
+}
+
 fn seed_agent_home(provider_key: &str, dir: &Path) {
     if provider_key == "agy" {
         seed_agy_onboarding(dir);
@@ -221,7 +235,13 @@ fn seed_agent_home(provider_key: &str, dir: &Path) {
         return;
     }
     let p = dir.join(".claude.json");
-    if let Some(seeded) = claude_onboarding_seed(std::fs::read_to_string(&p).ok().as_deref()) {
+    let current = match std::fs::read_to_string(&p) {
+        Ok(text) => Some(text),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        // The file is there but unreadable: replacing it would lose the real config.
+        Err(_) => return,
+    };
+    if let Some(seeded) = claude_onboarding_seed(current.as_deref()) {
         let _ = secure_store::write_restricted_file(&p, &seeded);
     }
 }
@@ -678,9 +698,11 @@ pub async fn cmd_exec(store: &AccountStore, name: &str, rest: &[String]) -> anyh
                     .as_deref()
                     .is_some_and(|live| same_credential(&profile_provider, stored, live))
             {
-                anyhow::bail!(
-                    "{profile_provider}/{account_name} is a system profile but is not current in system. Run: aas switch {account_name}"
-                );
+                anyhow::bail!(not_current_message(
+                    &profile_provider,
+                    &account_name,
+                    live.is_some()
+                ));
             }
             // The native copy of the same login was renewed in place: keep the stored one level
             // with it, so a later `aas switch` does not write the older token back.
@@ -1042,7 +1064,31 @@ mod tests {
 
 #[cfg(test)]
 mod claude_onboarding_seed_tests {
-    use super::claude_onboarding_seed;
+    use super::{claude_onboarding_seed, not_current_message, seed_agent_home};
+
+    #[test]
+    fn a_renewed_native_login_is_not_only_told_to_switch() {
+        assert!(not_current_message("codex", "work", true).contains("aas load codex work"));
+        assert!(!not_current_message("codex", "work", false).contains("aas load"));
+    }
+
+    #[test]
+    fn an_unreadable_config_is_not_replaced() {
+        let dir = std::env::temp_dir().join(format!("aas-seed-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let config = dir.join(".claude.json");
+        let bytes = b"{\"projects\":\"\xff\"}";
+        std::fs::write(&config, bytes).unwrap();
+        seed_agent_home("claude", &dir);
+        assert_eq!(std::fs::read(&config).unwrap(), bytes);
+
+        std::fs::remove_file(&config).unwrap();
+        seed_agent_home("claude", &dir);
+        assert!(std::fs::read_to_string(&config)
+            .unwrap()
+            .contains("hasCompletedOnboarding"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn a_seeded_config_is_not_rewritten() {
