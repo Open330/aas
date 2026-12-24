@@ -30,6 +30,12 @@ fn esc_posix(v: &str) -> String {
         .replace('`', "\\`")
 }
 
+/// For fish's single quotes. Inside its double quotes a backtick cannot be escaped: `\`` stays two
+/// characters.
+fn esc_fish(v: &str) -> String {
+    v.replace('\\', "\\\\").replace('\'', "\\'")
+}
+
 fn esc_ps(v: &str) -> String {
     v.replace('`', "``").replace('"', "`\"").replace('$', "`$")
 }
@@ -37,7 +43,7 @@ fn esc_ps(v: &str) -> String {
 fn fmt_line(shell: Shell, k: &str, v: &str) -> String {
     match shell {
         Shell::Posix => format!("export {k}=\"{}\"", esc_posix(v)),
-        Shell::Fish => format!("set -gx {k} \"{}\"", esc_posix(v)),
+        Shell::Fish => format!("set -gx {k} '{}'", esc_fish(v)),
         Shell::Powershell => format!("$env:{k} = \"{}\"", esc_ps(v)),
     }
 }
@@ -405,6 +411,14 @@ mod tests {
         assert!(stale("grok", false, r#"{"key":"k"}"#, true).is_empty());
         assert!(stale("zai", false, "k", true).is_empty());
         assert!(stale("agy", true, "{}", true).is_empty());
+    }
+
+    #[test]
+    fn fish_values_survive_its_quoting() {
+        assert_eq!(
+            fmt_line(Shell::Fish, "A_KEY", "a\\b\"c$d`e'f"),
+            r#"set -gx A_KEY 'a\\b"c$d`e\'f'"#
+        );
     }
 
     #[test]

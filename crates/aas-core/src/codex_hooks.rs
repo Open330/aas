@@ -139,7 +139,20 @@ fn filter_state_tables(body: &str, mut drop: impl FnMut(&StateKey) -> bool) -> (
     (out, dropped)
 }
 
-fn write_atomic(path: &Path, body: &str) -> std::io::Result<()> {
+/// How long a starting session waits for the others to finish with the config.
+const LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// How often to start over when the config changes between reading and replacing it.
+const REPLACE_ATTEMPTS: usize = 5;
+
+fn kept_changing(path: &Path) -> std::io::Error {
+    std::io::Error::other(format!("{} kept changing", path.display()))
+}
+
+/// Replace the file atomically. With `seen`, the text the new body was made from, a file that has
+/// changed since is left alone and the result is `false`: Codex and the user write it too, and
+/// take no lock of ours.
+fn replace(path: &Path, body: &str, seen: Option<&str>) -> std::io::Result<bool> {
     let dir = path.parent().unwrap_or_else(|| Path::new("."));
     let tmp = dir.join(format!(
         ".{}.aas-{}",
@@ -166,9 +179,14 @@ fn write_atomic(path: &Path, body: &str) -> std::io::Result<()> {
         if let Ok(meta) = std::fs::metadata(path) {
             let _ = std::fs::set_permissions(&tmp, meta.permissions());
         }
-        std::fs::rename(&tmp, path)
+        if let Some(seen) = seen {
+            if std::fs::read_to_string(path)? != seen {
+                return Ok(false);
+            }
+        }
+        std::fs::rename(&tmp, path).map(|()| true)
     })();
-    if result.is_err() {
+    if !matches!(result, Ok(true)) {
         let _ = std::fs::remove_file(&tmp);
     }
     result
@@ -394,7 +412,38 @@ pub fn seed_profile_hook_trust(
         return Ok(SeedReport::default());
     }
 
-    let body = std::fs::read_to_string(&real)?;
+    // Profiles share the file, and several sessions often start at once. Without the lock the
+    // last one to write would drop what the others added. A stuck session must not keep this one
+    // from starting, so go on without it after a while.
+    let _lock = profiles_dir.parent().and_then(|dir| {
+        let key = real.to_string_lossy();
+        crate::keyed_lock::acquire_in_within(dir, "codex-config", &key, LOCK_WAIT)
+            .ok()
+            .flatten()
+    });
+    for _ in 0..REPLACE_ATTEMPTS {
+        if let Some(report) = seed_once(
+            system_config,
+            &real,
+            &system_key,
+            &profile_key,
+            profiles_dir,
+        )? {
+            return Ok(report);
+        }
+    }
+    Err(kept_changing(&real))
+}
+
+/// One attempt at [`seed_profile_hook_trust`]; `None` when the file changed meanwhile.
+fn seed_once(
+    system_config: &Path,
+    real: &Path,
+    system_key: &str,
+    profile_key: &str,
+    profiles_dir: &Path,
+) -> std::io::Result<Option<SeedReport>> {
+    let body = std::fs::read_to_string(real)?;
     let state = collect_state(&body);
     let mut trusted: std::collections::BTreeSet<String> = state.values().cloned().collect();
     // An isolated profile also inherits grants the user made in the shared system config: the
@@ -410,7 +459,7 @@ pub fn seed_profile_hook_trust(
 
     let mut wanted: BTreeMap<String, String> = BTreeMap::new();
     for (suffix, hash) in &declared {
-        let current = state.get(&(profile_key.clone(), suffix.clone()));
+        let current = state.get(&(profile_key.to_string(), suffix.clone()));
         if current != Some(hash) && trusted.contains(hash) {
             wanted.insert(suffix.clone(), hash.clone());
         }
@@ -418,18 +467,17 @@ pub fn seed_profile_hook_trust(
     // Hooks whose identity is not modelled keep the conservative rule: a profile with no entry
     // inherits the system config's.
     for ((config, suffix), hash) in &state {
-        if config == &system_key
+        if config == system_key
             && !declared.contains_key(suffix)
-            && !state.contains_key(&(profile_key.clone(), suffix.clone()))
+            && !state.contains_key(&(profile_key.to_string(), suffix.clone()))
         {
             wanted.insert(suffix.clone(), hash.clone());
         }
     }
 
-    let profiles_dir = profiles_dir.to_path_buf();
     let is_stale_profile = |k: &StateKey| {
         let path = PathBuf::from(&k.config);
-        path.starts_with(&profiles_dir)
+        path.starts_with(profiles_dir)
             && k.config != profile_key
             && !path.parent().map(Path::is_dir).unwrap_or(false)
     };
@@ -445,7 +493,7 @@ pub fn seed_profile_hook_trust(
     });
 
     if wanted.is_empty() && pruned == 0 {
-        return Ok(SeedReport::default());
+        return Ok(Some(SeedReport::default()));
     }
 
     let mut out = kept;
@@ -457,17 +505,17 @@ pub fn seed_profile_hook_trust(
         for (suffix, hash) in &wanted {
             out.push_str(&format!(
                 "[hooks.state.\"{}:{}\"]\ntrusted_hash = \"{}\"\n",
-                escape_basic(&profile_key),
+                escape_basic(profile_key),
                 escape_basic(suffix),
                 escape_basic(hash)
             ));
         }
     }
-    write_atomic(&real, &out)?;
-    Ok(SeedReport {
+    let report = SeedReport {
         seeded: wanted.len(),
         pruned,
-    })
+    };
+    Ok(replace(real, &out, Some(&body))?.then_some(report))
 }
 
 /// Drop every trust entry recorded for a config path under `dir`, e.g. profile paths that no
@@ -479,12 +527,14 @@ pub fn prune_entries_under(config: &Path, dir: &Path) -> std::io::Result<usize> 
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(0),
         Err(error) => return Err(error),
     };
-    let body = std::fs::read_to_string(&real)?;
-    let (kept, pruned) = filter_state_tables(&body, |k| Path::new(&k.config).starts_with(dir));
-    if pruned > 0 {
-        write_atomic(&real, &kept)?;
+    for _ in 0..REPLACE_ATTEMPTS {
+        let body = std::fs::read_to_string(&real)?;
+        let (kept, pruned) = filter_state_tables(&body, |k| Path::new(&k.config).starts_with(dir));
+        if pruned == 0 || replace(&real, &kept, Some(&body))? {
+            return Ok(pruned);
+        }
     }
-    Ok(pruned)
+    Err(kept_changing(&real))
 }
 
 #[cfg(test)]
@@ -495,7 +545,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn write_atomic_keeps_the_mode_and_leaves_no_copy_behind() {
+    fn replace_keeps_the_mode_and_leaves_no_copy_behind() {
         use std::os::unix::fs::PermissionsExt;
         let dir = std::env::temp_dir().join(format!("aas-hooks-write-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -503,20 +553,20 @@ mod tests {
         let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
 
         let fresh = dir.join("fresh.toml");
-        write_atomic(&fresh, "a = 1\n").unwrap();
+        replace(&fresh, "a = 1\n", None).unwrap();
         assert_eq!(mode(&fresh), 0o600);
 
         let existing = dir.join("existing.toml");
         std::fs::write(&existing, "old").unwrap();
         std::fs::set_permissions(&existing, std::fs::Permissions::from_mode(0o644)).unwrap();
-        write_atomic(&existing, "new").unwrap();
+        replace(&existing, "new", None).unwrap();
         assert_eq!(mode(&existing), 0o644);
         assert_eq!(std::fs::read_to_string(&existing).unwrap(), "new");
 
         // A directory in the way makes the final rename fail.
         let blocked = dir.join("blocked.toml");
         std::fs::create_dir_all(blocked.join("child")).unwrap();
-        assert!(write_atomic(&blocked, "token").is_err());
+        assert!(replace(&blocked, "token", None).is_err());
         let left: Vec<_> = std::fs::read_dir(&dir)
             .unwrap()
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
@@ -524,6 +574,52 @@ mod tests {
             .collect();
         assert!(left.is_empty(), "left behind: {left:?}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_config_changed_since_it_was_read_is_not_replaced() {
+        let dir = std::env::temp_dir().join(format!("aas-hooks-changed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let config = dir.join("config.toml");
+        std::fs::write(&config, "edited = true\n").unwrap();
+        assert!(!replace(&config, "ours = 1\n", Some("old = true\n")).unwrap());
+        assert_eq!(std::fs::read_to_string(&config).unwrap(), "edited = true\n");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        assert!(replace(&config, "ours = 1\n", Some("edited = true\n")).unwrap());
+        assert_eq!(std::fs::read_to_string(&config).unwrap(), "ours = 1\n");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sessions_started_together_all_keep_their_trust() {
+        let f = fixture();
+        let homes: Vec<PathBuf> = (0..8)
+            .map(|n| {
+                let home = f.profiles.join(format!("codex-p{n}"));
+                std::fs::create_dir_all(&home).unwrap();
+                std::os::unix::fs::symlink(&f.system, home.join("config.toml")).unwrap();
+                home
+            })
+            .collect();
+        let start = std::sync::Barrier::new(homes.len());
+        std::thread::scope(|scope| {
+            for home in &homes {
+                scope.spawn(|| {
+                    start.wait();
+                    let report =
+                        seed_profile_hook_trust(&f.system, &home.join("config.toml"), &f.profiles)
+                            .unwrap();
+                    assert_eq!(report.seeded, 2);
+                });
+            }
+        });
+        let state = collect_state(&std::fs::read_to_string(&f.system).unwrap());
+        for home in &homes {
+            let key = home.join("config.toml").to_string_lossy().into_owned();
+            assert_eq!(state.keys().filter(|k| k.0 == key).count(), 2, "{key}");
+        }
     }
 
     /// The hash Codex records for the sample `SessionStart` hook.
