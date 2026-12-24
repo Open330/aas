@@ -2,9 +2,10 @@
 //!
 //! Successful results are cached across processes, and a per-account fetch lock coalesces a
 //! terminal, BarShelf, and editor asking for the same data at once. A live rate-limit gate is
-//! checked before credential refresh (Codex usage never renews credentials). Explicit long-lived Claude probe rechecks are throttled
-//! to once per minute; automatic callers never bypass a live gate.
+//! checked before credential refresh (Codex usage never renews credentials). Only a long-lived
+//! Claude probe looks past a live gate: once a minute with `--fresh`, once an hour otherwise.
 
+use aas_core::backoff::{AUTOMATIC_RECHECK_MS, EXPLICIT_RECHECK_MS};
 use aas_core::model::{sort_accounts, AccountSort};
 use aas_core::store::AccountStore;
 use aas_core::usage::{format_measured_at, retry_wait, Usage};
@@ -147,7 +148,7 @@ fn deferred_from_cache(mut entry: CacheEntry, message: String) -> FetchedUsage {
     entry
         .usage
         .notes
-        .retain(|note| note != crate::claude::DENIED_PROBE_NOTE);
+        .retain(|note| !note.starts_with(crate::claude::DENIED_PROBE_NOTE_PREFIX));
     entry.usage.notes.push(measured_note(entry.fetched_at_ms));
     entry.usage.notes.push(message);
     let uncertain = !entry.usage.meters.is_empty() && is_dated(entry.fetched_at_ms, now_ms());
@@ -175,9 +176,14 @@ fn recheck_command(provider: Provider, account: &str) -> String {
 }
 
 fn deferred_usage(key: &str, provider: Provider, account: &str, until: i64) -> FetchedUsage {
-    let mut message = backoff_message(until);
-    // Only a probe can look past the gate, once a minute; otherwise --fresh would wait as well.
-    if aas_core::backoff::ready_for_recheck(key) && is_probed(provider, account) {
+    // Only a probe can look past the gate; for any other account --fresh would wait as well.
+    let probed = is_probed(provider, account);
+    let next = probed
+        .then(|| aas_core::backoff::next_automatic_recheck(key))
+        .flatten()
+        .unwrap_or(until);
+    let mut message = backoff_message(next);
+    if probed && aas_core::backoff::ready_for_recheck(key, EXPLICIT_RECHECK_MS) {
         message.push_str(&format!(" Now: {}", recheck_command(provider, account)));
     }
     match usage_cache::get(key).filter(|entry| !entry.usage.meters.is_empty()) {
@@ -187,9 +193,12 @@ fn deferred_usage(key: &str, provider: Provider, account: &str, until: i64) -> F
 }
 
 fn can_recheck_probe(provider: Provider, account: &str, mode: UsageCacheMode, key: &str) -> bool {
-    mode == UsageCacheMode::Refresh
-        && provider == Provider::Claude
-        && aas_core::backoff::ready_for_recheck(key)
+    let interval_ms = match mode {
+        UsageCacheMode::Refresh => EXPLICIT_RECHECK_MS,
+        UsageCacheMode::PreferCache => AUTOMATIC_RECHECK_MS,
+    };
+    provider == Provider::Claude
+        && aas_core::backoff::ready_for_recheck(key, interval_ms)
         && is_probed(provider, account)
 }
 
@@ -267,8 +276,8 @@ async fn fetch_account(provider: Provider, account: &str, mode: UsageCacheMode) 
         }
     }
 
-    // Automatic refresh honors the gate. An explicit long-lived probe may recheck once
-    // per minute, since an inference cooldown is not proof that quota headers are unavailable.
+    // A live gate holds everyone back except a long-lived probe that is due again: an inference
+    // cooldown is not proof that quota headers are unavailable, or that the quota is still used up.
     if let Some(until) = aas_core::backoff::rate_limited_until(&key) {
         if !can_recheck_probe(provider, account, mode, &key) {
             return deferred_usage(&key, provider, account, until);
@@ -304,7 +313,7 @@ async fn fetch_account(provider: Provider, account: &str, mode: UsageCacheMode) 
     if let Some(until) = aas_core::backoff::rate_limited_until(&key) {
         if can_recheck_probe(provider, account, mode, &key) {
             // Serialize the recheck across CLI/UI processes. Record a minimum gate before
-            // sending, so network failures cannot cause an unbounded manual retry loop.
+            // sending, so network failures cannot cause an unbounded retry loop.
             aas_core::backoff::record_rate_limit(&key, until.saturating_sub(now_ms()));
             recheck_probe = true;
         } else {
