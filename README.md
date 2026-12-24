@@ -131,10 +131,10 @@ aas export --all -o creds.json                     # …or a file (0600); scp it
 
 # Password-encrypted vault (age/scrypt); import auto-detects it
 aas export --all --vault -o aas-vault.age
-scp aas-vault.age jiun-mbp:
-scp aas-vault.age jiun-mini:
-ssh -t jiun-mbp 'aas import ~/aas-vault.age'
-ssh -t jiun-mini 'aas import ~/aas-vault.age'
+scp aas-vault.age laptop:
+scp aas-vault.age desktop:
+ssh -t laptop 'aas import ~/aas-vault.age'
+ssh -t desktop 'aas import ~/aas-vault.age'
 ```
 
 `switch` vs `exec` vs `export`:
