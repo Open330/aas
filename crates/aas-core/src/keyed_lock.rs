@@ -16,6 +16,26 @@ pub fn acquire(scope: &str, key: &str) -> io::Result<File> {
     acquire_in(&dir, scope, key)
 }
 
+/// As [`acquire`], with the lock file in `dir`, giving up after `limit`.
+pub(crate) fn acquire_in_within(
+    dir: &Path,
+    scope: &str,
+    key: &str,
+    limit: std::time::Duration,
+) -> io::Result<Option<File>> {
+    let file = open_in(dir, scope, key)?;
+    let deadline = std::time::Instant::now() + limit;
+    loop {
+        if try_exclusive(&file)? {
+            return Ok(Some(file));
+        }
+        if std::time::Instant::now() >= deadline {
+            return Ok(None);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
 fn acquire_in(dir: &Path, scope: &str, key: &str) -> io::Result<File> {
     let file = open_in(dir, scope, key)?;
     file.lock_exclusive()?;
