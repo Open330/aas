@@ -505,17 +505,6 @@ async fn auto_pick(
     Ok(None)
 }
 
-/// `45m`, `3h 20m`, `2d 4h`.
-pub(crate) fn short_duration(ms: i64) -> String {
-    let mins = (ms.max(0) as f64 / 60_000.0).round() as i64;
-    let (d, h, m) = (mins / 1440, mins % 1440 / 60, mins % 60);
-    match (d, h) {
-        (0, 0) => format!("{m}m"),
-        (0, _) => format!("{h}h {m}m"),
-        _ => format!("{d}d {h}h"),
-    }
-}
-
 fn pick_summary(candidate: &crate::candidates::Candidate, eligible: usize) -> String {
     let now = crate::candidates::now_ms();
     let mut line = candidate.id();
@@ -527,7 +516,10 @@ fn pick_summary(candidate: &crate::candidates::Candidate, eligible: usize) -> St
             meter.remaining_pct()
         ));
         if let Some(reset) = meter.reset_ms.filter(|r| *r > now) {
-            line.push_str(&format!(" · resets {}", short_duration(reset - now)));
+            line.push_str(&format!(
+                " · resets {}",
+                aas_core::usage::short_duration(reset - now)
+            ));
         }
     }
     if let Some(score) = candidate.score {
@@ -920,14 +912,6 @@ pub async fn cmd_proxy(store: &AccountStore, name: &str, frontend: &str) -> anyh
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn short_durations_scale_their_units() {
-        assert_eq!(short_duration(-5), "0m");
-        assert_eq!(short_duration(45 * 60_000), "45m");
-        assert_eq!(short_duration(200 * 60_000), "3h 20m");
-        assert_eq!(short_duration((2 * 1440 + 4 * 60 + 10) * 60_000), "2d 4h");
-    }
 
     #[cfg(unix)]
     #[test]
