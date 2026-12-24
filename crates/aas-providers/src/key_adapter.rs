@@ -8,7 +8,6 @@ use crate::common::{
 };
 use crate::RefreshOutcome;
 use aas_core::jwt::decode_jwt_claims;
-use aas_core::model::ProfileType;
 use aas_core::platform::grok_auth_path;
 use aas_core::secure_store::{get_secret, set_secret, write_restricted_file};
 use aas_core::store::AccountStore;
@@ -418,7 +417,27 @@ fn grok_token_endpoint(entry: &Value) -> Result<reqwest::Url, String> {
     Ok(url)
 }
 
-async fn grok_refresh_grant(entry: &Value) -> Result<GrokRefresh, String> {
+/// Why a refresh failed, and whether signing in again would help.
+struct GrokRefreshError {
+    message: String,
+    needs_relogin: bool,
+}
+
+impl From<String> for GrokRefreshError {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            needs_relogin: true,
+        }
+    }
+}
+
+/// A rate limit or a server fault says nothing about the refresh token.
+fn grok_refresh_status_needs_relogin(status: u16) -> bool {
+    status != 429 && status < 500
+}
+
+async fn grok_refresh_grant(entry: &Value) -> Result<GrokRefresh, GrokRefreshError> {
     let refresh_token = entry
         .get("refresh_token")
         .and_then(Value::as_str)
@@ -457,7 +476,10 @@ async fn grok_refresh_grant(entry: &Value) -> Result<GrokRefresh, String> {
         ])
         .send()
         .await
-        .map_err(|error| format!("refresh network error: {error}"))?;
+        .map_err(|error| GrokRefreshError {
+            message: format!("refresh network error: {error}"),
+            needs_relogin: false,
+        })?;
     let status = response.status();
     if !status.is_success() {
         let detail: String = response
@@ -467,15 +489,18 @@ async fn grok_refresh_grant(entry: &Value) -> Result<GrokRefresh, String> {
             .chars()
             .take(240)
             .collect();
-        return Err(format!(
-            "refresh endpoint returned HTTP {}{}",
-            status.as_u16(),
-            if detail.is_empty() {
-                String::new()
-            } else {
-                format!(": {detail}")
-            }
-        ));
+        return Err(GrokRefreshError {
+            message: format!(
+                "refresh endpoint returned HTTP {}{}",
+                status.as_u16(),
+                if detail.is_empty() {
+                    String::new()
+                } else {
+                    format!(": {detail}")
+                }
+            ),
+            needs_relogin: grok_refresh_status_needs_relogin(status.as_u16()),
+        });
     }
     let payload: Value = response
         .json()
@@ -558,11 +583,11 @@ pub(crate) async fn refresh_grok(account: &str) -> RefreshOutcome {
     }
     let refreshed = match grok_refresh_grant(&stored.entry).await {
         Ok(refreshed) => refreshed,
-        Err(message) => {
+        Err(error) => {
             return RefreshOutcome {
                 ok: false,
-                message,
-                needs_relogin: true,
+                message: error.message,
+                needs_relogin: error.needs_relogin,
             }
         }
     };
@@ -595,30 +620,46 @@ pub(crate) async fn refresh_grok(account: &str) -> RefreshOutcome {
     }
     aas_core::usage_cache::invalidate(&format!("grok/{account}"));
 
-    let is_system = AccountStore::open_default()
-        .get("grok", account)
-        .ok()
-        .flatten()
-        .and_then(|record| record.profile_type)
-        == Some(ProfileType::System);
-    if is_system {
-        if let Err(error) = write_grok_auth(&new_raw) {
-            let _ = set_secret("grok", account, &raw);
-            return RefreshOutcome {
-                ok: false,
-                message: format!("refreshed vault but native sync failed; rolled back: {error}"),
-                needs_relogin: false,
-            };
-        }
-    }
+    // The server has already replaced the old refresh token, so a failed native write must not put
+    // the old credential back in the vault.
+    let native = match sync_native_grok(&grok_auth_path(), &raw, &new_raw) {
+        Ok(true) => " [native synced]".to_string(),
+        Ok(false) => String::new(),
+        Err(error) => format!(
+            "; the native Grok login still has the old token ({error}). Run: aas switch {account}"
+        ),
+    };
     RefreshOutcome {
         ok: true,
-        message: format!(
-            "refreshed (expires {expires_at}){}",
-            if is_system { " [native synced]" } else { "" }
-        ),
+        message: format!("refreshed (expires {expires_at}){native}"),
         needs_relogin: false,
     }
+}
+
+/// Give the native Grok login the renewed credential, but only while it holds the refresh token
+/// that was just used. After `aas switch` it belongs to another account, whose own renewed token
+/// may exist nowhere else.
+fn sync_native_grok(path: &std::path::Path, used: &str, renewed: &str) -> std::io::Result<bool> {
+    let refresh_token = |raw: &str| {
+        grok_stored_entry(raw)?
+            .entry
+            .get("refresh_token")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+    };
+    let native = match std::fs::read_to_string(path) {
+        Ok(native) => native,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    let Some(used) = refresh_token(used) else {
+        return Ok(false);
+    };
+    if refresh_token(&native).as_deref() != Some(used.as_str()) {
+        return Ok(false);
+    }
+    write_restricted_file(path, &grok_auth_file_from_credential(renewed).to_string())?;
+    Ok(true)
 }
 
 /// JS `parseFloat`: parse the leading numeric prefix, ignoring trailing junk (`"42%"` → 42).
@@ -1428,6 +1469,40 @@ pub(crate) fn refresh_outcome(provider: &str) -> RefreshOutcome {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_grok_refresh_leaves_another_accounts_native_login_alone() {
+        let dir = std::env::temp_dir().join(format!("aas-grok-sync-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("auth.json");
+        let credential =
+            |key: &str, refresh: &str| json!({ "key": key, "refresh_token": refresh }).to_string();
+        let used = credential("a-old", "a-refresh-old");
+        let renewed = credential("a-new", "a-refresh-new");
+
+        assert!(!sync_native_grok(&path, &used, &renewed).unwrap());
+        assert!(!path.exists(), "a refresh must not sign Grok in");
+
+        let other = json!({ "aas": { "key": "b", "refresh_token": "b-refresh" } }).to_string();
+        std::fs::write(&path, &other).unwrap();
+        assert!(!sync_native_grok(&path, &used, &renewed).unwrap());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), other);
+
+        std::fs::write(&path, grok_auth_file_from_credential(&used).to_string()).unwrap();
+        assert!(sync_native_grok(&path, &used, &renewed).unwrap());
+        let native: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(native["aas"]["refresh_token"], "a-refresh-new");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_grok_refresh_asks_for_a_login_only_when_the_token_was_refused() {
+        assert!(grok_refresh_status_needs_relogin(400));
+        assert!(grok_refresh_status_needs_relogin(401));
+        assert!(!grok_refresh_status_needs_relogin(429));
+        assert!(!grok_refresh_status_needs_relogin(503));
+    }
 
     #[test]
     fn provider_table_covers_every_key_provider() {

@@ -737,6 +737,14 @@ pub(crate) async fn is_expired(account: &str) -> bool {
     is_expired_at(&raw, now_ms())
 }
 
+/// The credential document with its sign-in replaced. Everything else in it, such as MCP server
+/// logins, belongs to Claude Code and is kept.
+fn with_oauth(document: &Value, oauth: &Value) -> String {
+    let mut document = document.clone();
+    document["claudeAiOauth"] = oauth.clone();
+    document.to_string()
+}
+
 pub(crate) async fn refresh(account: &str) -> RefreshOutcome {
     let fail = |m: String| RefreshOutcome {
         ok: false,
@@ -806,11 +814,14 @@ pub(crate) async fn refresh(account: &str) -> RefreshOutcome {
         Ok(v) => v,
         Err(e) => return fail(format!("invalid refresh response: {e}")),
     };
-    let access_token = j
+    let Some(access_token) = j
         .get("access_token")
         .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string();
+        .filter(|token| !token.is_empty())
+        .map(String::from)
+    else {
+        return fail("refresh response did not contain access_token".into());
+    };
     let new_refresh = j
         .get("refresh_token")
         .and_then(|v| v.as_str())
@@ -823,10 +834,15 @@ pub(crate) async fn refresh(account: &str) -> RefreshOutcome {
     oauth_obj.insert("accessToken".into(), json!(access_token));
     oauth_obj.insert("refreshToken".into(), json!(new_refresh));
     oauth_obj.insert("expiresAt".into(), json!(expires_at));
-    let new_raw = json!({ "claudeAiOauth": Value::Object(oauth_obj) }).to_string();
-
-    if let Err(e) = set_secret(PROVIDER, account, &new_raw) {
-        return fail(format!("failed to store refreshed credential: {e}"));
+    let oauth = Value::Object(oauth_obj);
+    let mut new_raw = with_oauth(&parsed, &oauth);
+    if set_secret(PROVIDER, account, &new_raw).is_err() {
+        // A document too long for the Keychain takes a path with more ways to fail. The old refresh
+        // token is already spent, so keep at least the sign-in.
+        new_raw = json!({ "claudeAiOauth": oauth }).to_string();
+        if let Err(e) = set_secret(PROVIDER, account, &new_raw) {
+            return fail(format!("failed to store refreshed credential: {e}"));
+        }
     }
 
     let mut synced = false;
@@ -858,6 +874,20 @@ pub(crate) async fn load_long_lived_token(account: &str, token: &str) -> anyhow:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_refresh_keeps_the_rest_of_the_credential_document() {
+        let document = json!({
+            "claudeAiOauth": { "accessToken": "old" },
+            "mcpOAuth": { "server": { "accessToken": "mcp" } },
+            "unknown": 1,
+        });
+        let renewed: Value =
+            serde_json::from_str(&with_oauth(&document, &json!({ "accessToken": "new" }))).unwrap();
+        assert_eq!(renewed["claudeAiOauth"]["accessToken"], "new");
+        assert_eq!(renewed["mcpOAuth"], document["mcpOAuth"]);
+        assert_eq!(renewed["unknown"], 1);
+    }
 
     #[test]
     fn long_lived_email_lookup_completes_without_a_network_runtime() {

@@ -54,6 +54,14 @@ All notable user-facing changes are recorded here. The format follows
   selection skipped it and `aas usage` kept its last reading. Each check is one tiny inference
   request on that account. Other accounts still wait for `Retry-After`.
 - aas-bar shows resets more than a day away in days (`3d 5h` instead of `77h 10m`).
+- Renewing a Grok account's token no longer signs the native Grok CLI in as that account. After
+  `aas switch`, a plain `aas usage` could replace the active login with another account's, and a
+  failed native write put the already spent refresh token back in the vault.
+- `aas refresh` on a Grok account no longer opens a login because of a network error, a rate limit
+  or a server fault.
+- Renewing a Claude token keeps the rest of the credential document, such as MCP server logins,
+  instead of saving only the sign-in.
+- Starting Claude no longer replaces a profile's `.claude.json` that exists but cannot be read.
 
 ## [0.2.12] - 2026-12-10
 

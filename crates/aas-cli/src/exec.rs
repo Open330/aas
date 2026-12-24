@@ -221,7 +221,13 @@ fn seed_agent_home(provider_key: &str, dir: &Path) {
         return;
     }
     let p = dir.join(".claude.json");
-    if let Some(seeded) = claude_onboarding_seed(std::fs::read_to_string(&p).ok().as_deref()) {
+    let current = match std::fs::read_to_string(&p) {
+        Ok(text) => Some(text),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        // The file is there but unreadable: replacing it would lose the real config.
+        Err(_) => return,
+    };
+    if let Some(seeded) = claude_onboarding_seed(current.as_deref()) {
         let _ = secure_store::write_restricted_file(&p, &seeded);
     }
 }
@@ -1021,7 +1027,25 @@ mod tests {
 
 #[cfg(test)]
 mod claude_onboarding_seed_tests {
-    use super::claude_onboarding_seed;
+    use super::{claude_onboarding_seed, seed_agent_home};
+
+    #[test]
+    fn an_unreadable_config_is_not_replaced() {
+        let dir = std::env::temp_dir().join(format!("aas-seed-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let config = dir.join(".claude.json");
+        let bytes = b"{\"projects\":\"\xff\"}";
+        std::fs::write(&config, bytes).unwrap();
+        seed_agent_home("claude", &dir);
+        assert_eq!(std::fs::read(&config).unwrap(), bytes);
+
+        std::fs::remove_file(&config).unwrap();
+        seed_agent_home("claude", &dir);
+        assert!(std::fs::read_to_string(&config)
+            .unwrap()
+            .contains("hasCompletedOnboarding"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn a_seeded_config_is_not_rewritten() {
