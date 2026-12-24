@@ -78,6 +78,27 @@ pub fn all_providers() -> [Provider; 8] {
     ]
 }
 
+/// Why a Claude login that matches no stored account may still be one's: a lookup that failed.
+fn unchecked_owner(
+    native: Option<&native_owner::Owner>,
+    stored: &[native_owner::Candidate],
+) -> Option<String> {
+    if native.is_none() {
+        return Some("its owner could not be looked up".into());
+    }
+    let names: Vec<_> = stored
+        .iter()
+        .filter(|account| account.owner.is_none() && !claude::is_long_lived(&account.secret))
+        .map(|account| account.name.as_str())
+        .collect();
+    (!names.is_empty()).then(|| {
+        format!(
+            "it may belong to {}, whose stored login has expired or could not be looked up",
+            names.join(" or ")
+        )
+    })
+}
+
 impl Provider {
     async fn lifecycle_lock(&self) -> Result<File, String> {
         common::acquire_lock("credential-lifecycle", self.id())
@@ -298,12 +319,18 @@ impl Provider {
                     saves.retain(|(earlier, _)| *earlier != name);
                     saves.push((name, raw));
                 }
-                native_owner::Verdict::Unknown(reason) => anyhow::bail!(
-                    "switching would replace the current {} login, and aas could not tell whose \
-                     it is: {reason}. Nothing was changed. {}",
-                    self.id(),
-                    self.way_out(raw, path.as_deref()).await
-                ),
+                native_owner::Verdict::Unknown(reason) => {
+                    let unchecked = (*self == Provider::Claude && reason == native_owner::NO_OWNER)
+                        .then(|| unchecked_owner(owner.as_ref(), &candidates))
+                        .flatten();
+                    anyhow::bail!(
+                        "switching would replace the current {} login, and aas could not tell \
+                         whose it is: {}. Nothing was changed. {}",
+                        self.id(),
+                        unchecked.as_deref().unwrap_or(reason),
+                        self.way_out(raw, path.as_deref()).await
+                    )
+                }
             }
         }
         let mut names = Vec::new();
@@ -349,8 +376,8 @@ impl Provider {
                 let expired =
                     *self == Provider::Claude && claude::is_expired_at(raw, common::now_ms());
                 format!(
-                    "{}Keep it with: aas load {id} <new-name>, or, if you know it is a stored \
-                     account's, aas load {id} <account>",
+                    "{}If you know it is a stored account's, keep it with: aas load {id} \
+                     <account>; otherwise: aas load {id} <new-name>",
                     if expired {
                         "It has expired, so its owner cannot be looked up: start `claude` once to \
                          renew it and try again. "
@@ -591,6 +618,29 @@ mod tests {
         assert_eq!(get_adapter("antigravity"), Some(Provider::Agy)); // alias
         assert_eq!(get_adapter("openai"), None); // known target, but no local adapter
         assert_eq!(get_adapter("nope"), None);
+    }
+
+    #[test]
+    fn a_failed_claude_lookup_is_named_as_the_reason() {
+        let owner = || native_owner::Owner {
+            email: "a@example.com".into(),
+            organization: "o1".into(),
+        };
+        let account = |name: &str, secret: &str, owner| native_owner::Candidate {
+            name: name.into(),
+            secret: secret.into(),
+            owner,
+        };
+        let login = r#"{"claudeAiOauth":{"accessToken":"a","refreshToken":"r","expiresAt":1}}"#;
+        let work = account("work", login, None);
+        let home = account("home", login, Some(owner()));
+        assert!(unchecked_owner(None, std::slice::from_ref(&home)).is_some());
+        let reason = unchecked_owner(Some(&owner()), &[work, home.clone()]).unwrap();
+        assert!(
+            reason.contains("work") && !reason.contains("home"),
+            "{reason}"
+        );
+        assert_eq!(unchecked_owner(Some(&owner()), &[home]), None);
     }
 
     #[test]
