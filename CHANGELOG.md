@@ -62,6 +62,8 @@ All notable user-facing changes are recorded here. The format follows
   are `null` when no current window is left; the raw meters are unchanged.
 - The `aas usage` table shows a meter whose window has reset since it was measured as `—` with
   `reset; not measured since`, instead of the old window's `99% used` in red.
+- aas-bar no longer counts a window that has reset since it was measured as `worst 0% left`, nor
+  sorts that account to the top as exhausted. With no current reading left it says `refresh needed`.
 
 ## [0.2.12] - 2026-12-10
 
