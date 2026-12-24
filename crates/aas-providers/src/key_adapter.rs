@@ -280,14 +280,22 @@ fn join_url(base: &str, path: &str) -> String {
 // Pure helpers (unit-tested).
 // ---------------------------------------------------------------------------
 
-/// asx `getEnvKey`: `<PFX>_API_KEY`, then `<PFX>_KEY`, then the provider's table aliases
-/// (`XAI_API_KEY` for Grok, `MOONSHOT_API_KEY` for Kimi).
-fn get_env_key(provider: &str) -> Option<String> {
+/// The variables a key is read from, in order: `<PFX>_API_KEY`, `<PFX>_KEY`, then the provider's
+/// table aliases (`XAI_API_KEY` for Grok, `MOONSHOT_API_KEY` for Kimi).
+pub(crate) fn env_key_names(provider: &str) -> Vec<String> {
     let pfx = aas_core::naming::normalize_provider_key(provider).to_uppercase();
-    let read = |name: &str| std::env::var(name).ok().filter(|value| !value.is_empty());
-    read(&format!("{pfx}_API_KEY"))
-        .or_else(|| read(&format!("{pfx}_KEY")))
-        .or_else(|| spec(provider)?.extra_env.iter().find_map(|name| read(name)))
+    let mut names = vec![format!("{pfx}_API_KEY"), format!("{pfx}_KEY")];
+    if let Some(spec) = spec(provider) {
+        names.extend(spec.extra_env.iter().map(|name| name.to_string()));
+    }
+    names
+}
+
+/// asx `getEnvKey`: the first of [`env_key_names`] that is set.
+fn get_env_key(provider: &str) -> Option<String> {
+    env_key_names(provider)
+        .iter()
+        .find_map(|name| std::env::var(name).ok().filter(|value| !value.is_empty()))
 }
 
 /// asx `getGrokAuthFile`: parse `~/.grok/auth.json`.
@@ -1333,9 +1341,18 @@ pub(crate) async fn current_credential(provider: &str) -> Option<String> {
     get_env_key(provider)
 }
 
+/// The credential [`load_current`] would store: a key in the environment comes before Grok's file.
+pub(crate) async fn loadable_credential(provider: &str) -> Option<String> {
+    match get_env_key(provider) {
+        Some(key) => Some(key),
+        None => current_credential(provider).await,
+    }
+}
+
+/// Whose credential [`load_current`] would store. An API key names nobody, so with one in the
+/// environment the email in Grok's file belongs to a different credential.
 pub(crate) async fn current_email(provider: &str) -> Option<String> {
-    spec(provider)?
-        .native_oidc
+    (spec(provider)?.native_oidc && get_env_key(provider).is_none())
         .then(try_extract_grok_email)
         .flatten()
 }
@@ -1346,19 +1363,20 @@ pub(crate) async fn load_current(
     label: Option<&str>,
 ) -> anyhow::Result<()> {
     let spec = require_spec(provider)?;
-    let mut val = get_env_key(provider);
-    if val.is_none() && spec.native_oidc {
-        if let Some(auth) = get_grok_auth_file() {
-            val = Some(auth.to_string());
-        }
-    }
+    let (val, email) = match get_env_key(provider) {
+        Some(key) => (Some(key), None),
+        None if spec.native_oidc => (
+            get_grok_auth_file().map(|auth| auth.to_string()),
+            try_extract_grok_email(),
+        ),
+        None => (None, None),
+    };
     let val = val.ok_or_else(|| {
         anyhow::anyhow!(
             "No live {} credential found. Set the provider API key or log in first.",
             spec.display
         )
     })?;
-    let email = spec.native_oidc.then(try_extract_grok_email).flatten();
     store_account_secret(spec.id, account, label, email, &val)?;
     Ok(())
 }

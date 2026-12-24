@@ -161,10 +161,14 @@ ssh -t jiun-mini 'aas import ~/aas-vault.age'
   A provider name such as `aas exec codex` auto-picks by quota. Use `--pick active` to run the
   account listed as active by `aas status`.
 - **`export <name>`** prints the env (`CODEX_HOME=…`, `ZAI_API_KEY=…`, …) to activate a
-  profile in the current shell only.
+  profile in the current shell only. It also unsets what another account of the same provider
+  left there (such as `CLAUDE_CODE_OAUTH_TOKEN`), so the last one exported wins. Exports of
+  different providers can be combined.
 
 `load` is different: it snapshots the **currently logged-in** native credential into a profile
-(`aas load codex`), rather than activating a stored one.
+(`aas load codex`), rather than activating a stored one. It refuses to replace an account that
+belongs to a different email; run `aas email <name> <address>` first to hand the name over. For
+Claude and Grok it also refuses when it cannot tell whose credential it is loading.
 
 ## Agent skill and account fallback
 
