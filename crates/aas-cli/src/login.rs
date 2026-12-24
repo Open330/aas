@@ -87,8 +87,19 @@ fn run_native(
         _ => {}
     }
     // stdio inherited by default → interactive login works.
-    let status = c.status()?;
-    Ok(status)
+    c.status().map_err(|error| cannot_start(&cmd[0], &error))
+}
+
+/// Why the agent CLI `bin` did not start. The system's own text for a missing program names
+/// neither the program nor what to do about it.
+pub(crate) fn cannot_start(bin: &str, error: &std::io::Error) -> anyhow::Error {
+    if error.kind() == std::io::ErrorKind::NotFound {
+        anyhow::anyhow!(
+            "`{bin}` was not found on PATH. aas runs the agent's own CLI: install it, then try again."
+        )
+    } else {
+        anyhow::anyhow!("could not start {bin}: {error}")
+    }
 }
 
 /// Whether `raw` is an agy token document that can sign in.
@@ -134,7 +145,7 @@ async fn run_agy_login(home: &Path) -> anyhow::Result<()> {
         .env_remove("AGY_ADC_AUTH")
         .current_dir(home)
         .spawn()
-        .map_err(|error| anyhow::anyhow!("could not start agy: {error}"))?;
+        .map_err(|error| cannot_start("agy", &error))?;
     loop {
         tokio::select! {
             status = child.wait() => {
