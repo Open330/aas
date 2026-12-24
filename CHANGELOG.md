@@ -57,6 +57,9 @@ All notable user-facing changes are recorded here. The format follows
 - Automatic account selection and `aas candidates` no longer skip an account as `quota_exhausted`
   because of a cached 100% from a window that has reset since. The `aas exec <provider>` pick line
   no longer quotes that old window's remainder either.
+- `aas usage --json` leaves a meter whose window has reset since it was measured out of
+  `remainingPct` and `worstRemainingPct`, which reported the old window's remainder, often 0%. They
+  are `null` when no current window is left; the raw meters are unchanged.
 
 ## [0.2.12] - 2026-12-10
 
