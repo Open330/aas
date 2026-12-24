@@ -252,13 +252,14 @@ fn export_all(out: Option<&Path>, vault: bool) -> anyhow::Result<()> {
             "refusing plaintext credential-file export on Windows because owner-only ACLs cannot be guaranteed; use --vault or pipe stdout directly"
         );
     }
-    let bundle = aas_import::export_bundle()?;
-    let n = bundle.accounts.len();
-    if vault && out.is_none() && std::io::stdout().is_terminal() {
+    if out.is_none() && std::io::stdout().is_terminal() {
         anyhow::bail!(
-            "refusing to print an encrypted vault to the terminal; use -o <file> or pipe stdout"
+            "refusing to print {} to the terminal; use -o <file> or pipe it: aas export --all | ssh other-host aas import -",
+            if vault { "an encrypted vault" } else { "every account's credentials" }
         );
     }
+    let bundle = aas_import::export_bundle()?;
+    let n = bundle.accounts.len();
     let bytes = if vault {
         aas_import::encrypt_bundle(&bundle, &vault_passphrase()?)?
     } else {
@@ -283,15 +284,7 @@ fn export_all(out: Option<&Path>, vault: bool) -> anyhow::Result<()> {
                 );
             }
         }
-        None => {
-            std::io::stdout().write_all(&bytes)?;
-            if !vault && std::io::stdout().is_terminal() {
-                ui::warn(
-                    "this bundle holds plaintext credentials — pipe it, don't leave it on screen.",
-                );
-                ui::hint("migrate:  aas export --all | ssh other-host aas import -");
-            }
-        }
+        None => std::io::stdout().write_all(&bytes)?,
     }
     Ok(())
 }

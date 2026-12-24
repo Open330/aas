@@ -18,6 +18,15 @@ All notable user-facing changes are recorded here. The format follows
 
 ### Changed
 
+- `aas switch` first saves the login it is about to replace. The CLIs renew their login in place, so
+  the copy in use was often the only working one, and switching threw it away. It now goes to the
+  stored account it provably belongs to, unless that account already holds a newer copy. When aas
+  cannot tell whose it is, or cannot read it, nothing is switched and the message says how to go on.
+  Claude's owner, organization included, is looked up online, so a renewed Claude login can stop the
+  switch while offline or once it has expired.
+- `aas list --debug` says whether each credential is stored and readable. It printed the credential.
+- `aas export --all` no longer prints every credential to a terminal. Piping and `-o <file>` work as
+  before.
 - The usage table shows resets more than a day away in days (`3d 5h` instead of `77h 10m`), as
   `aas exec <provider>` already did.
 

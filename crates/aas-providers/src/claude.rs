@@ -5,16 +5,18 @@
 //! Live credential lives in the macOS Keychain (or `~/.claude/.credentials.json` off mac).
 
 use crate::common::{http_client, now_ms, set_active, store_account_secret};
+use crate::native_owner::Owner;
 use crate::RefreshOutcome;
 use aas_core::keychain::{
     claude_keychain_service, credential_fits_security_cli, delete_credential, read_credential,
-    write_credential,
+    read_credential_result, write_credential,
 };
 use aas_core::platform::{claude_credentials_path, claude_scoped_config_dir};
 use aas_core::secure_store::{get_secret, set_secret, write_restricted_file};
 use aas_core::usage::{Meter, Usage};
 use jiff::Timestamp;
 use serde_json::{json, Value};
+use std::path::PathBuf;
 
 const PROVIDER: &str = "claude";
 /// Claude Code's public OAuth client id (used for the refresh_token grant).
@@ -371,6 +373,24 @@ fn read_current_credentials() -> Option<String> {
     std::fs::read_to_string(&file_path).ok()
 }
 
+/// Every credential [`write_active_credentials`] would replace or delete, with the file it is in if
+/// it is in one. Claude can leave one login in the Keychain and another in the file. A locked
+/// Keychain is an error here: taken for an empty one, it would let a login be overwritten.
+pub(crate) fn native_credentials() -> std::io::Result<Vec<(String, Option<PathBuf>)>> {
+    let mut found = Vec::new();
+    if cfg!(target_os = "macos") {
+        let service = claude_keychain_service(claude_scoped_config_dir().as_deref());
+        found.extend(read_credential_result(&service)?.map(|raw| (raw, None)));
+    }
+    let path = claude_credentials_path();
+    match std::fs::read_to_string(&path) {
+        Ok(raw) => found.push((raw, Some(path))),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    Ok(found)
+}
+
 /// asx `writeActiveCredentials`.
 fn write_active_credentials(raw: &str) -> anyhow::Result<()> {
     if cfg!(target_os = "macos") {
@@ -471,7 +491,45 @@ async fn extract_claude_email(cred_json: &str) -> Option<String> {
     if !(200..300).contains(&status) {
         return None;
     }
-    let d = data?;
+    profile_email(&data?)
+}
+
+/// Who a login belongs to, organization included. `None` when that cannot be asked: a long-lived
+/// token has no profile, and an expired one is refused.
+pub(crate) async fn login_owner(raw: &str) -> Option<Owner> {
+    if is_long_lived(raw) || is_expired_at(raw, now_ms()) {
+        return None;
+    }
+    let token = get_claude_code_oauth_token(raw)?;
+    let (_, profile, _) = fetch_anthropic_json("/api/oauth/profile", &token).await;
+    let profile = profile?;
+    Some(Owner {
+        email: profile_email(&profile)?,
+        organization: profile
+            .pointer("/organization/uuid")
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty())?
+            .to_string(),
+    })
+}
+
+/// The owner Claude recorded in an isolated profile's home when it signed in there.
+pub(crate) fn recorded_owner(home: &std::path::Path) -> Option<Owner> {
+    let config: Value =
+        serde_json::from_str(&std::fs::read_to_string(home.join(".claude.json")).ok()?).ok()?;
+    let field = |name: &str| {
+        config["oauthAccount"][name]
+            .as_str()
+            .filter(|value| !value.is_empty())
+            .map(String::from)
+    };
+    Some(Owner {
+        email: field("emailAddress")?,
+        organization: field("organizationUuid")?,
+    })
+}
+
+fn profile_email(d: &Value) -> Option<String> {
     d.get("email_address")
         .and_then(|v| v.as_str())
         .or_else(|| d.get("email").and_then(|v| v.as_str()))
