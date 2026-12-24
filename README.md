@@ -186,7 +186,8 @@ aas exec primary.codex --fallback backup.codex -- <agent arguments>
 
 `candidates` returns `{ "schemaVersion": 1, "accounts": [...] }`. Entries contain
 `id`, `name` (the exec argument), `provider`, `active`, `eligible`, `reason`,
-`cached`, `fetchedAtMs`, `remainingPct`, `paceScore`, `usageCooldownUntilMs`, and `meters`.
+`cached`, `fetchedAtMs`, `uncertain`, `remainingPct`, `paceScore`, `usageCooldownUntilMs`, and `meters`.
+`uncertain` marks an older reading that could not be renewed and may no longer hold.
 Eligible entries sort first, then by pace (below) descending, remaining quota descending, the
 active account, and ID ascending.
 Reasons are `quota_available`, `hidden`, `excluded`, `usage_rate_limited`, `usage_error`,

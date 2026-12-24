@@ -261,6 +261,21 @@ pub(crate) fn meters_from_ratelimit_headers(header: impl Fn(&str) -> Option<Stri
     meters
 }
 
+/// Attached to a reading taken off a denied probe while it is current.
+pub(crate) const DENIED_PROBE_NOTE: &str = "Inference probe was rate limited (HTTP 429); usage read from response headers. Automatic refresh respects Retry-After.";
+
+/// What a long-lived account's usage becomes when its probe is denied with these headers.
+#[cfg(test)]
+pub(crate) fn denied_probe_usage(header: impl Fn(&str) -> Option<String>) -> Usage {
+    rate_limited_usage(
+        "long-lived token".into(),
+        None,
+        meters_from_ratelimit_headers(header),
+        true,
+        60,
+    )
+}
+
 /// A denied completion can still be a successful quota observation. Keep the inference
 /// cooldown, but let snapshot cache the meters instead of replacing them with older data.
 fn rate_limited_usage(
@@ -275,9 +290,7 @@ fn rate_limited_usage(
             headline,
             plan,
             meters,
-            notes: vec![
-                "Inference probe was rate limited (HTTP 429); usage read from response headers. Automatic refresh respects Retry-After.".into()
-            ],
+            notes: vec![DENIED_PROBE_NOTE.into()],
             error: None,
         }
     } else {
@@ -515,7 +528,6 @@ async fn usage_inner(account: &str, recheck: bool) -> Usage {
     if let Some(until) =
         aas_core::backoff::rate_limited_until(&backoff_key).filter(|_| !(recheck && long_lived))
     {
-        let secs = ((until - now_ms()) / 1000).max(0);
         return Usage {
             headline: claude_base_info(long_lived, &sub_type, &tier, None),
             plan: if long_lived {
@@ -524,7 +536,8 @@ async fn usage_inner(account: &str, recheck: bool) -> Usage {
                 Some(sub_type.clone())
             },
             error: Some(format!(
-                "Usage refresh deferred after HTTP 429; retry in {secs}s (stored backoff, not a live check)."
+                "Usage refresh deferred after HTTP 429; retry in {} (stored backoff, not a live check).",
+                aas_core::usage::retry_wait(until - now_ms())
             )),
             ..Default::default()
         };

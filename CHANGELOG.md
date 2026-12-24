@@ -41,6 +41,12 @@ All notable user-facing changes are recorded here. The format follows
   (`~/.codex/packages/app-server-daemon`), which fails with "Could not detect the Codex
   installation method". It now says it cannot update that path, so you can pin the standalone
   launcher instead.
+- A usage reading that aas could not renew no longer looks current. A 429 can hold off re-checks
+  until the quota window resets, days later, and the reading behind it stayed on screen as a plain
+  `100% used` although the quota had come back and another machine already showed 1%. A reading
+  older than ten minutes is now marked `~100% used` with when it was measured, `aas usage --json`
+  and `aas candidates --json` carry `uncertain` (and `worstRemainingUncertain`), and aas-bar shows the same without turning red.
+- aas-bar shows resets more than a day away in days (`3d 5h` instead of `77h 10m`).
 
 ## [0.2.12] - 2026-12-10
 

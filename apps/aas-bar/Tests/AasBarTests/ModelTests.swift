@@ -34,6 +34,78 @@ final class ModelTests: XCTestCase {
         XCTAssertEqual(summary.fraction, 1)
     }
 
+    func testUncertainReadingIsMarkedAndDoesNotTurnTheSummaryRed() {
+        func account(_ used: Double, uncertain: Bool) -> Account {
+            Account(
+                provider: "claude", name: "a", email: nil, active: false, plan: nil, planLabel: nil,
+                headline: "", error: nil, notes: nil,
+                meters: [Meter(label: "7d", usedPct: used, resetMs: nil)],
+                cached: uncertain,
+                fetchedAtMs: Int64(Date().timeIntervalSince1970 * 1000) - 38 * 3_600_000,
+                uncertain: uncertain
+            )
+        }
+        let old = account(100, uncertain: true)
+        XCTAssertEqual(old.measuredNote, "measured 1d 14h ago · may have changed")
+        XCTAssertNil(account(100, uncertain: false).measuredNote)
+        XCTAssertEqual(summarize([old, account(29, uncertain: false)]).text, "worst ~0% left")
+        XCTAssertEqual(summarize([old, account(29, uncertain: false)]).level, .warn)
+        // A confirmed reading still raises the alarm beside an uncertain one.
+        XCTAssertEqual(summarize([old, account(95, uncertain: false)]).level, .bad)
+        XCTAssertEqual(summarize([account(100, uncertain: false)]).text, "worst 0% left")
+    }
+
+    func testSummaryOfOnlyUncertainReadingsIsNeverHealthyGreen() {
+        for (used, text) in [(0.0, "worst ~100% left"), (20.0, "worst ~80% left")] {
+            let account = Account(
+                provider: "claude", name: "a", email: nil, active: false, plan: nil, planLabel: nil,
+                headline: "", error: nil, notes: nil,
+                meters: [Meter(label: "7d", usedPct: used, resetMs: nil)],
+                cached: true, fetchedAtMs: 0, uncertain: true
+            )
+            XCTAssertEqual(summarize([account]).level, .warn)
+            XCTAssertEqual(summarize([account]).text, text)
+        }
+        // Without any meter there is nothing to doubt.
+        let meterless = Account(
+            provider: "cursor", name: "a", email: nil, active: false, plan: nil, planLabel: nil,
+            headline: "", error: nil, notes: nil, meters: []
+        )
+        XCTAssertEqual(summarize([meterless]).level, .good)
+        XCTAssertEqual(summarize([meterless]).text, "healthy")
+    }
+
+    func testAHeldReadingKeepsAgingInTheSavedSnapshot() {
+        func account(ageMinutes: Int64, notes: [String]) -> Account {
+            Account(
+                provider: "claude", name: "a", email: nil, active: false, plan: nil, planLabel: nil,
+                headline: "", error: nil, notes: notes,
+                meters: [Meter(label: "7d", usedPct: 100, resetMs: nil)],
+                cached: true,
+                fetchedAtMs: Int64(Date().timeIntervalSince1970 * 1000) - ageMinutes * 60_000,
+                uncertain: false
+            )
+        }
+        let held = ["last measured Dec 22, 10:54 AM (8m ago)"]
+        XCTAssertFalse(account(ageMinutes: 8, notes: held).isUncertain)
+        XCTAssertTrue(account(ageMinutes: 48 * 60, notes: held).isUncertain)
+        // An ordinary cached reading was current at the refresh the header dates.
+        XCTAssertFalse(account(ageMinutes: 48 * 60, notes: []).isUncertain)
+    }
+
+    func testResetTimesPastADayAreShownInDays() {
+        func eta(_ minutes: Double) -> String? {
+            // A little slack keeps the rounding stable while the test runs.
+            shortEta(Int64(Date().timeIntervalSince1970 * 1000 + (minutes + 0.25) * 60_000))
+        }
+        XCTAssertEqual(eta(9), "9m")
+        XCTAssertEqual(eta(7 * 60 + 59), "7h 59m")
+        XCTAssertEqual(eta(77 * 60 + 10), "3d 5h")
+        XCTAssertEqual(eta(165 * 60 + 10), "6d 21h")
+        XCTAssertEqual(eta(-1), "now")
+        XCTAssertNil(shortEta(nil))
+    }
+
     func testMeterThresholdsAndSummaryUseTightestQuota() {
         XCTAssertEqual(meterLevel(usedPct: 69), .good)
         XCTAssertEqual(meterLevel(usedPct: 71), .warn)

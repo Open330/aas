@@ -527,6 +527,7 @@ async fn cmd_list(
                 let stored = secure_store::get_secret(&it.provider, &it.name);
                 let current = matches!((&stored, &live_cred), (Some(s), Some(l)) if s == l);
                 UsageRow {
+                    uncertain: it.uncertain,
                     provider: it.provider,
                     name: it.name,
                     email: it.email,
@@ -646,6 +647,8 @@ struct UsageJsonResponse<'a> {
     accounts: Vec<UsageJsonAccount<'a>>,
     provider_groups: Vec<UsageJsonProviderGroup<'a>>,
     worst_remaining_pct: Option<f64>,
+    /// `worst_remaining_pct` comes from an uncertain reading alone; no confirmed one is as low.
+    worst_remaining_uncertain: bool,
 }
 
 #[derive(serde::Serialize)]
@@ -665,6 +668,8 @@ struct UsageJsonAccount<'a> {
     active: bool,
     cached: bool,
     fetched_at_ms: Option<i64>,
+    /// The meters are an older reading that may no longer hold.
+    uncertain: bool,
     plan: Option<&'a str>,
     plan_label: Option<String>,
     headline: &'a str,
@@ -697,6 +702,7 @@ fn usage_json_account(item: &aas_providers::AccountUsage) -> UsageJsonAccount<'_
         active: item.active,
         cached: item.cached,
         fetched_at_ms: item.fetched_at_ms,
+        uncertain: item.uncertain,
         plan: item.usage.plan.as_deref(),
         // Only a real plan gets a pretty label; long-lived tokens (plan=None) stay null so the
         // app falls back cleanly instead of chipping the raw headline.
@@ -753,13 +759,18 @@ fn usage_json_response(items: &[aas_providers::AccountUsage]) -> UsageJsonRespon
             });
         }
     }
-    let worst_remaining_pct = items
-        .iter()
-        .filter_map(|item| remaining_pct(&item.usage.meters))
-        .reduce(f64::min);
+    let worst = |confirmed_only: bool| {
+        items
+            .iter()
+            .filter(|item| !(confirmed_only && item.uncertain))
+            .filter_map(|item| remaining_pct(&item.usage.meters))
+            .reduce(f64::min)
+    };
+    let worst_remaining_pct = worst(false);
     UsageJsonResponse {
         accounts,
         provider_groups,
+        worst_remaining_uncertain: worst_remaining_pct != worst(true),
         worst_remaining_pct,
     }
 }
@@ -1576,6 +1587,7 @@ mod tests {
             cached: true,
             fetched_at_ms: Some(456),
             stale: false,
+            uncertain: true,
             usage: aas_core::usage::Usage {
                 headline: "Grok team".into(),
                 plan: Some("team".into()),
@@ -1589,6 +1601,7 @@ mod tests {
         assert_eq!(account["notes"][0], "rate remaining req=3 tok=9");
         assert_eq!(account["cached"], true);
         assert_eq!(account["fetchedAtMs"], 456);
+        assert_eq!(account["uncertain"], true);
         assert_eq!(account["meters"][0]["usedPct"], 25.0);
         assert_eq!(account["meters"][0]["resetMs"], 123);
         assert_eq!(account["remainingPct"], 75.0);

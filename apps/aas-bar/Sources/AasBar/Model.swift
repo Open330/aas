@@ -21,6 +21,8 @@ struct Account: Codable, Identifiable {
     let active: Bool
     let cached: Bool?
     let fetchedAtMs: Int64?
+    /// The meters are an older reading that may no longer hold (e.g. re-checks wait out a 429).
+    let uncertain: Bool?
     let plan: String?
     let planLabel: String?
     let headline: String
@@ -40,7 +42,8 @@ struct Account: Codable, Identifiable {
         notes: [String]?,
         meters: [Meter],
         cached: Bool? = nil,
-        fetchedAtMs: Int64? = nil
+        fetchedAtMs: Int64? = nil,
+        uncertain: Bool? = nil
     ) {
         self.provider = provider
         self.name = name
@@ -48,6 +51,7 @@ struct Account: Codable, Identifiable {
         self.active = active
         self.cached = cached
         self.fetchedAtMs = fetchedAtMs
+        self.uncertain = uncertain
         self.plan = plan
         self.planLabel = planLabel
         self.headline = headline
@@ -88,6 +92,24 @@ extension Account {
         return meters.map(\.remaining).min() ?? 200
     }
 
+    /// `uncertain` is what the CLI saw at fetch time, but this app shows a snapshot until the next
+    /// refresh. A reading the CLI could not renew (it dates those with "last measured") keeps
+    /// aging here, so it turns uncertain at the CLI's ten-minute mark too.
+    var isUncertain: Bool {
+        if uncertain == true { return true }
+        guard cached == true, !meters.isEmpty, let fetchedAtMs,
+              notes?.contains(where: { $0.hasPrefix("last measured ") }) == true
+        else { return false }
+        return Date().timeIntervalSince1970 * 1000 - Double(fetchedAtMs) > 600_000
+    }
+
+    /// "measured 1d 14h ago · may have changed" for a reading that may no longer hold.
+    var measuredNote: String? {
+        guard isUncertain, let fetchedAtMs else { return nil }
+        let age = Date().timeIntervalSince1970 * 1000 - Double(fetchedAtMs)
+        return "measured \(shortDuration(ms: age)) ago · may have changed"
+    }
+
     /// Representative data for the offline snapshot renderer (see AAS_BAR_SNAPSHOT).
     /// Deliberately out of urgency order to exercise the sort.
     static var samples: [Account] {
@@ -95,7 +117,7 @@ extension Account {
         func inH(_ h: Double) -> Int64 { Int64(now + h * 3600 * 1000) }
         func m(_ label: String, _ used: Double, _ h: Double) -> Meter { Meter(label: label, usedPct: used, resetMs: inH(h)) }
         return [
-            Account(provider: "claude", name: "e-ed@callabo", email: nil, active: false, plan: "ultra", planLabel: "Ultra", headline: "", error: nil, notes: nil, meters: [m("7d", 21, 131)]),
+            Account(provider: "claude", name: "work@example", email: nil, active: false, plan: "ultra", planLabel: "Ultra", headline: "", error: nil, notes: nil, meters: [m("7d", 100, 77)], cached: true, fetchedAtMs: inH(-38), uncertain: true),
             Account(provider: "claude", name: "k-june@callabo", email: nil, active: true, plan: "ultra", planLabel: "Ultra", headline: "", error: nil, notes: nil, meters: [m("5h", 38, 1.5), m("7d", 85, 51)]),
             Account(provider: "claude", name: "june@rtzr", email: "june@rtzr.ai", active: false, plan: "team", planLabel: "team · 5x", headline: "", error: nil, notes: nil, meters: [m("5h", 100, 1.7), m("7d", 98, 4.4)]),
             Account(provider: "codex", name: "personal.codex", email: nil, active: false, plan: "plus", planLabel: "plus", headline: "", error: nil, notes: nil, meters: [m("5h", 5, 4), m("7d", 24, 142)]),
@@ -118,7 +140,8 @@ extension Account {
                 notes: base.notes,
                 meters: base.meters,
                 cached: base.cached,
-                fetchedAtMs: base.fetchedAtMs
+                fetchedAtMs: base.fetchedAtMs,
+                uncertain: base.uncertain
             )
         }
     }
@@ -157,7 +180,10 @@ func meterLevel(usedPct: Double) -> HealthLevel {
     return .good
 }
 
-func meterColor(usedPct: Double) -> Color { meterLevel(usedPct: usedPct).color }
+/// An uncertain reading is never shown as settled: neither healthy green nor exhausted red.
+func meterColor(usedPct: Double, uncertain: Bool = false) -> Color {
+    uncertain ? HealthLevel.warn.color : meterLevel(usedPct: usedPct).color
+}
 
 struct Summary {
     let fraction: Double // menubar ring fill = worst account's *used* share
@@ -166,18 +192,21 @@ struct Summary {
 }
 
 /// Roll every account up into the single menubar mark: fill = worst usage, color + text by
-/// the tightest remaining quota (an errored account dominates as "needs attention").
+/// the tightest remaining quota (an errored account dominates as "needs attention"). An uncertain
+/// reading counts, but is marked "~" and on its own turns the mark neither red nor green.
 func summarize(_ accounts: [Account]) -> Summary {
     if accounts.isEmpty {
         return Summary(fraction: 0, level: .none, text: "no accounts")
     }
     var worstRemaining = 100.0
+    var worstMeasured: Double? // from confirmed readings only
     var sawMeter = false
     var sawError = false
     for account in accounts {
         if account.error != nil { sawError = true }
         for meter in account.meters {
             worstRemaining = min(worstRemaining, meter.remaining)
+            if !account.isUncertain { worstMeasured = min(worstMeasured ?? 100, meter.remaining) }
             sawMeter = true
         }
     }
@@ -186,8 +215,12 @@ func summarize(_ accounts: [Account]) -> Summary {
     if sawError {
         return Summary(fraction: sawMeter ? usedFraction : 1.0, level: .bad, text: "needs attention")
     }
-    let level: HealthLevel = worstRemaining < 10 ? .bad : (worstRemaining < 30 ? .warn : .good)
-    let text = sawMeter ? "worst \(Int(worstRemaining.rounded()))% left" : "healthy"
+    // The number shown rests on an uncertain reading: nothing confirmed is that low.
+    let approximate = sawMeter && worstMeasured.map { worstRemaining < $0 } ?? true
+    let level: HealthLevel = (worstMeasured ?? 100) < 10
+        ? .bad : (worstRemaining < 30 || approximate ? .warn : .good)
+    let approx = approximate ? "~" : ""
+    let text = sawMeter ? "worst \(approx)\(Int(worstRemaining.rounded()))% left" : "healthy"
     return Summary(fraction: usedFraction, level: level, text: text)
 }
 
@@ -239,17 +272,21 @@ func relativeTime(_ date: Date) -> String {
     return fmt.localizedString(for: date, relativeTo: Date())
 }
 
-/// Compact "time left" from an epoch-ms reset, e.g. "1h 32m", "51h", "now".
+/// "9m", "1h 32m", "3d 5h" — days past 24 hours, as `aas usage` shows them.
+func shortDuration(ms: Double) -> String {
+    let mins = Int((max(0, ms) / 60000).rounded())
+    let (d, h, m) = (mins / 1440, mins % 1440 / 60, mins % 60)
+    if d > 0 { return "\(d)d \(h)h" }
+    return h > 0 ? "\(h)h \(m)m" : "\(m)m"
+}
+
+/// Compact "time left" from an epoch-ms reset, e.g. "1h 32m", "3d 5h", "now".
 func shortEta(_ ms: Int64?) -> String? {
     guard let ms = ms else { return nil }
     let now = Date().timeIntervalSince1970 * 1000
     let diff = Double(ms) - now
     if diff <= 0 { return "now" }
-    let mins = Int((diff / 60000).rounded())
-    let (h, m) = (mins / 60, mins % 60)
-    if h >= 100 { return "\(h)h" }
-    if h > 0 { return m > 0 ? "\(h)h \(m)m" : "\(h)h" }
-    return "\(m)m"
+    return shortDuration(ms: diff)
 }
 
 // MARK: - Model

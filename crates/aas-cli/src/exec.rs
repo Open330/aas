@@ -521,8 +521,9 @@ fn pick_summary(candidate: &crate::candidates::Candidate, eligible: usize) -> St
     let mut line = candidate.id();
     if let Some(meter) = aas_core::pick::binding_meter(&candidate.meters, now) {
         line.push_str(&format!(
-            "  {} {:.0}% left",
+            "  {} {}{:.0}% left",
             meter.label,
+            if candidate.uncertain { "~" } else { "" },
             meter.remaining_pct()
         ));
         if let Some(reset) = meter.reset_ms.filter(|r| *r > now) {
