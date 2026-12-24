@@ -1127,3 +1127,55 @@ fn load_never_replaces_another_persons_account() {
     assert!(ok, "{text}");
     assert!(fixture.credential("work").contains("token-handover"));
 }
+
+#[cfg(unix)]
+#[test]
+fn grok_login_stores_the_sign_in_and_load_the_key_in_the_environment() {
+    let fixture = Fixture::new();
+    let bin = fake_cli(
+        &fixture,
+        "grok",
+        r#"printf '{"key":"new-sign-in","email":"new@example.com"}' > "$GROK_HOME/auth.json""#,
+    );
+    let run = |variable: &str, args: &[&str]| {
+        fixture
+            .command()
+            .env("PATH", &bin)
+            .env(variable, "shell-key")
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let email = |name: &str| {
+        let output = run("XAI_API_KEY", &["email", name]);
+        String::from_utf8_lossy(&output.stdout).trim().to_string()
+    };
+    for (variable, name) in [
+        ("XAI_API_KEY", "one"),
+        ("GROK_API_KEY", "two"),
+        ("GROK_KEY", "three"),
+    ] {
+        let output = run(variable, &["login", "grok", name]);
+        assert!(output.status.success(), "{variable}: {output:?}");
+        let stored = fixture.credential(name);
+        assert!(stored.contains("new-sign-in"), "{variable}: {stored}");
+        assert_eq!(email(name), "new@example.com");
+    }
+
+    // `load` still takes the key, and does not credit it to whoever Grok's file names.
+    let native = fixture.0.join("home/.grok");
+    std::fs::create_dir_all(&native).unwrap();
+    std::fs::write(
+        native.join("auth.json"),
+        r#"{"key":"file-sign-in","email":"file@example.com"}"#,
+    )
+    .unwrap();
+    let output = run("XAI_API_KEY", &["load", "grok", "keyed"]);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(fixture.credential("keyed"), "shell-key");
+    assert_eq!(email("keyed"), "");
+    let output = run("UNRELATED_KEY", &["load", "grok", "from-file"]);
+    assert!(output.status.success(), "{output:?}");
+    assert!(fixture.credential("from-file").contains("file-sign-in"));
+    assert_eq!(email("from-file"), "file@example.com");
+}

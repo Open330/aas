@@ -215,11 +215,11 @@ async fn login_in_home(
     let key = normalize_provider_key(provider.id());
     let env_var = home_env_var(&key);
     let cmd = build_login_command(provider, device_auth)?;
-    if provider == Provider::Claude {
-        // `aas exec` hands a long-lived account to its session through this variable, so a shell
-        // opened there still carries it. Left set, it outranks the login that is about to happen
-        // and the session's own token would be stored under `target` instead.
-        std::env::remove_var("CLAUDE_CODE_OAUTH_TOKEN");
+    // A shell may still carry another credential: `aas exec` hands a long-lived Claude account to
+    // its session through a variable, and `aas export` does the same with a Grok key. Left set, it
+    // outranks the login that is about to happen and would be stored under `target` instead.
+    for name in provider.credential_env() {
+        std::env::remove_var(name);
     }
 
     let env = match (home, env_var) {

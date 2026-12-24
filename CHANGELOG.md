@@ -27,6 +27,9 @@ All notable user-facing changes are recorded here. The format follows
   person silently overwrote the named account's credential, and every login without a name
   overwrote the same `personal.<provider>` account. Both are now refused and the stored credential
   is kept; `aas email <name> <address>` hands a name over on purpose.
+- `aas login grok <name>` with `XAI_API_KEY`, `GROK_API_KEY` or `GROK_KEY` in the shell stores the new
+  sign-in. It stored that key instead and dropped the sign-in. `aas load grok` still loads the key,
+  but no longer records the email of the separate login in Grok's own file for it.
 - `aas load` no longer replaces an account with someone else's. Loading under the name of an account
   that belongs to another person, or without a name when `me@one.example` and `me@two.example` both
   come out as `me.<provider>`, overwrote the stored credential. Both are now refused; load it under
