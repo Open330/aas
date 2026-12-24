@@ -432,9 +432,10 @@ impl From<String> for GrokRefreshError {
     }
 }
 
-/// A rate limit or a server fault says nothing about the refresh token.
+/// Only a refusal says the refresh token is dead. A rate limit, a server fault, or a proxy or
+/// captive portal answering in the server's place does not.
 fn grok_refresh_status_needs_relogin(status: u16) -> bool {
-    status != 429 && status < 500
+    matches!(status, 400 | 401 | 403)
 }
 
 async fn grok_refresh_grant(entry: &Value) -> Result<GrokRefresh, GrokRefreshError> {
@@ -502,10 +503,10 @@ async fn grok_refresh_grant(entry: &Value) -> Result<GrokRefresh, GrokRefreshErr
             needs_relogin: grok_refresh_status_needs_relogin(status.as_u16()),
         });
     }
-    let payload: Value = response
-        .json()
-        .await
-        .map_err(|error| format!("refresh endpoint returned invalid JSON: {error}"))?;
+    let payload: Value = response.json().await.map_err(|error| GrokRefreshError {
+        message: format!("refresh endpoint returned invalid JSON: {error}"),
+        needs_relogin: false,
+    })?;
     let access_token = payload
         .get("access_token")
         .and_then(Value::as_str)
@@ -640,25 +641,36 @@ pub(crate) async fn refresh_grok(account: &str) -> RefreshOutcome {
 /// that was just used. After `aas switch` it belongs to another account, whose own renewed token
 /// may exist nowhere else.
 fn sync_native_grok(path: &std::path::Path, used: &str, renewed: &str) -> std::io::Result<bool> {
-    let refresh_token = |raw: &str| {
-        grok_stored_entry(raw)?
-            .entry
-            .get("refresh_token")
-            .and_then(Value::as_str)
-            .map(str::to_string)
-    };
     let native = match std::fs::read_to_string(path) {
         Ok(native) => native,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
         Err(error) => return Err(error),
     };
-    let Some(used) = refresh_token(used) else {
+    let (Some(used), Some(renewed), Ok(mut document)) = (
+        grok_stored_entry(used),
+        grok_stored_entry(renewed),
+        serde_json::from_str::<Value>(&native),
+    ) else {
         return Ok(false);
     };
-    if refresh_token(&native).as_deref() != Some(used.as_str()) {
+    let Some(used) = used.entry.get("refresh_token").and_then(Value::as_str) else {
         return Ok(false);
-    }
-    write_restricted_file(path, &grok_auth_file_from_credential(renewed).to_string())?;
+    };
+    let holds_used =
+        |entry: &Value| entry.get("refresh_token").and_then(Value::as_str) == Some(used);
+    // Only the matching entry: the file can hold other sign-ins.
+    let entry = if holds_used(&document) {
+        Some(&mut document)
+    } else {
+        document
+            .as_object_mut()
+            .and_then(|entries| entries.values_mut().find(|entry| holds_used(entry)))
+    };
+    let Some(entry) = entry else {
+        return Ok(false);
+    };
+    *entry = renewed.entry;
+    write_restricted_file(path, &document.to_string())?;
     Ok(true)
 }
 
@@ -1489,10 +1501,15 @@ mod tests {
         assert!(!sync_native_grok(&path, &used, &renewed).unwrap());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), other);
 
-        std::fs::write(&path, grok_auth_file_from_credential(&used).to_string()).unwrap();
+        // Other sign-ins in the same file stay, whichever side of the renewed one they sort on.
+        let entry = |refresh: &str| json!({ "key": "k", "refresh_token": refresh });
+        let several = json!({ "a": entry("x"), "m": entry("a-refresh-old"), "z": entry("y") });
+        std::fs::write(&path, several.to_string()).unwrap();
         assert!(sync_native_grok(&path, &used, &renewed).unwrap());
         let native: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        assert_eq!(native["aas"]["refresh_token"], "a-refresh-new");
+        assert_eq!(native["m"]["refresh_token"], "a-refresh-new");
+        assert_eq!(native["a"], several["a"]);
+        assert_eq!(native["z"], several["z"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1500,6 +1517,9 @@ mod tests {
     fn a_grok_refresh_asks_for_a_login_only_when_the_token_was_refused() {
         assert!(grok_refresh_status_needs_relogin(400));
         assert!(grok_refresh_status_needs_relogin(401));
+        assert!(!grok_refresh_status_needs_relogin(302));
+        assert!(!grok_refresh_status_needs_relogin(407));
+        assert!(!grok_refresh_status_needs_relogin(408));
         assert!(!grok_refresh_status_needs_relogin(429));
         assert!(!grok_refresh_status_needs_relogin(503));
     }
