@@ -1052,7 +1052,8 @@ async fn cmd_load(
             continue;
         };
         let live = adapter.loadable_credential().await;
-        if provider.is_none() && live.is_none() {
+        // A scan snapshots sign-ins; a Grok key in the environment is loaded only when asked for.
+        if provider.is_none() && adapter.current_credential().await.is_none() {
             continue;
         }
         let email = adapter.current_email().await;
