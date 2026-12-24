@@ -1288,6 +1288,14 @@ pub(crate) async fn current_credential(provider: &str) -> Option<String> {
     get_env_key(provider)
 }
 
+/// The credential [`load_current`] would store: a key in the environment comes before Grok's file.
+pub(crate) async fn loadable_credential(provider: &str) -> Option<String> {
+    match get_env_key(provider) {
+        Some(key) => Some(key),
+        None => current_credential(provider).await,
+    }
+}
+
 /// Whose credential [`load_current`] would store. An API key names nobody, so with one in the
 /// environment the email in Grok's file belongs to a different credential.
 pub(crate) async fn current_email(provider: &str) -> Option<String> {

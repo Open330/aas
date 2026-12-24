@@ -1051,7 +1051,7 @@ async fn cmd_load(
             }
             continue;
         };
-        let live = adapter.current_credential().await;
+        let live = adapter.loadable_credential().await;
         if provider.is_none() && live.is_none() {
             continue;
         }

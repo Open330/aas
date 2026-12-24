@@ -39,7 +39,8 @@ All notable user-facing changes are recorded here. The format follows
   come out as `me.<provider>`, overwrote the stored credential. Both are now refused; load it under
   a new name, or hand the name over with `aas email <name> <address>` first.
   For Claude and Grok it also refuses to replace a different credential of an account with a known
-  email when it cannot tell whose the new one is (offline, or a Grok key in the environment).
+  email when it cannot tell whose the new one is (offline, a long-lived Claude token, or a Grok key in the
+  environment).
 - `aas login` for a system account no longer signs in over another account. Run from inside an
   `aas exec` session, or with the shim first on `PATH`, the native CLI was pointed at the session's
   or the active account's profile: the sign-in replaced that account's credential, and the old

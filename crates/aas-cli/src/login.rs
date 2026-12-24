@@ -207,7 +207,8 @@ pub(crate) async fn reject_other_identity(
 }
 
 /// Refuse to load a credential nobody can put a name to over an account known to be someone's.
-/// Claude's owner is looked up over the network, and a Grok key in the environment has none.
+/// Claude's owner is looked up over the network, which a long-lived token cannot do, and a Grok key
+/// in the environment has none. `live` is the credential the load would store.
 /// The other providers either name the owner in the credential or never can.
 pub(crate) fn reject_unknown_identity(
     provider: Provider,
@@ -228,11 +229,15 @@ pub(crate) fn reject_unknown_identity(
     if stored.is_none_or(|stored| provider.same_credential(&stored, live)) {
         return Ok(());
     }
+    let long_lived = provider == Provider::Claude
+        && serde_json::from_str::<serde_json::Value>(live)
+            .is_ok_and(|live| live["type"] == "claude-code-oauth-token");
     anyhow::bail!(
         "could not tell whose {0} credential this is, and {target} belongs to {recorded}; {target} \
          was left as it was. Store this one under its own name: aas load {0} <new-name>. To renew \
-         {target} instead, run: aas login {0} {target}",
-        provider.id()
+         {target} instead, run: aas login {0} {target}{1}",
+        provider.id(),
+        if long_lived { " --long-lived" } else { "" }
     )
 }
 

@@ -132,6 +132,15 @@ impl Provider {
         }
     }
 
+    /// The credential `load_current` would store. For Grok that can be a key in the environment,
+    /// which `current_credential` leaves out.
+    pub async fn loadable_credential(&self) -> Option<String> {
+        match self {
+            Provider::Grok => key_adapter::loadable_credential("grok").await,
+            _ => self.current_credential().await,
+        }
+    }
+
     /// The credential the provider's *native* store holds, ignoring an ambient environment
     /// override.
     ///

@@ -44,10 +44,11 @@ fn fmt_line(shell: Shell, k: &str, v: &str) -> String {
 
 fn fmt_unset(shell: Shell, k: &str) -> String {
     match shell {
-        // The semicolon keeps an unquoted `eval $(aas export …)`, which joins the lines, working.
+        // The closing semicolon keeps an unquoted `eval $(aas export …)`, or fish's
+        // `eval (aas export …)`, working: both join the lines.
         Shell::Posix => format!("unset {k};"),
         // Erasing a variable that is not set fails.
-        Shell::Fish => format!("set -e {k}; or true"),
+        Shell::Fish => format!("set -e {k}; or true;"),
         Shell::Powershell => format!("$env:{k} = $null"),
     }
 }
@@ -410,7 +411,7 @@ mod tests {
     #[test]
     fn unset_lines_follow_the_shell() {
         assert_eq!(fmt_unset(Shell::Posix, "A_KEY"), "unset A_KEY;");
-        assert_eq!(fmt_unset(Shell::Fish, "A_KEY"), "set -e A_KEY; or true");
+        assert_eq!(fmt_unset(Shell::Fish, "A_KEY"), "set -e A_KEY; or true;");
         assert_eq!(fmt_unset(Shell::Powershell, "A_KEY"), "$env:A_KEY = $null");
     }
 

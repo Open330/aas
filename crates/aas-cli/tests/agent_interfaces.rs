@@ -1183,7 +1183,24 @@ fn grok_login_stores_the_sign_in_and_load_the_key_in_the_environment() {
     let text = String::from_utf8_lossy(&output.stderr);
     assert!(text.contains("one belongs to new@example.com"), "{text}");
     assert!(fixture.credential("one").contains("new-sign-in"));
+    // What Grok's own file holds makes no difference, as the key is what would be stored.
+    for file in [Some(fixture.credential("one")), None] {
+        match file {
+            Some(signed_in) => std::fs::write(native.join("auth.json"), signed_in).unwrap(),
+            None => std::fs::remove_file(native.join("auth.json")).unwrap(),
+        }
+        let output = run("XAI_API_KEY", &["load", "grok", "one"]);
+        assert!(!output.status.success(), "{output:?}");
+        assert!(fixture.credential("one").contains("new-sign-in"));
+    }
+    std::fs::write(
+        native.join("auth.json"),
+        r#"{"key":"file-sign-in","email":"file@example.com"}"#,
+    )
+    .unwrap();
     // The same key again is no change of owner.
+    let output = run("XAI_API_KEY", &["email", "keyed", "keyed@example.com"]);
+    assert!(output.status.success(), "{output:?}");
     let output = run("XAI_API_KEY", &["load", "grok", "keyed"]);
     assert!(output.status.success(), "{output:?}");
     let output = run("UNRELATED_KEY", &["load", "grok", "from-file"]);
