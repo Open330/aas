@@ -74,6 +74,7 @@ All notable user-facing changes are recorded here. The format follows
   does.
 - A Z.AI or Kimi key the provider rejects (401 or 403) no longer keeps showing the last cached usage
   behind the error. The error text now names the status as `HTTP 401`, as for other providers.
+- A Grok account with a monthly limit of 0 is no longer shown as `100% used`.
 
 ## [0.2.12] - 2026-12-10
 

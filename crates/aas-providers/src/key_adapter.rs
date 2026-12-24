@@ -713,8 +713,11 @@ pub(crate) fn parse_grok_billing(binfo: &Value) -> (Option<Meter>, Vec<String>) 
 
     let mut meter = None;
     if let (Some(limit), Some(used)) = (monthly, used) {
-        let used_pct = (used / limit * 100.0).min(100.0);
-        meter = Some(Meter::new("credits", used_pct, None));
+        // Without an allowance there is no share to show: 0/0 would read as 100% used.
+        if limit > 0.0 {
+            let used_pct = (used / limit * 100.0).min(100.0);
+            meter = Some(Meter::new("credits", used_pct, None));
+        }
         notes.push(format!("credits {used}/{limit}"));
     }
     if let Some(end) = binfo.get("billingPeriodEnd") {
@@ -1705,6 +1708,16 @@ mod tests {
         assert!(notes
             .iter()
             .any(|n| n.contains("billingPeriodEnd=2026-08-01")));
+    }
+
+    #[test]
+    fn grok_billing_without_an_allowance_has_no_meter() {
+        for used in [0, 5] {
+            let binfo = json!({"config": {"monthlyLimit": {"val": 0}, "used": {"val": used}}});
+            let (meter, notes) = parse_grok_billing(&binfo);
+            assert!(meter.is_none(), "{meter:?}");
+            assert_eq!(notes, [format!("credits {used}/0")]);
+        }
     }
 
     #[test]
