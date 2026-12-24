@@ -206,6 +206,26 @@ class UsageWidget(unittest.TestCase):
             self.assertEqual(view["cards"], [colour], used)
             self.assertEqual(view["meters"][0][1::2], (colour, colour), used)
 
+    def test_an_uncertain_reading_is_approximate_and_amber(self):
+        for used in (0.0, 100.0):
+            left = 100.0 - used
+            usage = account((used, NOW + HOUR), remaining=left, uncertain=True)
+            view = shown(render(usage, worst=left, uncertain=True))
+            self.assertEqual(view["header"], (f"~{left:.0f}% left", "warning"))
+            self.assertEqual(view["status"], f"~{left:.0f}%")
+            self.assertEqual(view["cards"], ["warning"])
+            self.assertEqual(
+                view["meters"], [(f"~{left:.0f}% left", "warning", used / 100, "warning")]
+            )
+
+    def test_an_older_cli_without_the_uncertain_fields_still_renders(self):
+        usage = account((25.0, None), remaining=75.0)
+        del usage["uncertain"]
+        widget = render(usage, worst=75.0)
+        del widget.scope["sources"]["usage"]["worstRemainingUncertain"]
+        self.assertEqual(shown(widget)["header"], ("75% left", "good"))
+        self.assertEqual(shown(widget)["meters"], [("75% left", "good", 0.25, "good")])
+
 
 if __name__ == "__main__":
     unittest.main()

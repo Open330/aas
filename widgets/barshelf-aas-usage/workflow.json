@@ -39,10 +39,10 @@
           { "type": "spacer" },
           {
             "type": "text",
-            "text": "${if(eq(sources.usage.worstRemainingPct, null), '—', concat(string(round(sources.usage.worstRemainingPct, 0)), '% left'))}",
+            "text": "${if(eq(sources.usage.worstRemainingPct, null), '—', concat(if(sources.usage.worstRemainingUncertain, '~', ''), string(round(sources.usage.worstRemainingPct, 0)), '% left'))}",
             "role": "caption",
             "monospacedDigit": true,
-            "foreground": "${if(eq(sources.usage.worstRemainingPct, null), 'secondary', if(lt(sources.usage.worstRemainingPct, 10), 'danger', if(lt(sources.usage.worstRemainingPct, 30), 'warning', 'good')))}"
+            "foreground": "${if(eq(sources.usage.worstRemainingPct, null), 'secondary', if(sources.usage.worstRemainingUncertain, 'warning', if(lt(sources.usage.worstRemainingPct, 10), 'danger', if(lt(sources.usage.worstRemainingPct, 30), 'warning', 'good'))))}"
           }
         ]
       },
@@ -63,7 +63,7 @@
                 "type": "card",
                 "spacing": 4,
                 "widthFill": true,
-                "tone": "${if(eq(acct.remainingPct, null), 'neutral', if(lt(acct.remainingPct, 10), 'danger', if(lt(acct.remainingPct, 30), 'warning', 'good')))}",
+                "tone": "${if(eq(acct.remainingPct, null), 'neutral', if(acct.uncertain, 'warning', if(lt(acct.remainingPct, 10), 'danger', if(lt(acct.remainingPct, 30), 'warning', 'good'))))}",
                 "children": [
                   {
                     "type": "hstack",
@@ -225,18 +225,18 @@
                             },
                             {
                               "type": "text",
-                              "text": "${if(or(eq(meter.usedPct, null), and(ne(meter.resetMs, null), lte(meter.resetMs, now()))), '—', concat(string(round(sub(100, min(100, max(0, meter.usedPct))), 0)), '% left'))}",
+                              "text": "${if(or(eq(meter.usedPct, null), and(ne(meter.resetMs, null), lte(meter.resetMs, now()))), '—', concat(if(acct.uncertain, '~', ''), string(round(sub(100, min(100, max(0, meter.usedPct))), 0)), '% left'))}",
                               "role": "title",
                               "size": 19,
                               "lineLimit": 1,
                               "monospacedDigit": true,
-                              "foreground": "${if(or(eq(meter.usedPct, null), and(ne(meter.resetMs, null), lte(meter.resetMs, now()))), 'secondary', if(gt(meter.usedPct, 90), 'danger', if(gt(meter.usedPct, 70), 'warning', 'good')))}"
+                              "foreground": "${if(or(eq(meter.usedPct, null), and(ne(meter.resetMs, null), lte(meter.resetMs, now()))), 'secondary', if(acct.uncertain, 'warning', if(gt(meter.usedPct, 90), 'danger', if(gt(meter.usedPct, 70), 'warning', 'good'))))}"
                             },
                             {
                               "type": "progress",
                               "style": "linear",
                               "value": "${if(or(eq(meter.usedPct, null), and(ne(meter.resetMs, null), lte(meter.resetMs, now()))), 0, div(min(100, max(0, meter.usedPct)), 100))}",
-                              "tint": "${if(or(eq(meter.usedPct, null), and(ne(meter.resetMs, null), lte(meter.resetMs, now()))), 'secondary', if(gt(meter.usedPct, 90), 'danger', if(gt(meter.usedPct, 70), 'warning', 'good')))}"
+                              "tint": "${if(or(eq(meter.usedPct, null), and(ne(meter.resetMs, null), lte(meter.resetMs, now()))), 'secondary', if(acct.uncertain, 'warning', if(gt(meter.usedPct, 90), 'danger', if(gt(meter.usedPct, 70), 'warning', 'good'))))}"
                             }
                           ]
                         }
@@ -258,7 +258,7 @@
     "subtitle": "Run `aas login` to add an account."
   },
   "status": {
-    "label": "${if(eq(sources.usage.worstRemainingPct, null), '—', concat(string(round(sources.usage.worstRemainingPct, 0)), '%'))}",
+    "label": "${if(eq(sources.usage.worstRemainingPct, null), '—', concat(if(sources.usage.worstRemainingUncertain, '~', ''), string(round(sources.usage.worstRemainingPct, 0)), '%'))}",
     "tooltip": "${count(transforms.accounts)} accounts"
   }
 }

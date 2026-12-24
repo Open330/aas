@@ -70,6 +70,8 @@ All notable user-facing changes are recorded here. The format follows
   a meter whose window has reset since it was measured is a neutral `—` instead of the old value.
   Meter rows change colour at the same point as the card and header; at exactly 90% used the row
   was red under an amber card.
+- The BarShelf usage widget marks an uncertain reading with `~` and shows it in amber, as aas-bar
+  does.
 
 ## [0.2.12] - 2026-12-10
 
