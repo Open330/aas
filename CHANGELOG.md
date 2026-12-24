@@ -61,6 +61,8 @@ All notable user-facing changes are recorded here. The format follows
   or a server fault.
 - Renewing a Claude token keeps the rest of the credential document, such as MCP server logins,
   instead of saving only the sign-in.
+- `aas exec` on a system account whose login the CLI has renewed also names `aas load`, which keeps
+  the renewed login. It only suggested `aas switch`, which overwrites it with the older one.
 - Starting Claude no longer replaces a profile's `.claude.json` that exists but cannot be read.
 
 ## [0.2.12] - 2026-12-10
