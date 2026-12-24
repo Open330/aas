@@ -53,8 +53,10 @@ fn remove_abandoned_stages() {
             .is_ok_and(|at| at.elapsed().is_ok_and(|age| age > STAGE_MAX_AGE));
         if old && process_is_gone(pid) {
             // The stage name is already in its on-disk form, which maps to itself.
-            let _ = secure_store::delete_secret(provider, stage);
-            let _ = secure_store::cleanup_quarantines(provider, stage);
+            // The directory is the only record of the stage's Keychain item: keep it until that is gone.
+            if secure_store::delete_secret(provider, stage).is_ok() {
+                let _ = secure_store::cleanup_quarantines(provider, stage);
+            }
         }
     }
 }
