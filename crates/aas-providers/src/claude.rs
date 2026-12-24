@@ -490,6 +490,16 @@ async fn extract_claude_email(cred_json: &str) -> Option<String> {
 // Adapter methods.
 // ---------------------------------------------------------------------------
 
+/// Names the account, since a login without one signs in to a different, default account, and the
+/// token kind, since a plain login would turn a long-lived account into a browser one.
+fn rejected_message(status: u16, account: &str, long_lived: bool) -> String {
+    let flag = if long_lived { " --long-lived" } else { "" };
+    format!(
+        "token expired or invalid (HTTP {status}). Re-login: aas login claude {}{flag}",
+        aas_core::naming::shell_arg(account)
+    )
+}
+
 pub(crate) async fn usage(account: &str) -> Usage {
     usage_inner(account, false).await
 }
@@ -578,9 +588,7 @@ async fn usage_inner(account: &str, recheck: bool) -> Usage {
         return Usage {
             headline,
             plan,
-            error: Some(format!(
-                "token expired or invalid (HTTP {status}). Re-login: aas login claude"
-            )),
+            error: Some(rejected_message(status, account, long_lived)),
             ..Default::default()
         };
     }
@@ -863,6 +871,14 @@ mod tests {
             lookup.as_mut().poll(&mut context),
             Poll::Ready(None)
         ));
+    }
+
+    #[test]
+    fn a_rejected_token_says_how_to_renew_that_very_account() {
+        assert!(rejected_message(401, "work", true)
+            .ends_with("(HTTP 401). Re-login: aas login claude work --long-lived"));
+        assert!(rejected_message(403, "work", false).ends_with("aas login claude work"));
+        assert!(!rejected_message(401, "my work", true).contains("claude my work"));
     }
 
     #[test]

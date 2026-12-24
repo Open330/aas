@@ -261,7 +261,7 @@ pub fn trusted_endpoint_base(
         .map_err(|_| {
             anyhow::anyhow!(
                 "{} account endpoint '{value}' is not a known {} host; refusing to send its \
-                 credential there. Re-run `aas login {} --endpoint <id>` to fix it.",
+                 credential there. Re-run `aas login {} <account> --endpoint <id>` to fix it.",
                 spec.id,
                 spec.display,
                 spec.id

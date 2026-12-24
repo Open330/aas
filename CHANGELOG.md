@@ -37,6 +37,9 @@ All notable user-facing changes are recorded here. The format follows
   installs, such as Codex standalone in `~/.local/bin` beside an npm copy, sessions kept running
   the standalone Codex while every update went to the npm one and reported it up to date.
   `aas exec` now runs the shim's pinned binary as well, so both commands act on the same CLI.
+- The re-login hint for a rejected Claude token names the account and, for a long-lived one, adds
+  `--long-lived`. It said `aas login claude`, which signs in to a separate `personal.claude`
+  account and leaves the broken one as it was.
 - `aas update` no longer runs `codex update` on the Codex desktop app's daemon copy
   (`~/.codex/packages/app-server-daemon`), which fails with "Could not detect the Codex
   installation method". It now says it cannot update that path, so you can pin the standalone
