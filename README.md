@@ -193,7 +193,8 @@ active account, and ID ascending.
 Reasons are `quota_available`, `hidden`, `excluded`, `usage_rate_limited`, `usage_error`,
 `usage_unknown`, or `quota_exhausted`. Eligibility is quota evidence, not a model
 compatibility or inference-auth guarantee. `--fresh` bypasses success and failure caches;
-usage endpoint cooldowns remain authoritative. Empty results are an empty array.
+usage endpoint cooldowns remain authoritative, except that a Claude long-lived token is
+measured again during one (hourly, or each minute with `--fresh`). Empty results are an empty array.
 
 ### Auto-pick (`aas exec <provider>`)
 

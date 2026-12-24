@@ -264,7 +264,7 @@ pub(crate) fn meters_from_ratelimit_headers(header: impl Fn(&str) -> Option<Stri
 /// How the note on a reading taken off a denied probe starts, in every version of aas that saved one.
 pub(crate) const DENIED_PROBE_NOTE_PREFIX: &str = "Inference probe was rate limited (HTTP 429)";
 /// Attached to a reading taken off a denied probe while it is current.
-const DENIED_PROBE_NOTE: &str = "Inference probe was rate limited (HTTP 429); usage read from response headers. Measured again at most once an hour until Retry-After ends.";
+const DENIED_PROBE_NOTE: &str = "Inference probe was rate limited (HTTP 429); usage read from response headers. Measured again automatically at most once an hour until Retry-After ends.";
 
 /// What a long-lived account's usage becomes when its probe is denied with these headers.
 #[cfg(test)]
@@ -506,6 +506,17 @@ pub(crate) async fn usage(account: &str) -> Usage {
     usage_inner(account, false).await
 }
 
+/// How long a 429 holds the account, in ms. One without a usable `Retry-After` says nothing about
+/// a wait already in force, so a recheck that gets one must not cut that wait to the floor.
+fn wait_after_429(retry_after: Option<&str>, standing_until: Option<i64>, now: i64) -> i64 {
+    retry_after
+        .and_then(|raw| raw.trim().parse::<i64>().ok())
+        .filter(|&seconds| seconds > 0)
+        .map(|seconds| seconds.saturating_mul(1000))
+        .or_else(|| standing_until.map(|until| until.saturating_sub(now)))
+        .unwrap_or(0)
+}
+
 /// Called only under snapshot's fetch lock after the recheck throttle is recorded.
 pub(crate) async fn usage_recheck(account: &str) -> Usage {
     usage_inner(account, true).await
@@ -587,6 +598,8 @@ async fn usage_inner(account: &str, recheck: bool) -> Usage {
         (status, meters, retry)
     };
     if status == 401 || status == 403 {
+        // The rejection replaces the wait: left standing, the gate would hide it as "rate limited".
+        aas_core::backoff::clear(&backoff_key);
         return Usage {
             headline,
             plan,
@@ -596,15 +609,17 @@ async fn usage_inner(account: &str, recheck: bool) -> Usage {
     }
     if status == 429 {
         // Persist Anthropic's Retry-After so all local callers honor the same provider-supplied
-        // gate. If it is absent/an HTTP-date we can't parse, pass 0 and let the safety floor apply.
-        let hint_ms: i64 = retry
-            .as_deref()
-            .and_then(|r| r.trim().parse().ok())
-            .filter(|&s: &i64| s > 0)
-            .unwrap_or(0)
-            .saturating_mul(1000);
+        // gate. If it is absent/an HTTP-date we can't parse, let the safety floor apply.
+        let standing = aas_core::backoff::rate_limited_until(&backoff_key);
+        let hint_ms = wait_after_429(retry.as_deref(), standing, now_ms());
         let until = aas_core::backoff::record_rate_limit(&backoff_key, hint_ms);
-        let secs = ((until - now_ms()) / 1000).max(0);
+        // A long-lived account is measured again well before a long wait ends.
+        let retry_at = if long_lived {
+            aas_core::backoff::next_automatic_recheck(&backoff_key).unwrap_or(until)
+        } else {
+            until
+        };
+        let secs = ((retry_at - now_ms()) / 1000).max(0);
         return rate_limited_usage(headline, plan, meters, long_lived, secs);
     }
     if meters.is_empty() {
@@ -893,6 +908,18 @@ pub(crate) async fn load_long_lived_token(account: &str, token: &str) -> anyhow:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_429_without_retry_after_keeps_the_wait_already_in_force() {
+        const DAY: i64 = 86_400_000;
+        let standing = Some(3 * DAY + 5);
+        for unusable in [None, Some("0"), Some("Thu, 01 Jan 2026 00:00:00 GMT")] {
+            assert_eq!(wait_after_429(unusable, standing, 5), 3 * DAY);
+            assert_eq!(wait_after_429(unusable, None, 5), 0);
+        }
+        // A new answer from the provider wins, also when it is shorter.
+        assert_eq!(wait_after_429(Some(" 90 "), standing, 5), 90_000);
+    }
 
     #[test]
     fn a_refused_refresh_token_is_fine_once_another_process_has_renewed_it() {
