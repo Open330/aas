@@ -99,7 +99,7 @@ struct PopoverView: View {
                                 }
                                 .padding(.leading, 2)
                                 ForEach(accounts(for: provider)) { account in
-                                    AccountRow(account: account)
+                                    AccountRow(account: account, nowMs: currentMs())
                                 }
                             }
                         }
@@ -223,6 +223,8 @@ struct ProviderMark: View {
 
 struct AccountRow: View {
     let account: Account
+    /// Passed in so that a redraw at a reset reaches rows whose account did not change.
+    let nowMs: Int64
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
@@ -268,7 +270,7 @@ struct AccountRow: View {
             } else if !account.meters.isEmpty {
                 VStack(spacing: 3) {
                     ForEach(account.meters) { meter in
-                        LinearMeter(meter: meter, uncertain: account.isUncertain)
+                        LinearMeter(meter: meter, nowMs: nowMs, uncertain: account.isUncertain)
                     }
                 }
             }
@@ -308,10 +310,11 @@ struct AccountRow: View {
 
 struct LinearMeter: View {
     let meter: Meter
+    let nowMs: Int64
     var uncertain = false
 
     var body: some View {
-        let shown = meterPresentation(meter, uncertain: uncertain)
+        let shown = meterPresentation(meter, uncertain: uncertain, nowMs: nowMs)
         HStack(spacing: 8) {
             Text(meter.label)
                 .font(.system(size: 9.5, weight: .medium, design: .monospaced))
