@@ -250,7 +250,7 @@ func summarize(_ accounts: [Account], nowMs: Int64 = currentMs()) -> Summary {
         return Summary(fraction: sawMeter ? usedFraction : 1.0, level: .bad, text: "needs attention")
     }
     if !sawMeter && sawResetWindow {
-        return Summary(fraction: 0, level: .none, text: "refresh needed")
+        return Summary(fraction: 0, level: .none, text: "reset; not measured")
     }
     // The number shown rests on an uncertain reading: nothing confirmed is that low.
     let approximate = sawMeter && worstMeasured.map { worstRemaining < $0 } ?? true
@@ -259,6 +259,11 @@ func summarize(_ accounts: [Account], nowMs: Int64 = currentMs()) -> Summary {
     let approx = approximate ? "~" : ""
     let text = sawMeter ? "worst \(approx)\(Int(worstRemaining.rounded()))% left" : "healthy"
     return Summary(fraction: usedFraction, level: level, text: text)
+}
+
+/// When the next shown window resets, i.e. when `summarize` will answer differently on its own.
+func nextReset(_ accounts: [Account], nowMs: Int64 = currentMs()) -> Int64? {
+    accounts.flatMap(\.meters).compactMap(\.resetMs).filter { $0 > nowMs }.min()
 }
 
 func displayProvider(_ id: String) -> String {
@@ -332,13 +337,16 @@ func shortEta(_ ms: Int64?) -> String? {
 /// cached, and publishes the parsed accounts. No polling — the usage API is rate-limited.
 @MainActor
 final class UsageModel: ObservableObject {
-    @Published var accounts: [Account] = []
+    @Published var accounts: [Account] = [] {
+        didSet { redrawAtNextReset() }
+    }
     @Published var updated: Date?
     @Published var loading = false
     @Published var loadError: String?
     @Published var refreshNotice: String?
 
     private var started = false
+    private var resetTask: Task<Void, Never>?
     private var fetchTask: Task<Void, Never>?
     /// When we last *attempted* a fetch (success or failure). Guards against re-polling the
     /// rate-limited usage API on every incidental trigger — repeated refreshes inside this window
@@ -382,6 +390,22 @@ final class UsageModel: ObservableObject {
             guard let self else { return }
             await self.fetch()
             self.fetchTask = nil
+        }
+    }
+
+    /// Nothing polls, so without this the menu bar keeps a full red ring after the window behind it
+    /// has reset. Only redraws; it does not ask for usage.
+    private func redrawAtNextReset() {
+        resetTask?.cancel()
+        resetTask = nil
+        let now = currentMs()
+        guard let reset = nextReset(accounts, nowMs: now) else { return }
+        let wait = reset - now + 500
+        resetTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(wait))
+            guard !Task.isCancelled, let self else { return }
+            self.objectWillChange.send()
+            self.redrawAtNextReset()
         }
     }
 

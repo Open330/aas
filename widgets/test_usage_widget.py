@@ -218,6 +218,14 @@ class UsageWidget(unittest.TestCase):
                 view["meters"], [(f"~{left:.0f}% left", "warning", used / 100, "warning")]
             )
 
+    def test_the_header_is_red_while_a_confirmed_account_is_nearly_out(self):
+        held = account((100.0, NOW + HOUR), remaining=0.0, uncertain=True)
+        for left, colour in [(5.0, "danger"), (50.0, "warning")]:
+            confirmed = account((100.0 - left, NOW + HOUR), remaining=left)
+            widget = render(held, confirmed, worst=0.0, uncertain=True)
+            widget.scope["sources"]["usage"]["worstConfirmedRemainingPct"] = left
+            self.assertEqual(shown(widget)["header"], ("~0% left", colour))
+
     def test_an_older_cli_without_the_uncertain_fields_still_renders(self):
         usage = account((25.0, None), remaining=75.0)
         del usage["uncertain"]

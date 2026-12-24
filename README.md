@@ -188,6 +188,8 @@ aas exec primary.codex --fallback backup.codex -- <agent arguments>
 `id`, `name` (the exec argument), `provider`, `active`, `eligible`, `reason`,
 `cached`, `fetchedAtMs`, `uncertain`, `remainingPct`, `paceScore`, `usageCooldownUntilMs`, and `meters`.
 `uncertain` marks an older reading that could not be renewed and may no longer hold.
+`remainingPct` here is what ranking uses: a window that has reset since it was measured counts as
+100, where `aas usage --json` reports `null` for it.
 Eligible entries sort first, then by pace (below) descending, remaining quota descending, the
 active account, and ID ascending.
 Reasons are `quota_available`, `hidden`, `excluded`, `usage_rate_limited`, `usage_error`,

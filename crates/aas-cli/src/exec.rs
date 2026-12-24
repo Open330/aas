@@ -509,12 +509,17 @@ fn pick_summary(candidate: &crate::candidates::Candidate, eligible: usize) -> St
     let now = crate::candidates::now_ms();
     let mut line = candidate.id();
     if let Some(meter) = aas_core::pick::binding_meter(&candidate.meters, now) {
-        line.push_str(&format!(
-            "  {} {}{:.0}% left",
-            meter.label,
-            if candidate.uncertain { "~" } else { "" },
-            aas_core::pick::effective_remaining(meter, now)
-        ));
+        if meter.reset_ms.is_some_and(|reset| reset <= now) {
+            // Ranked as free, but nothing has measured the new window.
+            line.push_str(&format!("  {} reset; not measured since", meter.label));
+        } else {
+            line.push_str(&format!(
+                "  {} {}{:.0}% left",
+                meter.label,
+                if candidate.uncertain { "~" } else { "" },
+                aas_core::pick::effective_remaining(meter, now)
+            ));
+        }
         if let Some(reset) = meter.reset_ms.filter(|r| *r > now) {
             line.push_str(&format!(
                 " · resets {}",
@@ -935,10 +940,8 @@ mod tests {
             pick_summary(&candidate, 1)
         };
         let passed = summary(now - 60_000, false);
-        assert!(passed.contains("7d 100% left"), "{passed}");
-        assert!(!passed.contains("resets"), "{passed}");
-        let passed = summary(now - 60_000, true);
-        assert!(passed.contains("7d ~100% left"), "{passed}");
+        assert!(passed.contains("7d reset; not measured since"), "{passed}");
+        assert!(!passed.contains("left"), "{passed}");
         let current = summary(now + 86_400_000, true);
         assert!(current.contains("7d ~10% left"), "{current}");
     }

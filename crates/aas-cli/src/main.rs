@@ -649,6 +649,8 @@ struct UsageJsonResponse<'a> {
     worst_remaining_pct: Option<f64>,
     /// `worst_remaining_pct` comes from an uncertain reading alone; no confirmed one is as low.
     worst_remaining_uncertain: bool,
+    /// The lowest confirmed reading: what is known to be running out.
+    worst_confirmed_remaining_pct: Option<f64>,
 }
 
 #[derive(serde::Serialize)]
@@ -774,10 +776,12 @@ fn usage_json_response(items: &[aas_providers::AccountUsage]) -> UsageJsonRespon
             .reduce(f64::min)
     };
     let worst_remaining_pct = worst(false);
+    let worst_confirmed_remaining_pct = worst(true);
     UsageJsonResponse {
         accounts,
         provider_groups,
-        worst_remaining_uncertain: worst_remaining_pct != worst(true),
+        worst_remaining_uncertain: worst_remaining_pct != worst_confirmed_remaining_pct,
+        worst_confirmed_remaining_pct,
         worst_remaining_pct,
     }
 }

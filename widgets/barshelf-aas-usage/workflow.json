@@ -42,7 +42,7 @@
             "text": "${if(eq(sources.usage.worstRemainingPct, null), '—', concat(if(sources.usage.worstRemainingUncertain, '~', ''), string(round(sources.usage.worstRemainingPct, 0)), '% left'))}",
             "role": "caption",
             "monospacedDigit": true,
-            "foreground": "${if(eq(sources.usage.worstRemainingPct, null), 'secondary', if(sources.usage.worstRemainingUncertain, 'warning', if(lt(sources.usage.worstRemainingPct, 10), 'danger', if(lt(sources.usage.worstRemainingPct, 30), 'warning', 'good'))))}"
+            "foreground": "${if(eq(sources.usage.worstRemainingPct, null), 'secondary', if(and(ne(sources.usage.worstConfirmedRemainingPct, null), lt(sources.usage.worstConfirmedRemainingPct, 10)), 'danger', if(sources.usage.worstRemainingUncertain, 'warning', if(lt(sources.usage.worstRemainingPct, 10), 'danger', if(lt(sources.usage.worstRemainingPct, 30), 'warning', 'good')))))}"
           }
         ]
       },

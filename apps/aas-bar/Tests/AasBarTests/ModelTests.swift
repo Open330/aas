@@ -190,7 +190,7 @@ final class ModelTests: XCTestCase {
             for uncertain in [false, true] {
                 let weekly = account([Meter(label: "7d", usedPct: 100, resetMs: reset)], uncertain: uncertain)
                 let summary = summarize([weekly], nowMs: now)
-                XCTAssertEqual(summary.text, "refresh needed")
+                XCTAssertEqual(summary.text, "reset; not measured")
                 XCTAssertEqual(summary.level, .none)
                 XCTAssertEqual(summary.fraction, 0)
                 XCTAssertEqual(weekly.urgency(nowMs: now), 200)
@@ -198,6 +198,19 @@ final class ModelTests: XCTestCase {
         }
         let current = account([Meter(label: "7d", usedPct: 95, resetMs: now + 1)])
         XCTAssertEqual(summarize([current], nowMs: now).level, .bad)
+    }
+
+    func testTheNextResetIsTheEarliestOneStillAhead() {
+        let accounts = [
+            account([
+                Meter(label: "5h", usedPct: 100, resetMs: now),
+                Meter(label: "7d", usedPct: 40, resetMs: now + 24 * hour),
+            ]),
+            account([Meter(label: "5h", usedPct: 10, resetMs: now + hour)]),
+            account([Meter(label: "credits", usedPct: 10, resetMs: nil)]),
+        ]
+        XCTAssertEqual(nextReset(accounts, nowMs: now), now + hour)
+        XCTAssertNil(nextReset(accounts, nowMs: now + 24 * hour))
     }
 
     func testAPartlyResetAccountIsJudgedByItsCurrentWindowsOnly() {
