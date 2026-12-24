@@ -37,7 +37,11 @@ impl Fixture {
             .env_remove("GROK_API_KEY")
             .env_remove("GROK_KEY")
             .env_remove("ZAI_API_KEY")
-            .env_remove("ZAI_KEY");
+            .env_remove("ZAI_KEY")
+            .env_remove("KIMI_API_KEY")
+            .env_remove("KIMI_KEY")
+            .env_remove("MOONSHOT_API_KEY")
+            .env_remove("MOONSHOT_KEY");
         cmd
     }
     /// Add accounts, each with a synthetic `credential`.
