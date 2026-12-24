@@ -46,7 +46,9 @@ pub fn meter_pace(meter: &Meter, now_ms: i64) -> f64 {
     meter.remaining_pct() / 100.0 / time_fraction
 }
 
-fn effective_remaining(meter: &Meter, now_ms: i64) -> f64 {
+/// Quota left on `meter` at `now_ms`, treating a passed reset as a fresh window (see
+/// [`meter_pace`]). Callers that judge exhaustion must use this rather than the raw snapshot.
+pub fn effective_remaining(meter: &Meter, now_ms: i64) -> f64 {
     match meter.reset_ms {
         Some(reset) if reset <= now_ms => 100.0,
         _ => meter.remaining_pct(),

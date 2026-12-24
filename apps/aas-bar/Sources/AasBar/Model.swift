@@ -82,14 +82,25 @@ struct Meter: Codable, Identifiable {
 
     var id: String { label }
     var remaining: Double { max(0, min(100, 100 - usedPct)) }
+
+    /// False once the window's reset has passed: `usedPct` then measured an earlier window (a
+    /// cached snapshot), so it says nothing about the quota available now.
+    func isCurrent(nowMs: Int64 = currentMs()) -> Bool {
+        resetMs.map { $0 > nowMs } ?? true
+    }
 }
+
+func currentMs() -> Int64 { Int64(Date().timeIntervalSince1970 * 1000) }
 
 extension Account {
     /// Lower = more urgent (sorts to the top). Errored accounts first, then by the tightest
     /// remaining quota; meterless accounts (e.g. cursor) sink to the bottom.
-    var urgency: Double {
+    /// Meters from a window that has already reset are unknown, not exhausted.
+    var urgency: Double { urgency(nowMs: currentMs()) }
+
+    func urgency(nowMs: Int64) -> Double {
         if error != nil { return -1 }
-        return meters.map(\.remaining).min() ?? 200
+        return meters.filter { $0.isCurrent(nowMs: nowMs) }.map(\.remaining).min() ?? 200
     }
 
     /// `uncertain` is what the CLI saw at fetch time, but this app shows a snapshot until the next
@@ -180,9 +191,26 @@ func meterLevel(usedPct: Double) -> HealthLevel {
     return .good
 }
 
-/// An uncertain reading is never shown as settled: neither healthy green nor exhausted red.
-func meterColor(usedPct: Double, uncertain: Bool = false) -> Color {
-    uncertain ? HealthLevel.warn.color : meterLevel(usedPct: usedPct).color
+/// What a meter row shows.
+struct MeterPresentation: Equatable {
+    let text: String
+    let level: HealthLevel
+    let fill: Double
+}
+
+/// A meter whose window already reset measured an earlier one, so it gets a neutral row without a
+/// number. An uncertain reading is never shown as settled: neither healthy green nor exhausted red.
+func meterPresentation(
+    _ meter: Meter, uncertain: Bool = false, nowMs: Int64 = currentMs()
+) -> MeterPresentation {
+    guard meter.isCurrent(nowMs: nowMs), meter.usedPct.isFinite else {
+        return MeterPresentation(text: "—", level: .none, fill: 0)
+    }
+    return MeterPresentation(
+        text: "\(uncertain ? "~" : "")\(Int(meter.usedPct.rounded()))%",
+        level: uncertain ? .warn : meterLevel(usedPct: meter.usedPct),
+        fill: min(1, meter.usedPct / 100)
+    )
 }
 
 struct Summary {
@@ -193,8 +221,9 @@ struct Summary {
 
 /// Roll every account up into the single menubar mark: fill = worst usage, color + text by
 /// the tightest remaining quota (an errored account dominates as "needs attention"). An uncertain
-/// reading counts, but is marked "~" and on its own turns the mark neither red nor green.
-func summarize(_ accounts: [Account]) -> Summary {
+/// reading counts, but is marked "~" and on its own turns the mark neither red nor green. Meters
+/// whose window already reset are left out: they are neither exhausted nor proof of free quota.
+func summarize(_ accounts: [Account], nowMs: Int64 = currentMs()) -> Summary {
     if accounts.isEmpty {
         return Summary(fraction: 0, level: .none, text: "no accounts")
     }
@@ -202,9 +231,14 @@ func summarize(_ accounts: [Account]) -> Summary {
     var worstMeasured: Double? // from confirmed readings only
     var sawMeter = false
     var sawError = false
+    var sawResetWindow = false
     for account in accounts {
         if account.error != nil { sawError = true }
         for meter in account.meters {
+            guard meter.isCurrent(nowMs: nowMs) else {
+                sawResetWindow = true
+                continue
+            }
             worstRemaining = min(worstRemaining, meter.remaining)
             if !account.isUncertain { worstMeasured = min(worstMeasured ?? 100, meter.remaining) }
             sawMeter = true
@@ -215,6 +249,9 @@ func summarize(_ accounts: [Account]) -> Summary {
     if sawError {
         return Summary(fraction: sawMeter ? usedFraction : 1.0, level: .bad, text: "needs attention")
     }
+    if !sawMeter && sawResetWindow {
+        return Summary(fraction: 0, level: .none, text: "reset; not measured")
+    }
     // The number shown rests on an uncertain reading: nothing confirmed is that low.
     let approximate = sawMeter && worstMeasured.map { worstRemaining < $0 } ?? true
     let level: HealthLevel = (worstMeasured ?? 100) < 10
@@ -222,6 +259,11 @@ func summarize(_ accounts: [Account]) -> Summary {
     let approx = approximate ? "~" : ""
     let text = sawMeter ? "worst \(approx)\(Int(worstRemaining.rounded()))% left" : "healthy"
     return Summary(fraction: usedFraction, level: level, text: text)
+}
+
+/// When the next shown window resets, i.e. when `summarize` will answer differently on its own.
+func nextReset(_ accounts: [Account], nowMs: Int64 = currentMs()) -> Int64? {
+    accounts.flatMap(\.meters).compactMap(\.resetMs).filter { $0 > nowMs }.min()
 }
 
 func displayProvider(_ id: String) -> String {
@@ -295,13 +337,16 @@ func shortEta(_ ms: Int64?) -> String? {
 /// cached, and publishes the parsed accounts. No polling — the usage API is rate-limited.
 @MainActor
 final class UsageModel: ObservableObject {
-    @Published var accounts: [Account] = []
+    @Published var accounts: [Account] = [] {
+        didSet { redrawAtNextReset() }
+    }
     @Published var updated: Date?
     @Published var loading = false
     @Published var loadError: String?
     @Published var refreshNotice: String?
 
     private var started = false
+    private var resetTask: Task<Void, Never>?
     private var fetchTask: Task<Void, Never>?
     /// When we last *attempted* a fetch (success or failure). Guards against re-polling the
     /// rate-limited usage API on every incidental trigger — repeated refreshes inside this window
@@ -345,6 +390,22 @@ final class UsageModel: ObservableObject {
             guard let self else { return }
             await self.fetch()
             self.fetchTask = nil
+        }
+    }
+
+    /// Nothing polls, so without this the menu bar keeps a full red ring after the window behind it
+    /// has reset. Only redraws; it does not ask for usage.
+    private func redrawAtNextReset() {
+        resetTask?.cancel()
+        resetTask = nil
+        let now = currentMs()
+        guard let reset = nextReset(accounts, nowMs: now) else { return }
+        let wait = reset - now + 500
+        resetTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(wait))
+            guard !Task.isCancelled, let self else { return }
+            self.objectWillChange.send()
+            self.redrawAtNextReset()
         }
     }
 

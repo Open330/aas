@@ -99,6 +99,9 @@ jobs:
           done
           jq -e '.permissions.notifications == true' widgets/barshelf-aas-alerts/widget.json >/dev/null
           jq -e '.alerts | has("low") and has("reset")' widgets/barshelf-aas-alerts/workflow.json >/dev/null
+      - name: Test BarShelf usage widget display
+        if: runner.os != 'Windows'
+        run: python3 widgets/test_usage_widget.py
       - name: Parse PowerShell installer
         if: runner.os == 'Windows'
         shell: pwsh

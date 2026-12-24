@@ -113,6 +113,9 @@ Health color (arc, gauge bars, status chip) by **worst remaining %** across ever
 An uncertain reading (one the CLI could not renew, older than ten minutes) is amber and marked `~`:
 it is never green, and never turns the ring red on its own.
 
+A meter whose reset passed after it was measured describes an earlier window. Its row is a neutral
+`—`, and it counts in neither the ring nor the sort; with nothing current left the ring is gray.
+
 > Glance-tuned thresholds, deliberately **not** `usage::bar_level` (90/70 for the CLI table).
 
 **Visual language** (native macOS, both light & dark):

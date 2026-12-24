@@ -7,6 +7,7 @@ fn assessment(
     hidden: bool,
     excluded: bool,
     cooldown: Option<i64>,
+    now_ms: i64,
 ) -> (bool, &'static str) {
     if hidden {
         return (false, "hidden");
@@ -23,7 +24,13 @@ fn assessment(
     if usage.meters.is_empty() || usage.meters.iter().any(|m| !m.used_pct.is_finite()) {
         return (false, "usage_unknown");
     }
-    if usage.meters.iter().any(|m| m.used_pct >= 100.0) {
+    // A cached meter whose window already reset says nothing about the current window; ranking
+    // treats it as fresh (aas_core::pick), so it must not mark the account exhausted either.
+    if usage
+        .meters
+        .iter()
+        .any(|m| aas_core::pick::effective_remaining(m, now_ms) <= 0.0)
+    {
         return (false, "quota_exhausted");
     }
     (true, "quota_available")
@@ -86,6 +93,7 @@ pub async fn rank(
                 is_hidden,
                 exclude.contains(&item.name),
                 cooldown,
+                now,
             );
             Candidate {
                 score: aas_core::pick::score(&item.usage.meters, now),
@@ -178,38 +186,66 @@ mod tests {
     use super::*;
     use aas_core::usage::Meter;
 
+    const NOW: i64 = 1_000_000_000_000;
+
     #[test]
     fn unknown_errors_and_cooldowns_never_become_available() {
         let mut usage = Usage::default();
         assert_eq!(
-            assessment(&usage, false, false, None),
+            assessment(&usage, false, false, None, NOW),
             (false, "usage_unknown")
         );
         usage.meters.push(Meter::new("5h", 20.0, None));
         assert_eq!(
-            assessment(&usage, false, false, None),
+            assessment(&usage, false, false, None, NOW),
             (true, "quota_available")
         );
-        assert_eq!(assessment(&usage, false, true, None), (false, "excluded"));
-        assert_eq!(assessment(&usage, true, false, None), (false, "hidden"));
         assert_eq!(
-            assessment(&usage, false, false, Some(123)),
+            assessment(&usage, false, true, None, NOW),
+            (false, "excluded")
+        );
+        assert_eq!(
+            assessment(&usage, true, false, None, NOW),
+            (false, "hidden")
+        );
+        assert_eq!(
+            assessment(&usage, false, false, Some(123), NOW),
             (false, "usage_rate_limited")
         );
         usage.error = Some("stale fallback after failed fetch".into());
         assert_eq!(
-            assessment(&usage, false, false, None),
+            assessment(&usage, false, false, None, NOW),
             (false, "usage_error")
         );
         usage.error = None;
         usage.meters.push(Meter::new("7d", 100.0, None));
         assert_eq!(
-            assessment(&usage, false, false, None),
+            assessment(&usage, false, false, None, NOW),
             (false, "quota_exhausted")
         );
+        // A snapshot taken before the window reset does not exhaust the current window.
+        usage.meters[1].reset_ms = Some(NOW - 60_000);
+        assert_eq!(
+            assessment(&usage, false, false, None, NOW),
+            (true, "quota_available")
+        );
+        usage.meters[1].reset_ms = Some(NOW + 60_000);
+        assert_eq!(
+            assessment(&usage, false, false, None, NOW),
+            (false, "quota_exhausted")
+        );
+        // An error alongside an already-reset snapshot is still an error, never fresh quota.
+        usage.meters[1].reset_ms = Some(NOW - 60_000);
+        usage.error = Some("network error".into());
+        assert_eq!(
+            assessment(&usage, false, false, None, NOW),
+            (false, "usage_error")
+        );
+        usage.error = None;
+        usage.meters[1].reset_ms = Some(NOW + 60_000);
         usage.meters[1].used_pct = f64::NAN;
         assert_eq!(
-            assessment(&usage, false, false, None),
+            assessment(&usage, false, false, None, NOW),
             (false, "usage_unknown")
         );
     }

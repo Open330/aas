@@ -774,8 +774,11 @@ pub(crate) fn parse_grok_billing(binfo: &Value) -> (Option<Meter>, Vec<String>) 
 
     let mut meter = None;
     if let (Some(limit), Some(used)) = (monthly, used) {
-        let used_pct = (used / limit * 100.0).min(100.0);
-        meter = Some(Meter::new("credits", used_pct, None));
+        // Without an allowance there is no share to show: 0/0 would read as 100% used.
+        if limit > 0.0 {
+            let used_pct = (used / limit * 100.0).min(100.0);
+            meter = Some(Meter::new("credits", used_pct, None));
+        }
         notes.push(format!("credits {used}/{limit}"));
     }
     if let Some(end) = binfo.get("billingPeriodEnd") {
@@ -1038,6 +1041,15 @@ fn grok_failure_if_no_success(successful_responses: usize, errors: &[String]) ->
     })
 }
 
+/// A usage request the provider refused. `HTTP <status>` is the form the snapshot cache looks for:
+/// after a 401 or 403 it must not go on showing the last reading.
+pub(crate) fn usage_http_error(spec: &KeyProviderSpec, status: u16, hint: &str) -> Usage {
+    Usage::error(
+        spec.id,
+        format!("{} usage fetch failed: HTTP {status}{hint}", spec.display),
+    )
+}
+
 /// Percent-of-quota usage (Z.AI). The endpoint is absolute because Z.AI serves quota off a
 /// different host than its API.
 async fn percent_quota_usage(
@@ -1063,10 +1075,7 @@ async fn percent_quota_usage(
         Ok(res) => {
             let status = res.status().as_u16();
             if !(200..300).contains(&status) {
-                return Usage::error(
-                    spec.id,
-                    format!("{} usage fetch failed: {status}", spec.display),
-                );
+                return usage_http_error(spec, status, "");
             }
             let payload = res.json::<Value>().await.unwrap_or(Value::Null);
             match parse_zai_quota_used_pct(&payload) {
@@ -1161,10 +1170,7 @@ async fn currency_balance_usage(
                 } else {
                     String::new()
                 };
-                return Usage::error(
-                    spec.id,
-                    format!("{} usage fetch failed: {status}{hint}", spec.display),
-                );
+                return usage_http_error(spec, status, &hint);
             }
             let payload = res.json::<Value>().await.unwrap_or(Value::Null);
             currency_balance_usage_from(spec, endpoint.label, &payload)
@@ -1815,6 +1821,16 @@ mod tests {
         assert!(notes
             .iter()
             .any(|n| n.contains("billingPeriodEnd=2026-08-01")));
+    }
+
+    #[test]
+    fn grok_billing_without_an_allowance_has_no_meter() {
+        for used in [0, 5] {
+            let binfo = json!({"config": {"monthlyLimit": {"val": 0}, "used": {"val": used}}});
+            let (meter, notes) = parse_grok_billing(&binfo);
+            assert!(meter.is_none(), "{meter:?}");
+            assert_eq!(notes, [format!("credits {used}/0")]);
+        }
     }
 
     #[test]

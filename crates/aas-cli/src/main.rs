@@ -649,6 +649,8 @@ struct UsageJsonResponse<'a> {
     worst_remaining_pct: Option<f64>,
     /// `worst_remaining_pct` comes from an uncertain reading alone; no confirmed one is as low.
     worst_remaining_uncertain: bool,
+    /// The lowest confirmed reading: what is known to be running out.
+    worst_confirmed_remaining_pct: Option<f64>,
 }
 
 #[derive(serde::Serialize)]
@@ -687,14 +689,17 @@ struct UsageJsonMeter<'a> {
     reset_ms: Option<i64>,
 }
 
-fn remaining_pct(meters: &[aas_core::usage::Meter]) -> Option<f64> {
+/// Quota left on the tightest meter. A cached meter whose reset already passed measured an
+/// earlier window, so it is left out rather than reported as that window's (often 0%) remainder.
+fn remaining_pct(meters: &[aas_core::usage::Meter], now_ms: i64) -> Option<f64> {
     meters
         .iter()
+        .filter(|meter| meter.reset_ms.is_none_or(|reset| reset > now_ms))
         .map(|meter| 100.0 - meter.used_pct.clamp(0.0, 100.0))
         .reduce(f64::min)
 }
 
-fn usage_json_account(item: &aas_providers::AccountUsage) -> UsageJsonAccount<'_> {
+fn usage_json_account(item: &aas_providers::AccountUsage, now_ms: i64) -> UsageJsonAccount<'_> {
     UsageJsonAccount {
         provider: &item.provider,
         name: &item.name,
@@ -724,7 +729,7 @@ fn usage_json_account(item: &aas_providers::AccountUsage) -> UsageJsonAccount<'_
                 reset_ms: meter.reset_ms,
             })
             .collect(),
-        remaining_pct: remaining_pct(&item.usage.meters),
+        remaining_pct: remaining_pct(&item.usage.meters, now_ms),
     }
 }
 
@@ -743,19 +748,23 @@ fn provider_title(provider: &str) -> &'static str {
 }
 
 fn usage_json_response(items: &[aas_providers::AccountUsage]) -> UsageJsonResponse<'_> {
-    let accounts = items.iter().map(usage_json_account).collect();
+    let now_ms = candidates::now_ms();
+    let accounts = items
+        .iter()
+        .map(|item| usage_json_account(item, now_ms))
+        .collect();
     let mut provider_groups: Vec<UsageJsonProviderGroup<'_>> = Vec::new();
     for item in items {
         if let Some(group) = provider_groups
             .last_mut()
             .filter(|group| group.provider == item.provider)
         {
-            group.accounts.push(usage_json_account(item));
+            group.accounts.push(usage_json_account(item, now_ms));
         } else {
             provider_groups.push(UsageJsonProviderGroup {
                 provider: &item.provider,
                 title: provider_title(&item.provider),
-                accounts: vec![usage_json_account(item)],
+                accounts: vec![usage_json_account(item, now_ms)],
             });
         }
     }
@@ -763,14 +772,16 @@ fn usage_json_response(items: &[aas_providers::AccountUsage]) -> UsageJsonRespon
         items
             .iter()
             .filter(|item| !(confirmed_only && item.uncertain))
-            .filter_map(|item| remaining_pct(&item.usage.meters))
+            .filter_map(|item| remaining_pct(&item.usage.meters, now_ms))
             .reduce(f64::min)
     };
     let worst_remaining_pct = worst(false);
+    let worst_confirmed_remaining_pct = worst(true);
     UsageJsonResponse {
         accounts,
         provider_groups,
-        worst_remaining_uncertain: worst_remaining_pct != worst(true),
+        worst_remaining_uncertain: worst_remaining_pct != worst_confirmed_remaining_pct,
+        worst_confirmed_remaining_pct,
         worst_remaining_pct,
     }
 }
@@ -1625,7 +1636,7 @@ mod tests {
             usage: aas_core::usage::Usage {
                 headline: "Grok team".into(),
                 plan: Some("team".into()),
-                meters: vec![aas_core::usage::Meter::new("credits", 25.0, Some(123))],
+                meters: vec![aas_core::usage::Meter::new("credits", 25.0, Some(i64::MAX))],
                 notes: vec!["rate remaining req=3 tok=9".into()],
                 error: None,
             },
@@ -1637,12 +1648,70 @@ mod tests {
         assert_eq!(account["fetchedAtMs"], 456);
         assert_eq!(account["uncertain"], true);
         assert_eq!(account["meters"][0]["usedPct"], 25.0);
-        assert_eq!(account["meters"][0]["resetMs"], 123);
+        assert_eq!(account["meters"][0]["resetMs"], i64::MAX);
         assert_eq!(account["remainingPct"], 75.0);
         assert_eq!(value["worstRemainingPct"], 75.0);
         assert_eq!(value["providerGroups"][0]["provider"], "grok");
         assert_eq!(value["providerGroups"][0]["title"], "Grok");
         assert_eq!(value["providerGroups"][0]["accounts"][0]["name"], "work");
         assert!(account["meters"][0].get("used_pct").is_none());
+    }
+
+    #[test]
+    fn usage_json_remaining_ignores_meters_from_an_already_reset_window() {
+        use aas_core::usage::Meter;
+        let now = candidates::now_ms();
+        let account =
+            |name: &str, uncertain: bool, meters: Vec<Meter>| aas_providers::AccountUsage {
+                provider: "claude".into(),
+                name: name.into(),
+                email: None,
+                active: false,
+                cached: true,
+                fetched_at_ms: Some(now - 5 * 60_000),
+                stale: false,
+                uncertain,
+                usage: aas_core::usage::Usage {
+                    meters,
+                    ..Default::default()
+                },
+            };
+        let passed = || Meter::new("7d", 100.0, Some(now - 60_000));
+        let items = [
+            // Snapshot taken before the weekly reset: 100% belonged to the previous window.
+            account("reset", true, vec![passed()]),
+            account(
+                "mixed",
+                false,
+                vec![
+                    Meter::new("5h", 100.0, Some(now - 60_000)),
+                    Meter::new("7d", 40.0, Some(now + 3_600_000)),
+                ],
+            ),
+        ];
+        let value = serde_json::to_value(usage_json_response(&items)).unwrap();
+        // The raw observation is still reported as-is...
+        assert_eq!(value["accounts"][0]["meters"][0]["usedPct"], 100.0);
+        // ...but it is not summarized as 0% left in the current window.
+        assert!(value["accounts"][0]["remainingPct"].is_null());
+        assert_eq!(value["accounts"][1]["remainingPct"], 60.0);
+        assert!(value["providerGroups"][0]["accounts"][0]["remainingPct"].is_null());
+        assert_eq!(value["worstRemainingPct"], 60.0);
+        // The uncertain reading is left out, so the number rests on a confirmed one.
+        assert_eq!(value["worstRemainingUncertain"], false);
+
+        // A failed refresh served with an already-reset snapshot keeps its error and its
+        // original observation time; it is not summarized as current quota.
+        let mut failed = account("failed", false, vec![passed()]);
+        failed.usage.error = Some("network error".into());
+        let items = [failed];
+        let value = serde_json::to_value(usage_json_response(&items)).unwrap();
+        let account = &value["accounts"][0];
+        assert_eq!(account["error"], "network error");
+        assert_eq!(account["fetchedAtMs"], now - 5 * 60_000);
+        assert_eq!(account["meters"][0]["resetMs"], now - 60_000);
+        assert!(account["remainingPct"].is_null());
+        assert!(value["worstRemainingPct"].is_null());
+        assert_eq!(value["worstRemainingUncertain"], false);
     }
 }

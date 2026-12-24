@@ -131,6 +131,7 @@ fn a_reading_held_by_a_429_is_dated_and_marked_uncertain() {
         serde_json::from_str(&run(&["candidates", "--provider", "codex", "--json"])).unwrap();
     assert_eq!(usage["worstRemainingPct"], 0.0);
     assert_eq!(usage["worstRemainingUncertain"], true);
+    assert_eq!(usage["worstConfirmedRemainingPct"], 71.0);
     for response in [usage, candidates] {
         for account in response["accounts"].as_array().unwrap() {
             assert_eq!(

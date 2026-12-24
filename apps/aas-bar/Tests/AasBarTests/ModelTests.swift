@@ -170,4 +170,92 @@ final class ModelTests: XCTestCase {
             XCTAssertTrue(error.localizedDescription.contains("denied"))
         }
     }
+
+    // MARK: Windows that reset after they were measured (synthetic fixtures)
+
+    private let now: Int64 = 2_000_000_000_000
+    private let hour: Int64 = 3_600_000
+
+    private func account(_ meters: [Meter], uncertain: Bool = false, error: String? = nil) -> Account {
+        Account(
+            provider: "claude", name: "a", email: nil, active: false, plan: nil, planLabel: nil,
+            headline: "", error: error, notes: nil, meters: meters,
+            cached: true, fetchedAtMs: now - 2 * hour, uncertain: uncertain
+        )
+    }
+
+    func testAWindowThatAlreadyResetIsNeitherExhaustedNorAvailable() {
+        // Exactly at the reset counts as passed.
+        for reset in [now - hour, now] {
+            for uncertain in [false, true] {
+                let weekly = account([Meter(label: "7d", usedPct: 100, resetMs: reset)], uncertain: uncertain)
+                let summary = summarize([weekly], nowMs: now)
+                XCTAssertEqual(summary.text, "reset; not measured")
+                XCTAssertEqual(summary.level, .none)
+                XCTAssertEqual(summary.fraction, 0)
+                XCTAssertEqual(weekly.urgency(nowMs: now), 200)
+            }
+        }
+        let current = account([Meter(label: "7d", usedPct: 95, resetMs: now + 1)])
+        XCTAssertEqual(summarize([current], nowMs: now).level, .bad)
+    }
+
+    func testTheNextResetIsTheEarliestOneStillAhead() {
+        let accounts = [
+            account([
+                Meter(label: "5h", usedPct: 100, resetMs: now),
+                Meter(label: "7d", usedPct: 40, resetMs: now + 24 * hour),
+            ]),
+            account([Meter(label: "5h", usedPct: 10, resetMs: now + hour)]),
+            account([Meter(label: "credits", usedPct: 10, resetMs: nil)]),
+        ]
+        XCTAssertEqual(nextReset(accounts, nowMs: now), now + hour)
+        XCTAssertNil(nextReset(accounts, nowMs: now + 24 * hour))
+    }
+
+    func testAPartlyResetAccountIsJudgedByItsCurrentWindowsOnly() {
+        let mixed = account([
+            Meter(label: "5h", usedPct: 100, resetMs: now - hour),
+            Meter(label: "7d", usedPct: 40, resetMs: now + 24 * hour),
+        ])
+        let summary = summarize([mixed], nowMs: now)
+        XCTAssertEqual(summary.text, "worst 60% left")
+        XCTAssertEqual(summary.fraction, 0.4, accuracy: 1e-9)
+        XCTAssertEqual(summary.level, .good)
+        XCTAssertEqual(mixed.urgency(nowMs: now), 60)
+    }
+
+    func testAConfirmedReadingFromAPastWindowDoesNotSettleAnUncertainOne() {
+        let passed = account([Meter(label: "7d", usedPct: 100, resetMs: now - hour)])
+        let uncertain = account([Meter(label: "7d", usedPct: 80, resetMs: now + hour)], uncertain: true)
+        let summary = summarize([passed, uncertain], nowMs: now)
+        XCTAssertEqual(summary.text, "worst ~20% left")
+        XCTAssertEqual(summary.level, .warn)
+    }
+
+    func testAnErrorBesideAPastWindowStillNeedsAttention() {
+        let failed = account([Meter(label: "7d", usedPct: 100, resetMs: now - hour)], error: "network error")
+        let summary = summarize([failed], nowMs: now)
+        XCTAssertEqual(summary.level, .bad)
+        XCTAssertEqual(summary.text, "needs attention")
+        XCTAssertEqual(failed.urgency(nowMs: now), -1)
+    }
+
+    func testMeterRowsAreNeutralAfterAResetAndKeepCurrentValues() {
+        func shown(_ used: Double, _ reset: Int64?, uncertain: Bool = false) -> MeterPresentation {
+            meterPresentation(Meter(label: "7d", usedPct: used, resetMs: reset), uncertain: uncertain, nowMs: now)
+        }
+        let neutral = MeterPresentation(text: "—", level: .none, fill: 0)
+        XCTAssertEqual(shown(100, now - hour), neutral)
+        XCTAssertEqual(shown(100, now), neutral)
+        XCTAssertEqual(shown(100, now - hour, uncertain: true), neutral)
+        XCTAssertEqual(shown(.nan, nil), neutral)
+        // Current windows, and meters without a reset time, keep their meaning, including 0 and 100.
+        XCTAssertEqual(shown(75, now + 1), MeterPresentation(text: "75%", level: .warn, fill: 0.75))
+        XCTAssertEqual(shown(0, nil), MeterPresentation(text: "0%", level: .good, fill: 0))
+        XCTAssertEqual(shown(100, now + hour), MeterPresentation(text: "100%", level: .bad, fill: 1))
+        // An uncertain reading is approximate and amber, whatever its value.
+        XCTAssertEqual(shown(100, now + hour, uncertain: true), MeterPresentation(text: "~100%", level: .warn, fill: 1))
+        XCTAssertEqual(shown(0, nil, uncertain: true), MeterPresentation(text: "~0%", level: .warn, fill: 0))
+    }
 }

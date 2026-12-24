@@ -75,6 +75,28 @@ All notable user-facing changes are recorded here. The format follows
   after 2.5 seconds, one answered without `Retry-After` does not shorten the wait, and one that finds
   the token rejected says so instead of "rate limited".
 - aas-bar shows resets more than a day away in days (`3d 5h` instead of `77h 10m`).
+- Automatic account selection and `aas candidates` no longer skip an account as `quota_exhausted`
+  because of a cached 100% from a window that has reset since. The `aas exec <provider>` pick line
+  no longer quotes that old window's remainder either.
+- `aas usage --json` leaves a meter whose window has reset since it was measured out of
+  `remainingPct` and `worstRemainingPct`, which reported the old window's remainder, often 0%. They
+  are `null` when no current window is left; the raw meters are unchanged.
+- The `aas usage` table shows a meter whose window has reset since it was measured as `—` with
+  `reset; not measured since`, instead of the old window's `99% used` in red.
+- aas-bar no longer counts a window that has reset since it was measured as `worst 0% left`, nor
+  sorts that account to the top as exhausted. With no current reading left it says `reset; not measured`, and it now redraws at the reset instead of at the next refresh.
+- An aas-bar meter row whose window has reset since it was measured is a neutral `—` instead of the
+  old window's percentage and colour.
+- The BarShelf usage widget no longer shows a green `100% left` when there is no number to show, and
+  a meter whose window has reset since it was measured is a neutral `—` instead of the old value.
+  Meter rows change colour at the same point as the card and header; at exactly 90% used the row
+  was red under an amber card.
+- The BarShelf usage widget marks an uncertain reading with `~` and shows it in amber. The header
+  stays red while a confirmed account is under 10% (`worstConfirmedRemainingPct` in
+  `aas usage --json`).
+- A Z.AI or Kimi key the provider rejects (401 or 403) no longer keeps showing the last cached usage
+  behind the error. The error text now names the status as `HTTP 401`, as for other providers.
+- A Grok account with a monthly limit of 0 is no longer shown as `100% used`.
 - Renewing a Grok account's token no longer signs the native Grok CLI in as that account. After
   `aas switch`, a plain `aas usage` could replace the active login with another account's, and a
   failed native write put the already spent refresh token back in the vault.

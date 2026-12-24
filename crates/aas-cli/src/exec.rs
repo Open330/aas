@@ -537,12 +537,17 @@ fn pick_summary(candidate: &crate::candidates::Candidate, eligible: usize) -> St
     let now = crate::candidates::now_ms();
     let mut line = candidate.id();
     if let Some(meter) = aas_core::pick::binding_meter(&candidate.meters, now) {
-        line.push_str(&format!(
-            "  {} {}{:.0}% left",
-            meter.label,
-            if candidate.uncertain { "~" } else { "" },
-            meter.remaining_pct()
-        ));
+        if meter.reset_ms.is_some_and(|reset| reset <= now) {
+            // Ranked as free, but nothing has measured the new window.
+            line.push_str(&format!("  {} reset; not measured since", meter.label));
+        } else {
+            line.push_str(&format!(
+                "  {} {}{:.0}% left",
+                meter.label,
+                if candidate.uncertain { "~" } else { "" },
+                aas_core::pick::effective_remaining(meter, now)
+            ));
+        }
         if let Some(reset) = meter.reset_ms.filter(|r| *r > now) {
             line.push_str(&format!(
                 " · resets {}",
@@ -942,6 +947,34 @@ pub async fn cmd_proxy(store: &AccountStore, name: &str, frontend: &str) -> anyh
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_pick_line_does_not_quote_a_window_that_already_reset() {
+        use aas_core::usage::Meter;
+        let now = crate::candidates::now_ms();
+        let summary = |reset_ms: i64, uncertain: bool| {
+            let meters = vec![Meter::new("7d", 90.0, Some(reset_ms))];
+            let candidate = crate::candidates::Candidate {
+                provider: "codex".into(),
+                name: "work".into(),
+                active: false,
+                eligible: true,
+                reason: "quota_available",
+                cached: true,
+                fetched_at_ms: Some(now),
+                uncertain,
+                cooldown_until_ms: None,
+                score: aas_core::pick::score(&meters, now),
+                meters,
+            };
+            pick_summary(&candidate, 1)
+        };
+        let passed = summary(now - 60_000, false);
+        assert!(passed.contains("7d reset; not measured since"), "{passed}");
+        assert!(!passed.contains("left"), "{passed}");
+        let current = summary(now + 86_400_000, true);
+        assert!(current.contains("7d ~10% left"), "{current}");
+    }
 
     #[cfg(unix)]
     #[test]

@@ -99,7 +99,7 @@ struct PopoverView: View {
                                 }
                                 .padding(.leading, 2)
                                 ForEach(accounts(for: provider)) { account in
-                                    AccountRow(account: account)
+                                    AccountRow(account: account, nowMs: currentMs())
                                 }
                             }
                         }
@@ -223,6 +223,8 @@ struct ProviderMark: View {
 
 struct AccountRow: View {
     let account: Account
+    /// Passed in so that a redraw at a reset reaches rows whose account did not change.
+    let nowMs: Int64
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
@@ -268,7 +270,7 @@ struct AccountRow: View {
             } else if !account.meters.isEmpty {
                 VStack(spacing: 3) {
                     ForEach(account.meters) { meter in
-                        LinearMeter(meter: meter, uncertain: account.isUncertain)
+                        LinearMeter(meter: meter, nowMs: nowMs, uncertain: account.isUncertain)
                     }
                 }
             }
@@ -308,9 +310,11 @@ struct AccountRow: View {
 
 struct LinearMeter: View {
     let meter: Meter
+    let nowMs: Int64
     var uncertain = false
 
     var body: some View {
+        let shown = meterPresentation(meter, uncertain: uncertain, nowMs: nowMs)
         HStack(spacing: 8) {
             Text(meter.label)
                 .font(.system(size: 9.5, weight: .medium, design: .monospaced))
@@ -322,13 +326,13 @@ struct LinearMeter: View {
                     .fill(Color.primary.opacity(0.09))
                     .overlay(alignment: .leading) {
                         Capsule()
-                            .fill(meterColor(usedPct: meter.usedPct, uncertain: uncertain))
-                            .frame(width: max(4, geo.size.width * CGFloat(min(1, meter.usedPct / 100))))
+                            .fill(shown.level.color)
+                            .frame(width: max(4, geo.size.width * CGFloat(shown.fill)))
                     }
             }
             .frame(height: 5)
 
-            Text("\(uncertain ? "~" : "")\(Int(meter.usedPct.rounded()))%")
+            Text(shown.text)
                 .font(.system(size: 11, weight: .semibold))
                 .monospacedDigit()
                 .lineLimit(1)
