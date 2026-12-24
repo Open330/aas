@@ -54,6 +54,13 @@ All notable user-facing changes are recorded here. The format follows
   selection skipped it and `aas usage` kept its last reading. Each check is one tiny inference
   request on that account. Other accounts still wait for `Retry-After`.
 - aas-bar shows resets more than a day away in days (`3d 5h` instead of `77h 10m`).
+- `aas update` no longer hands the shell's tokens and vault passphrase to package managers and
+  installers, and agents no longer inherit `AAS_CLAUDE_CODE_OAUTH_TOKEN`, `AAS_AGY_TOKEN_JSON` or
+  `GROK_KEY`.
+- The temporary copy made while rewriting a Codex `config.toml`, which can hold MCP tokens, is
+  private from the start and is removed when the write fails.
+- `aas import` no longer quotes a malformed bundle's contents, which can be a credential, in its
+  error.
 
 ## [0.2.12] - 2026-12-10
 
