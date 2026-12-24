@@ -1073,10 +1073,18 @@ async fn cmd_load(
                 aas_core::naming::derive_account_name(email.as_deref(), adapter.id())
             });
         // Also covers a derived name: `me@one.example` and `me@two.example` share one.
-        if let Err(error) =
+        let refusal =
             login::reject_other_identity(adapter, &final_name, async { email.clone() }, "load")
                 .await
-        {
+                .and_then(|()| {
+                    login::reject_unknown_identity(
+                        adapter,
+                        &final_name,
+                        email.as_deref(),
+                        live.as_deref(),
+                    )
+                });
+        if let Err(error) = refusal {
             if provider.is_some() {
                 return Err(error);
             }

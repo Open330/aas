@@ -1177,6 +1177,15 @@ fn grok_login_stores_the_sign_in_and_load_the_key_in_the_environment() {
     assert!(output.status.success(), "{output:?}");
     assert_eq!(fixture.credential("keyed"), "shell-key");
     assert_eq!(email("keyed"), "");
+    // Nor does it replace a sign-in known to be someone's: the key could be anyone's.
+    let output = run("XAI_API_KEY", &["load", "grok", "one"]);
+    assert!(!output.status.success(), "{output:?}");
+    let text = String::from_utf8_lossy(&output.stderr);
+    assert!(text.contains("one belongs to new@example.com"), "{text}");
+    assert!(fixture.credential("one").contains("new-sign-in"));
+    // The same key again is no change of owner.
+    let output = run("XAI_API_KEY", &["load", "grok", "keyed"]);
+    assert!(output.status.success(), "{output:?}");
     let output = run("UNRELATED_KEY", &["load", "grok", "from-file"]);
     assert!(output.status.success(), "{output:?}");
     assert!(fixture.credential("from-file").contains("file-sign-in"));

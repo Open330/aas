@@ -167,7 +167,8 @@ ssh -t jiun-mini 'aas import ~/aas-vault.age'
 
 `load` is different: it snapshots the **currently logged-in** native credential into a profile
 (`aas load codex`), rather than activating a stored one. It refuses to replace an account that
-belongs to a different email; run `aas email <name> <address>` first to hand the name over.
+belongs to a different email; run `aas email <name> <address>` first to hand the name over. For
+Claude and Grok it also refuses when it cannot tell whose credential it is loading.
 
 ## Agent skill and account fallback
 

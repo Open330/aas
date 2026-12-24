@@ -44,8 +44,10 @@ fn fmt_line(shell: Shell, k: &str, v: &str) -> String {
 
 fn fmt_unset(shell: Shell, k: &str) -> String {
     match shell {
-        Shell::Posix => format!("unset {k}"),
-        Shell::Fish => format!("set -e {k}"),
+        // The semicolon keeps an unquoted `eval $(aas export …)`, which joins the lines, working.
+        Shell::Posix => format!("unset {k};"),
+        // Erasing a variable that is not set fails.
+        Shell::Fish => format!("set -e {k}; or true"),
         Shell::Powershell => format!("$env:{k} = $null"),
     }
 }
@@ -147,9 +149,15 @@ fn stale_env_vars(
     vars: &[(&'static str, String)],
     managed_home: impl Fn(&str) -> bool,
 ) -> Vec<String> {
-    let mut stale = aas_providers::get_adapter(key)
-        .map(|provider| provider.credential_env())
-        .unwrap_or_default();
+    // Only names `profile_env_vars` can set: any other key in the shell is the user's own.
+    let credentials: &[&str] = match key {
+        "claude" => &["CLAUDE_CODE_OAUTH_TOKEN"],
+        "grok" => &["XAI_API_KEY"],
+        "zai" => &["ZAI_API_KEY", "ZAI_KEY"],
+        "kimi" => &["KIMI_API_KEY", "MOONSHOT_API_KEY"],
+        _ => &[],
+    };
+    let mut stale: Vec<String> = credentials.iter().map(|name| name.to_string()).collect();
     if let Some(home) = crate::exec::agent_home_env(key) {
         // agy's is `$HOME` itself, which no shell can do without.
         if home != platform::AGY_HOME_ENV && managed_home(home) {
@@ -393,18 +401,16 @@ mod tests {
         );
         assert!(stale("claude", true, LONG_LIVED, false).is_empty());
         assert_eq!(stale("codex", true, "{}", true), ["CODEX_HOME"]);
-        assert_eq!(
-            stale("grok", false, r#"{"key":"k"}"#, true),
-            ["GROK_API_KEY", "GROK_KEY"]
-        );
+        // Names aas never exports are the user's own.
+        assert!(stale("grok", false, r#"{"key":"k"}"#, true).is_empty());
         assert!(stale("zai", false, "k", true).is_empty());
         assert!(stale("agy", true, "{}", true).is_empty());
     }
 
     #[test]
     fn unset_lines_follow_the_shell() {
-        assert_eq!(fmt_unset(Shell::Posix, "A_KEY"), "unset A_KEY");
-        assert_eq!(fmt_unset(Shell::Fish, "A_KEY"), "set -e A_KEY");
+        assert_eq!(fmt_unset(Shell::Posix, "A_KEY"), "unset A_KEY;");
+        assert_eq!(fmt_unset(Shell::Fish, "A_KEY"), "set -e A_KEY; or true");
         assert_eq!(fmt_unset(Shell::Powershell, "A_KEY"), "$env:A_KEY = $null");
     }
 

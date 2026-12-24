@@ -206,6 +206,36 @@ pub(crate) async fn reject_other_identity(
     }
 }
 
+/// Refuse to load a credential nobody can put a name to over an account known to be someone's.
+/// Claude's owner is looked up over the network, and a Grok key in the environment has none.
+/// The other providers either name the owner in the credential or never can.
+pub(crate) fn reject_unknown_identity(
+    provider: Provider,
+    target: &str,
+    email: Option<&str>,
+    live: Option<&str>,
+) -> anyhow::Result<()> {
+    if email.is_some() || !matches!(provider, Provider::Claude | Provider::Grok) {
+        return Ok(());
+    }
+    let recorded = AccountStore::open_default()
+        .get(provider.id(), target)?
+        .and_then(|account| account.email);
+    let (Some(recorded), Some(live)) = (recorded, live) else {
+        return Ok(());
+    };
+    let stored = aas_core::secure_store::get_secret(provider.id(), target);
+    if stored.is_none_or(|stored| provider.same_credential(&stored, live)) {
+        return Ok(());
+    }
+    anyhow::bail!(
+        "could not tell whose {0} credential this is, and {target} belongs to {recorded}; {target} \
+         was left as it was. Store this one under its own name: aas load {0} <new-name>. To renew \
+         {target} instead, run: aas login {0} {target}",
+        provider.id()
+    )
+}
+
 async fn login_in_home(
     provider: Provider,
     target: &str,
