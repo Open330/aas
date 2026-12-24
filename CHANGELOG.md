@@ -63,8 +63,8 @@ All notable user-facing changes are recorded here. The format follows
   instead of saving only the sign-in.
 - `aas exec` on a system account whose login the CLI has renewed also names `aas load`, which keeps
   the renewed login. It only suggested `aas switch`, which overwrites it with the older one.
-- `aas refresh` no longer opens a login for a Claude account that a running session renewed at the
-  same moment.
+- `aas refresh` no longer opens a login for an isolated Claude account that a running session renewed
+  at the same moment.
 - Starting Claude no longer replaces a profile's `.claude.json` that exists but cannot be read.
 
 ## [0.2.12] - 2026-12-10
