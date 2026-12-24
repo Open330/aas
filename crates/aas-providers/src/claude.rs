@@ -737,6 +737,21 @@ pub(crate) async fn is_expired(account: &str) -> bool {
     is_expired_at(&raw, now_ms())
 }
 
+/// Whether the stored credential moved on while `used` was being refused. A running Claude session
+/// renews the same credential without aas's lock, and then only `used` is dead, not the account.
+fn renewed_elsewhere(current: Option<&str>, used: &str, now: i64) -> bool {
+    // A credential that could not be read says nothing.
+    let Some(current) = current else {
+        return false;
+    };
+    let renewed = serde_json::from_str::<Value>(current).is_ok_and(|document| {
+        document["claudeAiOauth"]["refreshToken"]
+            .as_str()
+            .is_some_and(|token| token != used)
+    });
+    renewed && !is_expired_at(current, now)
+}
+
 /// The credential document with its sign-in replaced. Everything else in it, such as MCP server
 /// logins, belongs to Claude Code and is kept.
 fn with_oauth(document: &Value, oauth: &Value) -> String {
@@ -801,6 +816,10 @@ pub(crate) async fn refresh(account: &str) -> RefreshOutcome {
     if !status.is_success() {
         let j = res.json::<Value>().await.unwrap_or_else(|_| json!({}));
         if j.get("error").and_then(|v| v.as_str()) == Some("invalid_grant") {
+            let current = get_secret(PROVIDER, account);
+            if renewed_elsewhere(current.as_deref(), &refresh_token, now_ms()) {
+                return done("already refreshed by a running session".into());
+            }
             return RefreshOutcome {
                 ok: false,
                 message: "refresh token invalid/revoked".into(),
@@ -874,6 +893,22 @@ pub(crate) async fn load_long_lived_token(account: &str, token: &str) -> anyhow:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_refused_refresh_token_is_fine_once_another_process_has_renewed_it() {
+        let stored = |refresh: &str, expires_at: i64| {
+            json!({ "claudeAiOauth": {
+                "accessToken": "a", "refreshToken": refresh, "expiresAt": expires_at
+            } })
+            .to_string()
+        };
+        let now = 1_700_000_000_000;
+        let later = now + 3_600_000;
+        assert!(renewed_elsewhere(Some(&stored("new", later)), "old", now));
+        assert!(!renewed_elsewhere(Some(&stored("old", later)), "old", now));
+        assert!(!renewed_elsewhere(Some(&stored("new", now)), "old", now));
+        assert!(!renewed_elsewhere(None, "old", now));
+    }
 
     #[test]
     fn a_refresh_keeps_the_rest_of_the_credential_document() {
