@@ -3,11 +3,13 @@
 //!   eval "$(aas export zai work)"      # POSIX
 //!   aas export codex work | source     # (fish)
 //!
-//! Only the `export`/`set` lines go to stdout, so it is safe to `eval`. Hints go to stderr.
+//! The output also unsets what an earlier export of the same provider may have left behind. Only
+//! those shell lines go to stdout, so it is safe to `eval`. Hints go to stderr.
 
 use crate::ui;
 use aas_core::model::ProfileType;
 use aas_core::naming::{normalize_provider_key, profile_home};
+use aas_core::platform;
 use aas_core::secure_store;
 use aas_core::store::AccountStore;
 use std::io::{IsTerminal, Write};
@@ -37,6 +39,14 @@ fn fmt_line(shell: Shell, k: &str, v: &str) -> String {
         Shell::Posix => format!("export {k}=\"{}\"", esc_posix(v)),
         Shell::Fish => format!("set -gx {k} \"{}\"", esc_posix(v)),
         Shell::Powershell => format!("$env:{k} = \"{}\"", esc_ps(v)),
+    }
+}
+
+fn fmt_unset(shell: Shell, k: &str) -> String {
+    match shell {
+        Shell::Posix => format!("unset {k}"),
+        Shell::Fish => format!("set -e {k}"),
+        Shell::Powershell => format!("$env:{k} = $null"),
     }
 }
 
@@ -126,6 +136,30 @@ fn profile_env_vars(
     vars
 }
 
+/// The provider's own variables that `vars` leaves unset.
+///
+/// An account exported earlier in the same shell may have set them, and would win over this one: a
+/// long-lived Claude token outranks the profile home, and a system account names no home to
+/// replace the previous one. `managed_home` tells whether the shell's current value of a home
+/// variable is a profile aas handed out; a home the user chose is left alone.
+fn stale_env_vars(
+    key: &str,
+    vars: &[(&'static str, String)],
+    managed_home: impl Fn(&str) -> bool,
+) -> Vec<String> {
+    let mut stale = aas_providers::get_adapter(key)
+        .map(|provider| provider.credential_env())
+        .unwrap_or_default();
+    if let Some(home) = crate::exec::agent_home_env(key) {
+        // agy's is `$HOME` itself, which no shell can do without.
+        if home != platform::AGY_HOME_ENV && managed_home(home) {
+            stale.push(home.to_string());
+        }
+    }
+    stale.retain(|name| !vars.iter().any(|(set, _)| *set == name.as_str()));
+    stale
+}
+
 pub fn cmd_export(store: &AccountStore, name: &str, shell: Shell) -> anyhow::Result<()> {
     let Some(acct) = store.get_by_name(name)? else {
         anyhow::bail!("Account not found: {name}");
@@ -148,10 +182,14 @@ pub fn cmd_export(store: &AccountStore, name: &str, shell: Shell) -> anyhow::Res
     }
     let vars = profile_env_vars(&key, system, home, secret.as_deref());
 
+    for k in stale_env_vars(&key, &vars, platform::inherits_managed_home) {
+        println!("{}", fmt_unset(shell, &k));
+    }
+
     if vars.is_empty() {
         if system {
             ui::warn(format!(
-                "{}/{} is a system profile — it uses the provider's default home; nothing to export.",
+                "{}/{} is a system profile — it uses the provider's default home; no variables to set.",
                 acct.provider, acct.name
             ));
         } else {
@@ -335,6 +373,39 @@ mod tests {
             )),
             ["CLAUDE_CONFIG_DIR"]
         );
+    }
+
+    #[test]
+    fn variables_a_previous_export_set_are_cleared() {
+        let stale = |key: &str, system: bool, secret: &str, managed: bool| {
+            let vars = profile_env_vars(key, system, "/p/home".into(), Some(secret));
+            stale_env_vars(key, &vars, |_| managed)
+        };
+        assert_eq!(
+            stale("claude", false, OAUTH, true),
+            ["CLAUDE_CODE_OAUTH_TOKEN"]
+        );
+        assert!(stale("claude", false, LONG_LIVED, true).is_empty());
+        // A system account names no home, so an earlier profile's has to go; the user's own stays.
+        assert_eq!(
+            stale("claude", true, LONG_LIVED, true),
+            ["CLAUDE_CONFIG_DIR"]
+        );
+        assert!(stale("claude", true, LONG_LIVED, false).is_empty());
+        assert_eq!(stale("codex", true, "{}", true), ["CODEX_HOME"]);
+        assert_eq!(
+            stale("grok", false, r#"{"key":"k"}"#, true),
+            ["GROK_API_KEY", "GROK_KEY"]
+        );
+        assert!(stale("zai", false, "k", true).is_empty());
+        assert!(stale("agy", true, "{}", true).is_empty());
+    }
+
+    #[test]
+    fn unset_lines_follow_the_shell() {
+        assert_eq!(fmt_unset(Shell::Posix, "A_KEY"), "unset A_KEY");
+        assert_eq!(fmt_unset(Shell::Fish, "A_KEY"), "set -e A_KEY");
+        assert_eq!(fmt_unset(Shell::Powershell, "A_KEY"), "$env:A_KEY = $null");
     }
 
     #[test]

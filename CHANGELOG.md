@@ -27,6 +27,10 @@ All notable user-facing changes are recorded here. The format follows
   person silently overwrote the named account's credential, and every login without a name
   overwrote the same `personal.<provider>` account. Both are now refused and the stored credential
   is kept; `aas email <name> <address>` hands a name over on purpose.
+- `aas export <name>` also unsets the same provider's credential variables it does not set, and a
+  home variable left by an earlier export or `aas exec`. After exporting a long-lived Claude
+  account, exporting another one left the first token in the shell, and Claude kept using it. A home
+  variable you set yourself and other providers' variables stay.
 - `aas login grok <name>` with `XAI_API_KEY`, `GROK_API_KEY` or `GROK_KEY` in the shell stores the new
   sign-in. It stored that key instead and dropped the sign-in. `aas load grok` still loads the key,
   but no longer records the email of the separate login in Grok's own file for it.

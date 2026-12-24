@@ -35,10 +35,13 @@ impl Fixture {
             .env_remove("CLAUDE_CODE_OAUTH_TOKEN")
             .env_remove("XAI_API_KEY")
             .env_remove("GROK_API_KEY")
-            .env_remove("GROK_KEY");
+            .env_remove("GROK_KEY")
+            .env_remove("ZAI_API_KEY")
+            .env_remove("ZAI_KEY");
         cmd
     }
     /// Add accounts, each with a synthetic `credential`.
+    #[cfg(unix)]
     fn import(&self, accounts: Value) {
         use std::io::Write;
         use std::process::Stdio;
@@ -1178,4 +1181,72 @@ fn grok_login_stores_the_sign_in_and_load_the_key_in_the_environment() {
     assert!(output.status.success(), "{output:?}");
     assert!(fixture.credential("from-file").contains("file-sign-in"));
     assert_eq!(email("from-file"), "file@example.com");
+}
+
+#[cfg(unix)]
+#[test]
+fn exporting_a_second_account_replaces_the_first_in_the_shell() {
+    let fixture = Fixture::new();
+    let account = |provider: &str, name: &str, kind: &str, credential: &str| json!({"provider":provider,"name":name,"addedAt":"2026-01-01T00:00:00Z","profileType":kind,"credential":credential});
+    let oauth = r#"{"claudeAiOauth":{"accessToken":"synthetic"}}"#;
+    fixture.import(json!([
+        account(
+            "claude",
+            "token",
+            "isolated",
+            r#"{"type":"claude-code-oauth-token","token":"long-lived"}"#
+        ),
+        account("claude", "signed-in", "isolated", oauth),
+        account("claude", "main", "system", oauth),
+        account("zai", "glm", "isolated", "zai-key"),
+    ]));
+    // What a shell holds after evaluating each account's export in turn.
+    let shell = |claude_home: Option<&str>, names: &str| {
+        let mut command = std::process::Command::new("/bin/sh");
+        for (name, value) in fixture.command().get_envs() {
+            match value {
+                Some(value) => command.env(name, value),
+                None => command.env_remove(name),
+            };
+        }
+        if let Some(home) = claude_home {
+            command.env("CLAUDE_CONFIG_DIR", home);
+        }
+        let output = command
+            .env("AAS", env!("CARGO_BIN_EXE_aas"))
+            .args([
+                "-c",
+                r#"for name in $1; do eval "$("$AAS" export "$name")"; done
+printf '%s|%s|%s' "${CLAUDE_CODE_OAUTH_TOKEN-unset}" "${CLAUDE_CONFIG_DIR-unset}" "${ZAI_API_KEY-unset}""#,
+                "sh",
+                names,
+            ])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let home = |name: &str| {
+        fixture
+            .0
+            .join(format!("profiles/claude-{name}"))
+            .display()
+            .to_string()
+    };
+
+    // The other provider's export stays in place throughout.
+    assert_eq!(
+        shell(None, "glm token"),
+        format!("long-lived|{}|zai-key", home("token"))
+    );
+    assert_eq!(
+        shell(None, "glm token signed-in"),
+        format!("unset|{}|zai-key", home("signed-in"))
+    );
+    assert_eq!(shell(None, "glm token main"), "unset|unset|zai-key");
+    // A home the user picked is not aas's to remove.
+    assert_eq!(
+        shell(Some("/own/claude"), "glm main"),
+        "unset|/own/claude|zai-key"
+    );
 }
