@@ -96,7 +96,7 @@ pub(crate) fn is_expired_at(raw: &str, now: i64) -> bool {
         .unwrap_or(false)
 }
 
-fn codex_account_id(data: &Value) -> Option<String> {
+pub(crate) fn codex_account_id(data: &Value) -> Option<String> {
     data.get("tokens")
         .and_then(|t| t.get("account_id"))
         .and_then(|v| v.as_str())

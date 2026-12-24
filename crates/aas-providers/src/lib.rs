@@ -14,6 +14,7 @@ mod codex;
 mod common;
 mod cursor;
 mod key_adapter;
+mod native_owner;
 mod pi;
 mod snapshot;
 
@@ -75,6 +76,27 @@ pub fn all_providers() -> [Provider; 8] {
         Provider::Pi,
         Provider::Agy,
     ]
+}
+
+/// Why a Claude login that matches no stored account may still be one's: a lookup that failed.
+fn unchecked_owner(
+    native: Option<&native_owner::Owner>,
+    stored: &[native_owner::Candidate],
+) -> Option<String> {
+    if native.is_none() {
+        return Some("its owner could not be looked up".into());
+    }
+    let names: Vec<_> = stored
+        .iter()
+        .filter(|account| account.owner.is_none() && !claude::is_long_lived(&account.secret))
+        .map(|account| account.name.as_str())
+        .collect();
+    (!names.is_empty()).then(|| {
+        format!(
+            "it may belong to {}, whose stored login has expired or could not be looked up",
+            names.join(" or ")
+        )
+    })
 }
 
 impl Provider {
@@ -205,9 +227,186 @@ impl Provider {
         }
     }
 
+    /// Every login `write_native` would replace, with the file it is in if it is in one. An
+    /// unreadable store is an error, not an empty one.
+    fn native_logins(&self) -> std::io::Result<Vec<(String, Option<std::path::PathBuf>)>> {
+        use aas_core::platform;
+        let path = match self {
+            Provider::Claude => return claude::native_credentials(),
+            Provider::Codex => platform::codex_auth_path(),
+            Provider::Grok => platform::grok_auth_path(),
+            Provider::Pi => platform::pi_auth_path(),
+            Provider::Agy => platform::agy_token_path(),
+            Provider::Zai | Provider::Kimi | Provider::Cursor => return Ok(Vec::new()),
+        };
+        match std::fs::read_to_string(&path) {
+            Ok(raw) => Ok(vec![(raw, Some(path))]),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn stored_logins(&self) -> anyhow::Result<Vec<native_owner::Candidate>> {
+        Ok(aas_core::store::AccountStore::open_default()
+            .list(Some(self.id()))?
+            .into_iter()
+            .filter_map(|account| {
+                Some(native_owner::Candidate {
+                    secret: aas_core::secure_store::get_secret(self.id(), &account.name)?,
+                    // Only a live lookup proves it: `.claude.json` in a profile's home survives a
+                    // new login or load and can name the previous owner.
+                    owner: None,
+                    name: account.name,
+                })
+            })
+            .collect())
+    }
+
+    /// Before the native login is replaced, save it to the account it belongs to if that account
+    /// holds an older copy, and return the account's name. An error means it would be lost.
+    async fn keep_native_login(&self, target: &str) -> anyhow::Result<Option<String>> {
+        use aas_core::secure_store::{get_secret, set_secret};
+        // A long-lived Claude token never goes to the native store, so nothing is replaced.
+        if *self == Provider::Claude
+            && get_secret(self.id(), target).is_some_and(|raw| claude::is_long_lived(&raw))
+        {
+            return Ok(None);
+        }
+        let read = || {
+            self.native_logins().map_err(|error| {
+                anyhow::anyhow!(
+                    "could not read the current {} login, which switching would replace; nothing \
+                     was changed: {error}",
+                    self.id()
+                )
+            })
+        };
+        let native = read()?;
+        let stored = self.stored_logins()?;
+
+        let mut candidates = stored.clone();
+        let mut owners = Vec::new();
+        for (raw, _) in &native {
+            owners.push(if native_owner::needs_lookup(*self, raw, &stored) {
+                claude::login_owner(raw).await
+            } else {
+                None
+            });
+        }
+        if owners.iter().any(Option::is_some) {
+            for candidate in &mut candidates {
+                candidate.owner = claude::login_owner(&candidate.secret).await;
+            }
+            // Agents renew their logins without aas's lock, and asking took a while.
+            if read()? != native || self.stored_logins()? != stored {
+                anyhow::bail!(
+                    "a {} login was renewed while aas looked up its owner. Nothing was changed; \
+                     try again",
+                    self.id()
+                );
+            }
+        }
+
+        // Settle every login before writing any, so that a refusal changes nothing.
+        let mut saves: Vec<(String, &str)> = Vec::new();
+        for ((raw, path), owner) in native.iter().zip(&owners) {
+            match native_owner::decide(*self, raw, owner.as_ref(), &candidates) {
+                native_owner::Verdict::Safe => {}
+                native_owner::Verdict::SaveTo(name) => {
+                    if let Some(candidate) = candidates.iter_mut().find(|c| c.name == name) {
+                        candidate.secret.clone_from(raw);
+                    }
+                    saves.retain(|(earlier, _)| *earlier != name);
+                    saves.push((name, raw));
+                }
+                native_owner::Verdict::Unknown(reason) => {
+                    let unchecked = (*self == Provider::Claude && reason == native_owner::NO_OWNER)
+                        .then(|| unchecked_owner(owner.as_ref(), &candidates))
+                        .flatten();
+                    anyhow::bail!(
+                        "switching would replace the current {} login, and aas could not tell \
+                         whose it is: {}. Nothing was changed. {}",
+                        self.id(),
+                        unchecked.as_deref().unwrap_or(reason),
+                        self.way_out(raw, path.as_deref()).await
+                    )
+                }
+            }
+        }
+        let mut names = Vec::new();
+        for (name, raw) in saves {
+            set_secret(self.id(), &name, raw).map_err(|error| {
+                anyhow::anyhow!(
+                    "could not save the current {0} login to {0}/{name}; nothing was switched: \
+                     {error}",
+                    self.id()
+                )
+            })?;
+            names.push(name);
+        }
+        Ok((!names.is_empty()).then(|| names.join(", ")))
+    }
+
+    /// What to do about a login whose owner is unknown. `aas load` helps only when it would store
+    /// this very login rather than one from the environment or from another place.
+    async fn way_out(&self, raw: &str, path: Option<&std::path::Path>) -> String {
+        let id = self.id();
+        if let Some(name) = self
+            .credential_env()
+            .into_iter()
+            .find(|name| std::env::var(name).is_ok_and(|value| !value.is_empty()))
+        {
+            return format!("{name} is set and hides that login from aas; unset it and try again.");
+        }
+        let loadable = self.current_credential().await.is_some_and(|live| {
+            matches!(
+                (
+                    serde_json::from_str::<serde_json::Value>(&live),
+                    serde_json::from_str::<serde_json::Value>(raw),
+                ),
+                (Ok(live), Ok(raw)) if live == raw
+            )
+        });
+        match path {
+            Some(path) if !loadable => format!(
+                "It is in {}; move that file aside to go ahead.",
+                path.display()
+            ),
+            _ => {
+                let expired =
+                    *self == Provider::Claude && claude::is_expired_at(raw, common::now_ms());
+                format!(
+                    "{}If you know it is a stored account's, keep it with: aas load {id} \
+                     <account>; otherwise: aas load {id} <new-name>",
+                    if expired {
+                        "It has expired, so its owner cannot be looked up: start `claude` once to \
+                         renew it and try again. "
+                    } else {
+                        ""
+                    }
+                )
+            }
+        }
+    }
+
     /// Make `account` the active credential for this provider (writes native store + marker).
-    pub async fn switch_to(&self, account: &str) -> anyhow::Result<()> {
+    /// Returns the account the replaced native login was saved to, when that held an older copy.
+    pub async fn switch_to(&self, account: &str) -> anyhow::Result<Option<String>> {
         let _lock = self.lifecycle_lock().await.map_err(anyhow::Error::msg)?;
+        if aas_core::secure_store::get_secret(self.id(), account).is_none()
+            && *self != Provider::Cursor
+        {
+            anyhow::bail!(
+                "No credentials stored for {}/{account}. Use 'aas load' first.",
+                self.id()
+            );
+        }
+        let saved = self.keep_native_login(account).await?;
+        self.write_native(account).await?;
+        Ok(saved)
+    }
+
+    async fn write_native(&self, account: &str) -> anyhow::Result<()> {
         match self {
             Provider::Claude => claude::switch_to(account).await,
             Provider::Codex => codex::switch_to(account).await,
@@ -419,6 +618,29 @@ mod tests {
         assert_eq!(get_adapter("antigravity"), Some(Provider::Agy)); // alias
         assert_eq!(get_adapter("openai"), None); // known target, but no local adapter
         assert_eq!(get_adapter("nope"), None);
+    }
+
+    #[test]
+    fn a_failed_claude_lookup_is_named_as_the_reason() {
+        let owner = || native_owner::Owner {
+            email: "a@example.com".into(),
+            organization: "o1".into(),
+        };
+        let account = |name: &str, secret: &str, owner| native_owner::Candidate {
+            name: name.into(),
+            secret: secret.into(),
+            owner,
+        };
+        let login = r#"{"claudeAiOauth":{"accessToken":"a","refreshToken":"r","expiresAt":1}}"#;
+        let work = account("work", login, None);
+        let home = account("home", login, Some(owner()));
+        assert!(unchecked_owner(None, std::slice::from_ref(&home)).is_some());
+        let reason = unchecked_owner(Some(&owner()), &[work, home.clone()]).unwrap();
+        assert!(
+            reason.contains("work") && !reason.contains("home"),
+            "{reason}"
+        );
+        assert_eq!(unchecked_owner(Some(&owner()), &[home]), None);
     }
 
     #[test]

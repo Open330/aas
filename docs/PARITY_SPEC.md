@@ -266,6 +266,10 @@ to safe effort tiers. Live model catalogs are fetched once per proxy process.
 - `import` without a file inspects/adopts the shared asx paths. `export --all` and
   `import <file|->` move a versioned portable bundle containing account metadata and aas-managed
   provider credentials.
+- `export --all` refuses to write to a terminal, with or without `--vault`; pipe it or use `-o`.
+- `list --debug` reports that a credential is stored, never its content.
+- `switch` saves the native login to the account that provably owns it before replacing it, and
+  refuses when no owner can be established.
 - `export --all --vault` encrypts the portable JSON using the standard age passphrase format
   (scrypt recipient and authenticated encryption). Import detects the age header automatically;
   passphrases come from a no-echo terminal prompt or short-lived `AAS_VAULT_PASSPHRASE`.

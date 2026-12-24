@@ -1009,7 +1009,7 @@ fn login_never_replaces_another_persons_account() {
         );
         (output.status.success(), text)
     };
-    let stored = |token: &str| aas("", &["list", "-d"]).1.contains(token);
+    let stored = |token: &str| aas("", &["export", "--all"]).1.contains(token);
 
     assert!(aas("alice@example.com", &["login", "codex", "work"]).0);
     let (ok, text) = aas("bob@example.com", &["login", "codex", "work"]);
@@ -1056,7 +1056,7 @@ printf '{"oauthAccount":{"emailAddress":"new@example.com"}}' > "$CLAUDE_CONFIG_D
     };
     let output = run(&["login", "claude", "fresh"]);
     assert!(output.status.success(), "{output:?}");
-    let dump = String::from_utf8(run(&["list", "-d"]).stdout).unwrap();
+    let dump = String::from_utf8(run(&["export", "--all"]).stdout).unwrap();
     assert!(dump.contains("new-sign-in"), "{dump}");
     assert!(!dump.contains("parent-session"), "{dump}");
     // The profile request failed; the email Claude recorded is used instead.
