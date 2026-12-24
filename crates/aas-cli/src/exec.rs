@@ -295,30 +295,38 @@ fn claude_long_lived_token(raw: &str) -> Option<String> {
     None
 }
 
+/// Environment variables that carry a credential, for a provider or for aas itself. A program aas
+/// starts gets the ones it needs from aas, never another account's from the surrounding session.
+pub(crate) const CREDENTIAL_ENV: &[&str] = &[
+    "AAS_AGY_TOKEN_JSON",
+    "AAS_CLAUDE_CODE_OAUTH_TOKEN",
+    "AAS_VAULT_PASSPHRASE",
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_AUTH_TOKEN",
+    "CLAUDE_CODE_OAUTH_TOKEN",
+    "OPENAI_API_KEY",
+    "OPENAI_ORG_ID",
+    "XAI_API_KEY",
+    "GROK_API_KEY",
+    "GROK_KEY",
+    "ZAI_API_KEY",
+    "ZAI_KEY",
+    "AAS_ZAI_API_KEY",
+    "KIMI_API_KEY",
+    "KIMI_KEY",
+    "MOONSHOT_API_KEY",
+    "MOONSHOT_KEY",
+    "AAS_KIMI_API_KEY",
+    "PI_AUTH_JSON",
+    // agy signs in with these ahead of its own credential.
+    "GEMINI_API_KEY",
+    "AGY_ADC_AUTH",
+    "CURSOR_ACCESS_TOKEN",
+    "AAS_PROXY_API_KEY",
+];
+
 fn scrub_inherited_credentials(env: &mut HashMap<String, String>) {
-    const KEYS: &[&str] = &[
-        "AAS_VAULT_PASSPHRASE",
-        "ANTHROPIC_API_KEY",
-        "ANTHROPIC_AUTH_TOKEN",
-        "CLAUDE_CODE_OAUTH_TOKEN",
-        "OPENAI_API_KEY",
-        "OPENAI_ORG_ID",
-        "XAI_API_KEY",
-        "GROK_API_KEY",
-        "ZAI_API_KEY",
-        "ZAI_KEY",
-        "AAS_ZAI_API_KEY",
-        "KIMI_API_KEY",
-        "KIMI_KEY",
-        "MOONSHOT_API_KEY",
-        "MOONSHOT_KEY",
-        "AAS_KIMI_API_KEY",
-        "PI_AUTH_JSON",
-        // agy signs in with these ahead of its own credential.
-        "GEMINI_API_KEY",
-        "AGY_ADC_AUTH",
-        "CURSOR_ACCESS_TOKEN",
-        "AAS_PROXY_API_KEY",
+    const TARGETS: &[&str] = &[
         "ANTHROPIC_BASE_URL",
         "OPENAI_BASE_URL",
         "CLAUDE_CONFIG_DIR",
@@ -326,7 +334,7 @@ fn scrub_inherited_credentials(env: &mut HashMap<String, String>) {
         "GROK_HOME",
         "PI_CODING_AGENT_DIR",
     ];
-    for key in KEYS {
+    for key in CREDENTIAL_ENV.iter().chain(TARGETS) {
         env.remove(*key);
     }
 }
@@ -996,6 +1004,19 @@ mod tests {
         assert!(!env.contains_key("OPENAI_API_KEY"));
         assert!(!env.contains_key("AAS_VAULT_PASSPHRASE"));
         assert!(!env.contains_key("CODEX_HOME"));
+    }
+
+    #[test]
+    fn inherited_login_tokens_and_every_provider_key_are_removed() {
+        for key in [
+            "AAS_CLAUDE_CODE_OAUTH_TOKEN",
+            "AAS_AGY_TOKEN_JSON",
+            "GROK_KEY",
+        ] {
+            let mut env = HashMap::from([(key.to_string(), "secret".to_string())]);
+            scrub_inherited_credentials(&mut env);
+            assert!(env.is_empty(), "{key} reached the agent");
+        }
     }
 
     #[test]

@@ -148,21 +148,30 @@ fn write_atomic(path: &Path, body: &str) -> std::io::Result<()> {
             .unwrap_or("config"),
         std::process::id()
     ));
+    // The config can hold MCP tokens: the copy is private from the start, takes the original's mode
+    // only once complete, and does not outlive a failure.
+    let _ = std::fs::remove_file(&tmp); // left by a killed process that had this pid
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
     {
-        let mut f = std::fs::File::create(&tmp)?;
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let result = (|| {
+        let mut f = options.open(&tmp)?;
         f.write_all(body.as_bytes())?;
         f.sync_all()?;
-    }
-    if let Ok(meta) = std::fs::metadata(path) {
-        let _ = std::fs::set_permissions(&tmp, meta.permissions());
-    }
-    match std::fs::rename(&tmp, path) {
-        Ok(()) => Ok(()),
-        Err(e) => {
-            let _ = std::fs::remove_file(&tmp);
-            Err(e)
+        drop(f);
+        if let Ok(meta) = std::fs::metadata(path) {
+            let _ = std::fs::set_permissions(&tmp, meta.permissions());
         }
+        std::fs::rename(&tmp, path)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
     }
+    result
 }
 
 /// Codex's trust label for a `[[hooks.<Event>]]` table name.
@@ -483,6 +492,39 @@ mod tests {
     use super::*;
 
     const HOOK: &str = "muxa hook codex";
+
+    #[cfg(unix)]
+    #[test]
+    fn write_atomic_keeps_the_mode_and_leaves_no_copy_behind() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("aas-hooks-write-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+
+        let fresh = dir.join("fresh.toml");
+        write_atomic(&fresh, "a = 1\n").unwrap();
+        assert_eq!(mode(&fresh), 0o600);
+
+        let existing = dir.join("existing.toml");
+        std::fs::write(&existing, "old").unwrap();
+        std::fs::set_permissions(&existing, std::fs::Permissions::from_mode(0o644)).unwrap();
+        write_atomic(&existing, "new").unwrap();
+        assert_eq!(mode(&existing), 0o644);
+        assert_eq!(std::fs::read_to_string(&existing).unwrap(), "new");
+
+        // A directory in the way makes the final rename fail.
+        let blocked = dir.join("blocked.toml");
+        std::fs::create_dir_all(blocked.join("child")).unwrap();
+        assert!(write_atomic(&blocked, "token").is_err());
+        let left: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|name| name.contains(".aas-"))
+            .collect();
+        assert!(left.is_empty(), "left behind: {left:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// The hash Codex records for the sample `SessionStart` hook.
     fn session_start_hash(command: &str) -> String {
