@@ -982,7 +982,7 @@ fn cmd_import(src: &str) -> anyhow::Result<()> {
         };
         aas_import::decrypt_bundle(&data, &passphrase)?
     } else {
-        serde_json::from_slice(&data)?
+        aas_import::parse_bundle(&data)?
     };
     if bundle.version != 1 {
         anyhow::bail!("unsupported bundle version: {}", bundle.version);

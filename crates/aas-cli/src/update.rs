@@ -275,6 +275,9 @@ async fn version(bin: &Path) -> Option<String> {
 ///
 /// agy's home variable is `$HOME` itself, which every installer needs: it is pointed back at the
 /// user's own home rather than removed.
+///
+/// Credentials go too: a session's token or an exported vault passphrase is no business of a
+/// package manager or of the install scripts it runs.
 fn scrub(cmd: &mut tokio::process::Command) {
     for provider in shim::SHIMMABLE {
         match exec::agent_home_env(provider) {
@@ -286,6 +289,9 @@ fn scrub(cmd: &mut tokio::process::Command) {
             }
             None => {}
         }
+    }
+    for key in exec::CREDENTIAL_ENV {
+        cmd.env_remove(key);
     }
     cmd.env_remove(exec::SHIM_BIN_ENV)
         .env_remove(exec::SHIM_GUARD_ENV);
@@ -492,6 +498,26 @@ mod tests {
         assert!(envs
             .iter()
             .any(|(k, v)| *k == std::ffi::OsStr::new("CODEX_HOME") && v.is_none()));
+    }
+
+    #[test]
+    fn scrub_keeps_credentials_from_the_installer() {
+        let mut cmd = tokio::process::Command::new("true");
+        scrub(&mut cmd);
+        for key in [
+            "AAS_VAULT_PASSPHRASE",
+            "AAS_CLAUDE_CODE_OAUTH_TOKEN",
+            "CLAUDE_CODE_OAUTH_TOKEN",
+            "OPENAI_API_KEY",
+            "XAI_API_KEY",
+        ] {
+            assert!(
+                cmd.as_std()
+                    .get_envs()
+                    .any(|(k, v)| k == std::ffi::OsStr::new(key) && v.is_none()),
+                "{key} reaches the installer"
+            );
+        }
     }
 
     #[test]

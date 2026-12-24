@@ -154,6 +154,19 @@ pub fn record_rate_limit(key: &str, server_hint_ms: i64) -> i64 {
     record_at(key, server_hint_ms, now_ms())
 }
 
+/// Note that `key` is about to be probed, leaving its gate where it is. Fails when that cannot be
+/// saved; the caller must then not probe, or nothing would hold back the next one.
+pub fn record_probe(key: &str) -> io::Result<()> {
+    with_lock(true, || {
+        let mut file = load_unlocked();
+        if let Some(entry) = file.entries.get_mut(key) {
+            entry.recorded_at_ms = Some(now_ms());
+            store_unlocked(&file)?;
+        }
+        Ok(())
+    })
+}
+
 /// When a probe may look past the gate. Legacy entries have no observation time and can be
 /// rechecked at once; the recheck records one.
 fn recheck_at(entry: Entry, interval_ms: i64) -> i64 {
