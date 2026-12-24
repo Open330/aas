@@ -244,7 +244,10 @@ mod tests {
 
     #[test]
     fn a_malformed_bundle_error_does_not_quote_its_contents() {
-        let error = parse_bundle(br#"{"version":1,"accounts":"sk-secret-value"}"#).unwrap_err();
+        // `Bundle` has no `Debug` on purpose: it would make credentials printable.
+        let error = parse_bundle(br#"{"version":1,"accounts":"sk-secret-value"}"#)
+            .err()
+            .unwrap();
         let text = format!("{error:#}");
         assert!(!text.contains("sk-secret-value"), "{text}");
         assert!(text.contains("line 1"), "{text}");
