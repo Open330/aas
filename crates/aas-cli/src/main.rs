@@ -993,7 +993,7 @@ fn cmd_import(src: &str) -> anyhow::Result<()> {
         };
         aas_import::decrypt_bundle(&data, &passphrase)?
     } else {
-        serde_json::from_slice(&data)?
+        aas_import::parse_bundle(&data)?
     };
     if bundle.version != 1 {
         anyhow::bail!("unsupported bundle version: {}", bundle.version);
@@ -1044,6 +1044,7 @@ async fn cmd_load(
             .collect(),
     };
     let mut loaded_any = false;
+    let mut refused_any = false;
     for (prov, explicit) in targets {
         let Some(adapter) = get_adapter(&prov) else {
             if provider.is_some() {
@@ -1061,9 +1062,22 @@ async fn cmd_load(
             }
             continue;
         };
-        let live = adapter.current_credential().await;
-        if provider.is_none() && live.is_none() {
-            continue;
+        let live = adapter.loadable_credential().await;
+        // A scan snapshots sign-ins; a Grok key in the environment is loaded only when asked for.
+        if provider.is_none() {
+            let signed_in = adapter.current_credential().await;
+            if signed_in.is_none() {
+                continue;
+            }
+            if signed_in != live {
+                ui::warn(format!(
+                    "skipped {0}: a key in the environment hides its sign-in. Load the key by name \
+                     (aas load {0} <name>), or unset it to load the sign-in",
+                    adapter.id()
+                ));
+                refused_any = true;
+                continue;
+            }
         }
         let email = adapter.current_email().await;
         let existing = if let Some(email) = email.as_ref() {
@@ -1082,6 +1096,26 @@ async fn cmd_load(
             .unwrap_or_else(|| {
                 aas_core::naming::derive_account_name(email.as_deref(), adapter.id())
             });
+        // Also covers a derived name: `me@one.example` and `me@two.example` share one.
+        let refusal =
+            login::reject_other_identity(adapter, &final_name, async { email.clone() }, "load")
+                .await
+                .and_then(|()| {
+                    login::reject_unknown_identity(
+                        adapter,
+                        &final_name,
+                        email.as_deref(),
+                        live.as_deref(),
+                    )
+                });
+        if let Err(error) = refusal {
+            if provider.is_some() {
+                return Err(error);
+            }
+            ui::warn(error);
+            refused_any = true;
+            continue;
+        }
         match adapter.load_current(&final_name, None).await {
             Ok(()) => {
                 store.set_profile_type(adapter.id(), &final_name, ProfileType::System)?;
@@ -1095,7 +1129,7 @@ async fn cmd_load(
             }
         }
     }
-    if provider.is_none() && !loaded_any {
+    if provider.is_none() && !loaded_any && !refused_any {
         ui::warn("No configured agents found to load.");
     }
     Ok(())

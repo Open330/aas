@@ -212,6 +212,20 @@ fn set_0600(p: &Path) {
 #[cfg(not(unix))]
 fn set_0600(_p: &Path) {}
 
+/// Why a system profile cannot run. The CLI renews its own login, and a renewed login no longer
+/// equals the stored one: `aas switch` would then overwrite its only working copy.
+fn not_current_message(provider: &str, account: &str, signed_in: bool) -> String {
+    let base = format!(
+        "{provider}/{account} is a system profile but is not current in system. Run: aas switch {account}"
+    );
+    if !signed_in {
+        return base;
+    }
+    format!(
+        "{base}\nThat replaces the {provider} login on this machine. If that login is {account}, renewed since, keep it with: aas load {provider} {account}"
+    )
+}
+
 fn seed_agent_home(provider_key: &str, dir: &Path) {
     if provider_key == "agy" {
         seed_agy_onboarding(dir);
@@ -221,7 +235,13 @@ fn seed_agent_home(provider_key: &str, dir: &Path) {
         return;
     }
     let p = dir.join(".claude.json");
-    if let Some(seeded) = claude_onboarding_seed(std::fs::read_to_string(&p).ok().as_deref()) {
+    let current = match std::fs::read_to_string(&p) {
+        Ok(text) => Some(text),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        // The file is there but unreadable: replacing it would lose the real config.
+        Err(_) => return,
+    };
+    if let Some(seeded) = claude_onboarding_seed(current.as_deref()) {
         let _ = secure_store::write_restricted_file(&p, &seeded);
     }
 }
@@ -295,30 +315,38 @@ fn claude_long_lived_token(raw: &str) -> Option<String> {
     None
 }
 
+/// Environment variables that carry a credential, for a provider or for aas itself. A program aas
+/// starts gets the ones it needs from aas, never another account's from the surrounding session.
+pub(crate) const CREDENTIAL_ENV: &[&str] = &[
+    "AAS_AGY_TOKEN_JSON",
+    "AAS_CLAUDE_CODE_OAUTH_TOKEN",
+    "AAS_VAULT_PASSPHRASE",
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_AUTH_TOKEN",
+    "CLAUDE_CODE_OAUTH_TOKEN",
+    "OPENAI_API_KEY",
+    "OPENAI_ORG_ID",
+    "XAI_API_KEY",
+    "GROK_API_KEY",
+    "GROK_KEY",
+    "ZAI_API_KEY",
+    "ZAI_KEY",
+    "AAS_ZAI_API_KEY",
+    "KIMI_API_KEY",
+    "KIMI_KEY",
+    "MOONSHOT_API_KEY",
+    "MOONSHOT_KEY",
+    "AAS_KIMI_API_KEY",
+    "PI_AUTH_JSON",
+    // agy signs in with these ahead of its own credential.
+    "GEMINI_API_KEY",
+    "AGY_ADC_AUTH",
+    "CURSOR_ACCESS_TOKEN",
+    "AAS_PROXY_API_KEY",
+];
+
 fn scrub_inherited_credentials(env: &mut HashMap<String, String>) {
-    const KEYS: &[&str] = &[
-        "AAS_VAULT_PASSPHRASE",
-        "ANTHROPIC_API_KEY",
-        "ANTHROPIC_AUTH_TOKEN",
-        "CLAUDE_CODE_OAUTH_TOKEN",
-        "OPENAI_API_KEY",
-        "OPENAI_ORG_ID",
-        "XAI_API_KEY",
-        "GROK_API_KEY",
-        "ZAI_API_KEY",
-        "ZAI_KEY",
-        "AAS_ZAI_API_KEY",
-        "KIMI_API_KEY",
-        "KIMI_KEY",
-        "MOONSHOT_API_KEY",
-        "MOONSHOT_KEY",
-        "AAS_KIMI_API_KEY",
-        "PI_AUTH_JSON",
-        // agy signs in with these ahead of its own credential.
-        "GEMINI_API_KEY",
-        "AGY_ADC_AUTH",
-        "CURSOR_ACCESS_TOKEN",
-        "AAS_PROXY_API_KEY",
+    const TARGETS: &[&str] = &[
         "ANTHROPIC_BASE_URL",
         "OPENAI_BASE_URL",
         "CLAUDE_CONFIG_DIR",
@@ -326,7 +354,7 @@ fn scrub_inherited_credentials(env: &mut HashMap<String, String>) {
         "GROK_HOME",
         "PI_CODING_AGENT_DIR",
     ];
-    for key in KEYS {
+    for key in CREDENTIAL_ENV.iter().chain(TARGETS) {
         env.remove(*key);
     }
 }
@@ -675,9 +703,11 @@ pub async fn cmd_exec(store: &AccountStore, name: &str, rest: &[String]) -> anyh
                     .as_deref()
                     .is_some_and(|live| same_credential(&profile_provider, stored, live))
             {
-                anyhow::bail!(
-                    "{profile_provider}/{account_name} is a system profile but is not current in system. Run: aas switch {account_name}"
-                );
+                anyhow::bail!(not_current_message(
+                    &profile_provider,
+                    &account_name,
+                    live.is_some()
+                ));
             }
             // The native copy of the same login was renewed in place: keep the stored one level
             // with it, so a later `aas switch` does not write the older token back.
@@ -1032,6 +1062,19 @@ mod tests {
     }
 
     #[test]
+    fn inherited_login_tokens_and_every_provider_key_are_removed() {
+        for key in [
+            "AAS_CLAUDE_CODE_OAUTH_TOKEN",
+            "AAS_AGY_TOKEN_JSON",
+            "GROK_KEY",
+        ] {
+            let mut env = HashMap::from([(key.to_string(), "secret".to_string())]);
+            scrub_inherited_credentials(&mut env);
+            assert!(env.is_empty(), "{key} reached the agent");
+        }
+    }
+
+    #[test]
     fn shim_handoff_is_used_only_for_the_agent_it_names() {
         let dir = std::env::temp_dir().join(format!("aas-exec-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -1054,7 +1097,31 @@ mod tests {
 
 #[cfg(test)]
 mod claude_onboarding_seed_tests {
-    use super::claude_onboarding_seed;
+    use super::{claude_onboarding_seed, not_current_message, seed_agent_home};
+
+    #[test]
+    fn a_renewed_native_login_is_not_only_told_to_switch() {
+        assert!(not_current_message("codex", "work", true).contains("aas load codex work"));
+        assert!(!not_current_message("codex", "work", false).contains("aas load"));
+    }
+
+    #[test]
+    fn an_unreadable_config_is_not_replaced() {
+        let dir = std::env::temp_dir().join(format!("aas-seed-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let config = dir.join(".claude.json");
+        let bytes = b"{\"projects\":\"\xff\"}";
+        std::fs::write(&config, bytes).unwrap();
+        seed_agent_home("claude", &dir);
+        assert_eq!(std::fs::read(&config).unwrap(), bytes);
+
+        std::fs::remove_file(&config).unwrap();
+        seed_agent_home("claude", &dir);
+        assert!(std::fs::read_to_string(&config)
+            .unwrap()
+            .contains("hasCompletedOnboarding"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn a_seeded_config_is_not_rewritten() {

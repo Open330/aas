@@ -132,6 +132,15 @@ impl Provider {
         }
     }
 
+    /// The credential `load_current` would store. For Grok that can be a key in the environment,
+    /// which `current_credential` leaves out.
+    pub async fn loadable_credential(&self) -> Option<String> {
+        match self {
+            Provider::Grok => key_adapter::loadable_credential("grok").await,
+            _ => self.current_credential().await,
+        }
+    }
+
     /// The credential the provider's *native* store holds, ignoring an ambient environment
     /// override.
     ///
@@ -152,6 +161,18 @@ impl Provider {
         match self {
             Provider::Agy => agy::same_login(stored, live),
             _ => stored == live,
+        }
+    }
+
+    /// Variables that supply this provider's credential from the environment, ahead of whatever its
+    /// native store holds.
+    pub fn credential_env(&self) -> Vec<String> {
+        match self {
+            Provider::Claude => vec!["CLAUDE_CODE_OAUTH_TOKEN".to_string()],
+            Provider::Grok | Provider::Zai | Provider::Kimi => {
+                key_adapter::env_key_names(self.id())
+            }
+            Provider::Codex | Provider::Cursor | Provider::Pi | Provider::Agy => Vec::new(),
         }
     }
 
@@ -438,6 +459,28 @@ mod tests {
         assert!(Provider::Grok.endpoints().is_empty());
         let kimi: Vec<&str> = Provider::Kimi.endpoints().iter().map(|e| e.id).collect();
         assert_eq!(kimi, ["moonshot-ai", "kimi-code", "moonshot-cn"]);
+    }
+
+    #[test]
+    fn credential_env_lists_every_name_a_key_is_read_from() {
+        assert_eq!(
+            Provider::Claude.credential_env(),
+            ["CLAUDE_CODE_OAUTH_TOKEN"]
+        );
+        assert_eq!(
+            Provider::Grok.credential_env(),
+            ["GROK_API_KEY", "GROK_KEY", "XAI_API_KEY"]
+        );
+        assert_eq!(
+            Provider::Kimi.credential_env(),
+            [
+                "KIMI_API_KEY",
+                "KIMI_KEY",
+                "MOONSHOT_API_KEY",
+                "MOONSHOT_KEY"
+            ]
+        );
+        assert!(Provider::Codex.credential_env().is_empty());
     }
 
     #[test]

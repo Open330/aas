@@ -71,6 +71,9 @@ struct FetchedUsage {
 /// windows run for hours, so a day-old reading still says roughly where an account stands.
 pub const STALE_MAX_AGE_MS: i64 = 24 * 60 * 60 * 1000;
 
+/// Below `aas exec <provider>`'s four-second limit for ranking accounts.
+const AUTOMATIC_RECHECK_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(2500);
+
 fn cache_key(provider: Provider, account: &str) -> String {
     format!("{}/{account}", provider.id())
 }
@@ -175,14 +178,19 @@ fn recheck_command(provider: Provider, account: &str) -> String {
     format!("aas usage {target} --fresh")
 }
 
+/// When an automatic caller asks the provider about a gated `key` again. `None` without a gate.
+fn next_attempt(key: &str, probed: bool) -> Option<i64> {
+    if probed {
+        aas_core::backoff::next_automatic_recheck(key)
+    } else {
+        aas_core::backoff::rate_limited_until(key)
+    }
+}
+
 fn deferred_usage(key: &str, provider: Provider, account: &str, until: i64) -> FetchedUsage {
     // Only a probe can look past the gate; for any other account --fresh would wait as well.
     let probed = is_probed(provider, account);
-    let next = probed
-        .then(|| aas_core::backoff::next_automatic_recheck(key))
-        .flatten()
-        .unwrap_or(until);
-    let mut message = backoff_message(next);
+    let mut message = backoff_message(next_attempt(key, probed).unwrap_or(until));
     if probed && aas_core::backoff::ready_for_recheck(key, EXPLICIT_RECHECK_MS) {
         message.push_str(&format!(" Now: {}", recheck_command(provider, account)));
     }
@@ -247,13 +255,21 @@ fn cached_failure(
     if !entry.is_fresh(now_ms(), &fingerprint) {
         return None;
     }
-    let remaining =
-        ((entry.observed_at_ms + usage_cache::FAILURE_MAX_AGE_MS - now_ms()) / 1000).max(0);
+    let expires = entry.observed_at_ms + usage_cache::FAILURE_MAX_AGE_MS;
     let mut fetched = usage_failure(&key, entry.usage, requested_at_ms);
     fetched.cached = true;
-    fetched.usage.notes.push(format!(
-        "cached failure; retry in {remaining}s, or use --fresh"
-    ));
+    // Behind a gate the failure's own expiry changes nothing, and --fresh waits as well.
+    let note = match next_attempt(&key, is_probed(provider, account)) {
+        Some(next) => format!(
+            "cached failure; retry in {}",
+            retry_wait(next.max(expires) - now_ms())
+        ),
+        None => format!(
+            "cached failure; retry in {}s, or use --fresh",
+            ((expires - now_ms()) / 1000).max(0)
+        ),
+    };
+    fetched.usage.notes.push(note);
     Some(fetched)
 }
 
@@ -278,13 +294,25 @@ async fn fetch_account(provider: Provider, account: &str, mode: UsageCacheMode) 
 
     // A live gate holds everyone back except a long-lived probe that is due again: an inference
     // cooldown is not proof that quota headers are unavailable, or that the quota is still used up.
-    if let Some(until) = aas_core::backoff::rate_limited_until(&key) {
+    let gate = aas_core::backoff::rate_limited_until(&key);
+    if let Some(until) = gate {
         if !can_recheck_probe(provider, account, mode, &key) {
             return deferred_usage(&key, provider, account, until);
         }
     }
 
-    let _fetch_lock = match acquire_lock("usage", &key).await {
+    // An automatic recheck could have been answered from the last reading, so neither the wait for
+    // another process's request nor its own may hold up the accounts beside it, or make
+    // `aas exec <provider>` time out.
+    let deadline = tokio::time::Instant::now() + AUTOMATIC_RECHECK_TIMEOUT;
+    let lock = match gate.filter(|_| mode == UsageCacheMode::PreferCache) {
+        Some(until) => match tokio::time::timeout_at(deadline, acquire_lock("usage", &key)).await {
+            Ok(lock) => lock,
+            Err(_) => return deferred_usage(&key, provider, account, until),
+        },
+        None => acquire_lock("usage", &key).await,
+    };
+    let _fetch_lock = match lock {
         Ok(lock) => lock,
         Err(error) => {
             return failure_with_cache(
@@ -312,9 +340,11 @@ async fn fetch_account(provider: Provider, account: &str, mode: UsageCacheMode) 
     let mut recheck_probe = false;
     if let Some(until) = aas_core::backoff::rate_limited_until(&key) {
         if can_recheck_probe(provider, account, mode, &key) {
-            // Serialize the recheck across CLI/UI processes. Record a minimum gate before
-            // sending, so network failures cannot cause an unbounded retry loop.
-            aas_core::backoff::record_rate_limit(&key, until.saturating_sub(now_ms()));
+            // Serialize the recheck across CLI/UI processes. Record it before sending, so network
+            // failures cannot cause an unbounded retry loop; if that fails, do not send.
+            if aas_core::backoff::record_probe(&key).is_err() {
+                return deferred_usage(&key, provider, account, until);
+            }
             recheck_probe = true;
         } else {
             return deferred_usage(&key, provider, account, until);
@@ -345,7 +375,18 @@ async fn fetch_account(provider: Provider, account: &str, mode: UsageCacheMode) 
     let raw = aas_core::secure_store::get_secret(provider.id(), account);
     let fingerprint = usage_cache::credential_fingerprint(raw.as_deref());
     let mut usage = if recheck_probe {
-        crate::claude::usage_recheck(account).await
+        let recheck = crate::claude::usage_recheck(account);
+        if mode == UsageCacheMode::Refresh {
+            recheck.await
+        } else {
+            match tokio::time::timeout_at(deadline, recheck).await {
+                Ok(usage) => usage,
+                Err(_) => {
+                    let until = aas_core::backoff::rate_limited_until(&key).unwrap_or_else(now_ms);
+                    return deferred_usage(&key, provider, account, until);
+                }
+            }
+        }
     } else {
         provider.usage(account).await
     };

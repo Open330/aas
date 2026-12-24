@@ -63,14 +63,28 @@ fn prompt_secret(msg: &str) -> anyhow::Result<String> {
     Ok(rpassword::prompt_password(msg)?.trim().to_string())
 }
 
+/// Run the provider's own CLI against `home`, or against its system install when `home` is `None`.
+///
+/// Neither the shim nor an enclosing `aas exec` session may redirect it: both would point it at
+/// another account's profile, and the sign-in would replace that account's credential.
 fn run_native(
     cmd: &[String],
-    env: Option<(&str, &Path)>,
+    home_var: Option<&str>,
+    home: Option<&Path>,
 ) -> anyhow::Result<std::process::ExitStatus> {
     let mut c = Command::new(platform::native_agent_program(&cmd[0]));
     c.args(&cmd[1..]);
-    if let Some((k, v)) = env {
-        c.env(k, v);
+    // A shim found on PATH runs the real CLI instead of re-entering `aas exec <active>`.
+    c.env(crate::exec::SHIM_GUARD_ENV, "1");
+    match (home_var, home) {
+        (Some(var), Some(dir)) => {
+            c.env(var, dir);
+        }
+        // A home the user chose themselves is their system install and stays.
+        (Some(var), None) if platform::inherits_managed_home(var) => {
+            c.env_remove(var);
+        }
+        _ => {}
     }
     // stdio inherited by default → interactive login works.
     let status = c.status()?;
@@ -165,22 +179,66 @@ async fn stop_agy(child: &mut tokio::process::Child) {
 /// Refuse to store a sign-in that belongs to someone other than the account it is meant for. The
 /// browser signs in whoever is logged in there, and storing that would silently replace the only
 /// copy of the account's own credential.
-async fn reject_other_identity(provider: Provider, target: &str) -> anyhow::Result<()> {
+///
+/// `signed_in` yields the live sign-in's email, asked for only when there is one to compare it
+/// with, and `command` is the aas command that would store it. Without both emails the sign-in is
+/// accepted.
+pub(crate) async fn reject_other_identity(
+    provider: Provider,
+    target: &str,
+    signed_in: impl std::future::Future<Output = Option<String>>,
+    command: &str,
+) -> anyhow::Result<()> {
     let recorded = AccountStore::open_default()
         .get(provider.id(), target)?
         .and_then(|account| account.email);
     let Some(recorded) = recorded else {
         return Ok(());
     };
-    match provider.current_email().await {
+    match signed_in.await {
         Some(email) if !email.eq_ignore_ascii_case(&recorded) => anyhow::bail!(
             "signed in as {email}, but {target} belongs to {recorded}; {target} was left as it was. \
-             Sign in as {recorded}, or store this one under its own name: aas login {} <new-name>. \
+             Sign in as {recorded}, or store this one under its own name: aas {command} {} <new-name>. \
              To hand {target} over to {email}, run `aas email {target} {email}` first.",
             provider.id()
         ),
         _ => Ok(()),
     }
+}
+
+/// Refuse to load a credential nobody can put a name to over an account known to be someone's.
+/// Claude's owner is looked up over the network, which a long-lived token cannot do, and a Grok key
+/// in the environment has none. `live` is the credential the load would store.
+/// The other providers either name the owner in the credential or never can.
+pub(crate) fn reject_unknown_identity(
+    provider: Provider,
+    target: &str,
+    email: Option<&str>,
+    live: Option<&str>,
+) -> anyhow::Result<()> {
+    if email.is_some() || !matches!(provider, Provider::Claude | Provider::Grok) {
+        return Ok(());
+    }
+    let recorded = AccountStore::open_default()
+        .get(provider.id(), target)?
+        .and_then(|account| account.email);
+    let (Some(recorded), Some(live)) = (recorded, live) else {
+        return Ok(());
+    };
+    let stored = aas_core::secure_store::get_secret(provider.id(), target);
+    if stored.is_none_or(|stored| provider.same_credential(&stored, live)) {
+        return Ok(());
+    }
+    let long_lived = provider == Provider::Claude
+        && serde_json::from_str::<serde_json::Value>(live)
+            .is_ok_and(|live| live["type"] == "claude-code-oauth-token");
+    anyhow::bail!(
+        "could not tell whose {0} credential this is, and {target} belongs to {recorded}; {target} \
+         was left as it was. Store this one under its own name: aas load {0} <new-name>. To renew \
+         {target} instead, run: aas login {0} {target}{1}",
+        provider.id(),
+        if long_lived { " --long-lived" } else { "" }
+    )
 }
 
 async fn login_in_home(
@@ -192,11 +250,11 @@ async fn login_in_home(
     let key = normalize_provider_key(provider.id());
     let env_var = home_env_var(&key);
     let cmd = build_login_command(provider, device_auth)?;
-    if provider == Provider::Claude {
-        // `aas exec` hands a long-lived account to its session through this variable, so a shell
-        // opened there still carries it. Left set, it outranks the login that is about to happen
-        // and the session's own token would be stored under `target` instead.
-        std::env::remove_var("CLAUDE_CODE_OAUTH_TOKEN");
+    // A shell may still carry another credential: `aas exec` hands a long-lived Claude account to
+    // its session through a variable, and `aas export` does the same with a Grok key. Left set, it
+    // outranks the login that is about to happen and would be stored under `target` instead.
+    for name in provider.credential_env() {
+        std::env::remove_var(name);
     }
 
     let env = match (home, env_var) {
@@ -220,7 +278,7 @@ async fn login_in_home(
         } else {
             ui::hint("a browser will open — finish the sign-in there");
         }
-        let status = run_native(&cmd, env)?;
+        let status = run_native(&cmd, env_var, home)?;
         if !status.success() {
             let message = match status.code() {
                 Some(code) => format!("native login exited with code {code}"),
@@ -236,7 +294,8 @@ async fn login_in_home(
     if let Some((ev, home)) = env {
         platform::set_home_override(ev, home);
     }
-    let res = match reject_other_identity(provider, target).await {
+    let res = match reject_other_identity(provider, target, provider.current_email(), "login").await
+    {
         Ok(()) => provider.load_current(target, None).await,
         Err(error) => Err(error),
     };
@@ -282,7 +341,7 @@ pub async fn run_login_flow(
         ui::step(format!(
             "Setting up a long-lived token for claude as \"{target}\""
         ));
-        let status = run_native(&cmd, None)?;
+        let status = run_native(&cmd, home_env_var(&key), None)?;
         if !status.success() {
             let message = match status.code() {
                 Some(code) => format!("setup-token exited with code {code}"),

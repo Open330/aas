@@ -27,6 +27,25 @@ All notable user-facing changes are recorded here. The format follows
   person silently overwrote the named account's credential, and every login without a name
   overwrote the same `personal.<provider>` account. Both are now refused and the stored credential
   is kept; `aas email <name> <address>` hands a name over on purpose.
+- `aas export <name>` also unsets the variables another account's export may have set, and a
+  home variable left by an earlier export or `aas exec`. After exporting a long-lived Claude
+  account, exporting another one left the first token in the shell, and Claude kept using it. A home
+  variable you set yourself and other providers' variables stay.
+- `aas login grok <name>` with `XAI_API_KEY`, `GROK_API_KEY` or `GROK_KEY` in the shell stores the new
+  sign-in. It stored that key instead and dropped the sign-in. `aas load grok` still loads the key,
+  but no longer records the email of the separate login in Grok's own file for it.
+- `aas load` no longer replaces an account with someone else's. Loading under the name of an account
+  that belongs to another person, or without a name when `me@one.example` and `me@two.example` both
+  come out as `me.<provider>`, overwrote the stored credential. Both are now refused; load it under
+  a new name, or hand the name over with `aas email <name> <address>` first.
+  For Claude and Grok it also refuses to replace a different credential of an account with a known
+  email when it cannot tell whose the new one is (offline, a long-lived Claude token, or a Grok key in the
+  environment).
+- `aas login` for a system account no longer signs in over another account. Run from inside an
+  `aas exec` session, or with the shim first on `PATH`, the native CLI was pointed at the session's
+  or the active account's profile: the sign-in replaced that account's credential, and the old
+  system login was stored under the name you gave. A `CODEX_HOME` (or the like) you set yourself is
+  still used.
 - `aas login claude <name>` run from inside a session aas started with a long-lived token stored
   that session's token under the new name and dropped the actual sign-in.
 - A Claude login whose profile request fails takes the email from Claude's own record of the
@@ -52,7 +71,9 @@ All notable user-facing changes are recorded here. The format follows
 - A Claude long-lived token account that hit a 429 is measured again once an hour instead of only
   when `Retry-After` ends, which can be days after its quota came back. Until then automatic account
   selection skipped it and `aas usage` kept its last reading. Each check is one tiny inference
-  request on that account. Other accounts still wait for `Retry-After`.
+  request on that account. Other accounts still wait for `Retry-After`. A check that hangs is given up
+  after 2.5 seconds, one answered without `Retry-After` does not shorten the wait, and one that finds
+  the token rejected says so instead of "rate limited".
 - aas-bar shows resets more than a day away in days (`3d 5h` instead of `77h 10m`).
 - Automatic account selection and `aas candidates` no longer skip an account as `quota_exhausted`
   because of a cached 100% from a window that has reset since. The `aas exec <provider>` pick line
@@ -76,6 +97,25 @@ All notable user-facing changes are recorded here. The format follows
 - A Z.AI or Kimi key the provider rejects (401 or 403) no longer keeps showing the last cached usage
   behind the error. The error text now names the status as `HTTP 401`, as for other providers.
 - A Grok account with a monthly limit of 0 is no longer shown as `100% used`.
+- Renewing a Grok account's token no longer signs the native Grok CLI in as that account. After
+  `aas switch`, a plain `aas usage` could replace the active login with another account's, and a
+  failed native write put the already spent refresh token back in the vault.
+- `aas refresh` on a Grok account no longer opens a login because of a network error, a rate limit
+  or a server fault.
+- Renewing a Claude token keeps the rest of the credential document, such as MCP server logins,
+  instead of saving only the sign-in.
+- `aas exec` on a system account whose login the CLI has renewed also names `aas load`, which keeps
+  the renewed login. It only suggested `aas switch`, which overwrites it with the older one.
+- `aas refresh` no longer opens a login for an isolated Claude account that a running session renewed
+  at the same moment.
+- Starting Claude no longer replaces a profile's `.claude.json` that exists but cannot be read.
+- `aas update` no longer hands the shell's tokens and vault passphrase to package managers and
+  installers, and agents no longer inherit `AAS_CLAUDE_CODE_OAUTH_TOKEN`, `AAS_AGY_TOKEN_JSON` or
+  `GROK_KEY`.
+- The temporary copy made while rewriting a Codex `config.toml`, which can hold MCP tokens, is
+  private from the start and is removed when the write fails.
+- `aas import` no longer quotes a malformed bundle's contents, which can be a credential, in its
+  error.
 
 ## [0.2.12] - 2026-12-10
 

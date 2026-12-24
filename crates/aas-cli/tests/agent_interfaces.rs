@@ -27,8 +27,63 @@ impl Fixture {
             .env_remove("CODEX_HOME")
             .env_remove("CLAUDE_CONFIG_DIR")
             .env_remove("GROK_HOME")
-            .env_remove("PI_CODING_AGENT_DIR");
+            .env_remove("PI_CODING_AGENT_DIR")
+            // Run from inside an aas session, these would lead back to the real home and accounts.
+            .env_remove("AAS_REAL_HOME")
+            .env_remove("AAS_SHIM")
+            .env_remove("AAS_SHIM_BIN")
+            .env_remove("CLAUDE_CODE_OAUTH_TOKEN")
+            .env_remove("XAI_API_KEY")
+            .env_remove("GROK_API_KEY")
+            .env_remove("GROK_KEY")
+            .env_remove("ZAI_API_KEY")
+            .env_remove("ZAI_KEY")
+            .env_remove("KIMI_API_KEY")
+            .env_remove("KIMI_KEY")
+            .env_remove("MOONSHOT_API_KEY")
+            .env_remove("MOONSHOT_KEY");
         cmd
+    }
+    /// Add accounts, each with a synthetic `credential`.
+    #[cfg(unix)]
+    fn import(&self, accounts: Value) {
+        use std::io::Write;
+        use std::process::Stdio;
+        let mut child = self
+            .command()
+            .args(["import", "-"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(
+                json!({"version":1,"accounts":accounts})
+                    .to_string()
+                    .as_bytes(),
+            )
+            .unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+    }
+    /// The credential stored for `name`, or an empty string.
+    #[cfg(unix)]
+    fn credential(&self, name: &str) -> String {
+        let output = self.command().args(["export", "--all"]).output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let bundle: Value = serde_json::from_slice(&output.stdout).unwrap();
+        bundle["accounts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|account| account["name"] == name)
+            .and_then(|account| account["credential"].as_str())
+            .unwrap_or_default()
+            .to_string()
     }
 }
 impl Drop for Fixture {
@@ -205,6 +260,89 @@ fn a_long_lived_account_held_by_a_429_is_measured_again_hourly() {
     std::fs::write(&cache, saved.to_string()).unwrap();
     run(&["usage", "claude", "--json"], "");
     assert_eq!(requests.load(Ordering::SeqCst), 1);
+}
+
+/// A probe that hangs must not make `aas exec <provider>` time out and ignore the account beside it.
+#[test]
+fn a_hanging_recheck_does_not_hold_up_the_other_accounts() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let proxy = format!("http://{}", listener.local_addr().unwrap());
+    let requests = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let seen = requests.clone();
+    std::thread::spawn(move || {
+        // Accept and never answer.
+        let mut held = Vec::new();
+        for stream in listener.incoming() {
+            seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            held.push(stream);
+        }
+    });
+    let fixture = Fixture::new();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+    const DAY: i64 = 86_400_000;
+    let run = |args: &[&str], input: &str| {
+        use std::io::Write;
+        let mut command = fixture.command();
+        for name in ["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"] {
+            command.env(name, &proxy);
+        }
+        let mut child = command
+            .env_remove("NO_PROXY")
+            .env_remove("no_proxy")
+            .args(args)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        stdin.write_all(input.as_bytes()).unwrap();
+        drop(stdin);
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let account = |name: &str| json!({"provider":"claude","name":name,"addedAt":"2026-01-01T00:00:00Z","profileType":"isolated","credential":r#"{"type":"claude-code-oauth-token","token":"synthetic-token"}"#});
+    run(
+        &["import", "-"],
+        &json!({"version":1,"accounts":[account("held"),account("ready")]}).to_string(),
+    );
+    let reading = |used: f64, age: i64| json!({"fetchedAtMs":now - age,"usage":{"headline":"long-lived token","plan":null,"meters":[{"label":"7d","used_pct":used,"reset_ms":now + 3 * DAY}],"notes":[],"error":null}});
+    std::fs::write(
+        fixture.0.join("usage-cache.json"),
+        json!({"version":1,"entries":{"claude/held":reading(100.0, DAY),"claude/ready":reading(10.0, 1_000)}}).to_string(),
+    )
+    .unwrap();
+    std::fs::write(
+        fixture.0.join("usage-backoff.json"),
+        json!({"version":2,"entries":{"claude/held":{"until_ms":now + 3 * DAY,"recorded_at_ms":now - DAY}}}).to_string(),
+    )
+    .unwrap();
+
+    let ranked: Value =
+        serde_json::from_str(&run(&["candidates", "--provider", "claude", "--json"], "")).unwrap();
+    let accounts = ranked["accounts"].as_array().unwrap();
+    assert_eq!(accounts[0]["name"], "ready", "{ranked}");
+    assert_eq!(accounts[0]["eligible"], true, "{ranked}");
+    // Cut off after its 2.5 s rather than reqwest's 20: the last reading, not an HTTP error.
+    assert_eq!(accounts[1]["reason"], "usage_rate_limited", "{ranked}");
+    assert_eq!(accounts[1]["uncertain"], true, "{ranked}");
+    let usage: Value = serde_json::from_str(&run(&["usage", "claude", "--json"], "")).unwrap();
+    for account in usage["accounts"].as_array().unwrap() {
+        assert!(account["error"].is_null(), "{account}");
+    }
+    // The probe that was cut off was sent, and counts as this hour's attempt.
+    assert_eq!(requests.load(std::sync::atomic::Ordering::SeqCst), 1);
+    let gates: Value = serde_json::from_str(
+        &std::fs::read_to_string(fixture.0.join("usage-backoff.json")).unwrap(),
+    )
+    .unwrap();
+    let held = &gates["entries"]["claude/held"];
+    assert!(held["recorded_at_ms"].as_i64().unwrap() >= now, "{gates}");
+    assert_eq!(held["until_ms"], now + 3 * DAY, "{gates}");
 }
 
 #[test]
@@ -947,4 +1085,303 @@ fn email_command_records_what_a_login_could_not() {
     assert!(String::from_utf8_lossy(&list.stdout).contains("me@example.com"));
     assert!(run(&["email", "primary", "--clear"]).status.success());
     assert!(!run(&["email", "primary"]).status.success());
+}
+
+/// Signing in to a system account from inside another account's session, or through the shim,
+/// reaches the system install and leaves the other account alone.
+#[cfg(unix)]
+#[test]
+fn system_login_never_lands_in_another_accounts_profile() {
+    let fixture = Fixture::new();
+    let bin = fake_cli(
+        &fixture,
+        "codex",
+        r#"printf '{"email":"main@example.com","tokens":{"access_token":"%s"}}' "$TOKEN" > "${CODEX_HOME:-$HOME/.codex}/auth.json""#,
+    );
+    fixture.import(json!([
+        {"provider":"codex","name":"alice","addedAt":"2026-01-01T00:00:00Z","profileType":"isolated",
+         "credential":r#"{"tokens":{"access_token":"token-alice"}}"#},
+        {"provider":"codex","name":"main","addedAt":"2026-01-01T00:00:00Z","profileType":"system",
+         "credential":r#"{"tokens":{"access_token":"token-main"}}"#},
+    ]));
+    let system_home = fixture.0.join("home/.codex");
+    std::fs::create_dir_all(&system_home).unwrap();
+    std::fs::write(
+        system_home.join("auth.json"),
+        r#"{"tokens":{"access_token":"token-old-system"}}"#,
+    )
+    .unwrap();
+    let login = |path: &PathBuf, codex_home: Option<&PathBuf>, token: &str| {
+        let mut command = fixture.command();
+        command.env("PATH", path).env("TOKEN", token);
+        if let Some(home) = codex_home {
+            command.env("CODEX_HOME", home);
+        }
+        let output = command.args(["login", "codex", "main"]).output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert!(fixture.credential("main").contains(token), "{output:?}");
+        assert!(fixture.credential("alice").contains("token-alice"));
+    };
+
+    // Inside `aas exec alice`.
+    let alice = fixture.0.join("profiles/codex-alice");
+    login(&bin, Some(&alice), "token-from-session");
+
+    // The shim comes first on PATH and alice is active.
+    let output = fixture
+        .command()
+        .args(["shim", "install", "codex", "--bin"])
+        .arg(bin.join("codex"))
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    std::fs::write(fixture.0.join(".active.json"), r#"{"codex":"alice"}"#).unwrap();
+    login(&fixture.0.join("shims"), None, "token-through-shim");
+
+    // A home the user picked is still where their system install lives.
+    let own = fixture.0.join("own-codex");
+    std::fs::create_dir(&own).unwrap();
+    login(&bin, Some(&own), "token-own-home");
+    assert!(std::fs::read_to_string(own.join("auth.json"))
+        .unwrap()
+        .contains("token-own-home"));
+}
+
+#[cfg(unix)]
+#[test]
+fn load_never_replaces_another_persons_account() {
+    let fixture = Fixture::new();
+    fixture.import(json!([
+        {"provider":"codex","name":"work","email":"alice@example.com","addedAt":"2026-01-01T00:00:00Z",
+         "profileType":"isolated","credential":r#"{"tokens":{"access_token":"token-work"}}"#},
+        {"provider":"codex","name":"bob.codex","email":"bob@one.example","addedAt":"2026-01-01T00:00:00Z",
+         "profileType":"isolated","credential":r#"{"tokens":{"access_token":"token-bob-one"}}"#},
+    ]));
+    let native = fixture.0.join("home/.codex");
+    std::fs::create_dir_all(&native).unwrap();
+    let load = |email: &str, token: &str, args: &[&str]| {
+        std::fs::write(
+            native.join("auth.json"),
+            json!({"email":email,"tokens":{"access_token":token}}).to_string(),
+        )
+        .unwrap();
+        let output = fixture
+            .command()
+            .args(["load", "codex"])
+            .args(args)
+            .output()
+            .unwrap();
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        (output.status.success(), text)
+    };
+
+    // A name given for someone else's account.
+    let accounts = std::fs::read(fixture.0.join("accounts.json")).unwrap();
+    let (ok, text) = load("bob@two.example", "token-bob-two", &["work"]);
+    assert!(!ok, "{text}");
+    assert!(text.contains("belongs to alice@example.com"), "{text}");
+    assert!(text.contains("aas load codex <new-name>"), "{text}");
+    assert!(
+        text.contains("aas email work bob@two.example"),
+        "the deliberate way must be named: {text}"
+    );
+    assert!(fixture.credential("work").contains("token-work"));
+
+    // A name derived from the address, which another domain's address shares.
+    let (ok, text) = load("bob@two.example", "token-bob-two", &[]);
+    assert!(!ok, "{text}");
+    assert!(text.contains("belongs to bob@one.example"), "{text}");
+    assert!(fixture.credential("bob.codex").contains("token-bob-one"));
+    assert_eq!(
+        std::fs::read(fixture.0.join("accounts.json")).unwrap(),
+        accounts
+    );
+
+    // The same person again, an account without a recorded email, and a handover.
+    let (ok, text) = load("Alice@example.com", "token-renewed", &["work"]);
+    assert!(ok, "{text}");
+    assert!(fixture.credential("work").contains("token-renewed"));
+    let (ok, text) = load("bob@two.example", "token-bob-two", &["primary"]);
+    assert!(ok, "{text}");
+    assert!(fixture.credential("primary").contains("token-bob-two"));
+    let handover = fixture
+        .command()
+        .args(["email", "work", "bob@two.example"])
+        .output()
+        .unwrap();
+    assert!(handover.status.success(), "{handover:?}");
+    let (ok, text) = load("bob@two.example", "token-handover", &["work"]);
+    assert!(ok, "{text}");
+    assert!(fixture.credential("work").contains("token-handover"));
+}
+
+#[cfg(unix)]
+#[test]
+fn grok_login_stores_the_sign_in_and_load_the_key_in_the_environment() {
+    let fixture = Fixture::new();
+    let bin = fake_cli(
+        &fixture,
+        "grok",
+        r#"printf '{"key":"new-sign-in","email":"new@example.com"}' > "$GROK_HOME/auth.json""#,
+    );
+    let run = |variable: &str, args: &[&str]| {
+        fixture
+            .command()
+            .env("PATH", &bin)
+            .env(variable, "shell-key")
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let email = |name: &str| {
+        let output = run("XAI_API_KEY", &["email", name]);
+        String::from_utf8_lossy(&output.stdout).trim().to_string()
+    };
+    for (variable, name) in [
+        ("XAI_API_KEY", "one"),
+        ("GROK_API_KEY", "two"),
+        ("GROK_KEY", "three"),
+    ] {
+        let output = run(variable, &["login", "grok", name]);
+        assert!(output.status.success(), "{variable}: {output:?}");
+        let stored = fixture.credential(name);
+        assert!(stored.contains("new-sign-in"), "{variable}: {stored}");
+        assert_eq!(email(name), "new@example.com");
+    }
+
+    // `load` still takes the key, and does not credit it to whoever Grok's file names.
+    let native = fixture.0.join("home/.grok");
+    std::fs::create_dir_all(&native).unwrap();
+    std::fs::write(
+        native.join("auth.json"),
+        r#"{"key":"file-sign-in","email":"file@example.com"}"#,
+    )
+    .unwrap();
+    let output = run("XAI_API_KEY", &["load", "grok", "keyed"]);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(fixture.credential("keyed"), "shell-key");
+    assert_eq!(email("keyed"), "");
+    // Nor does it replace a sign-in known to be someone's: the key could be anyone's.
+    let output = run("XAI_API_KEY", &["load", "grok", "one"]);
+    assert!(!output.status.success(), "{output:?}");
+    let text = String::from_utf8_lossy(&output.stderr);
+    assert!(text.contains("one belongs to new@example.com"), "{text}");
+    assert!(fixture.credential("one").contains("new-sign-in"));
+    // What Grok's own file holds makes no difference, as the key is what would be stored.
+    for file in [Some(fixture.credential("one")), None] {
+        match file {
+            Some(signed_in) => std::fs::write(native.join("auth.json"), signed_in).unwrap(),
+            None => std::fs::remove_file(native.join("auth.json")).unwrap(),
+        }
+        let output = run("XAI_API_KEY", &["load", "grok", "one"]);
+        assert!(!output.status.success(), "{output:?}");
+        assert!(fixture.credential("one").contains("new-sign-in"));
+    }
+    std::fs::write(
+        native.join("auth.json"),
+        r#"{"key":"file-sign-in","email":"file@example.com"}"#,
+    )
+    .unwrap();
+    // The same key again is no change of owner.
+    let output = run("XAI_API_KEY", &["email", "keyed", "keyed@example.com"]);
+    assert!(output.status.success(), "{output:?}");
+    let output = run("XAI_API_KEY", &["load", "grok", "keyed"]);
+    assert!(output.status.success(), "{output:?}");
+    // A scan takes neither: the key was not asked for, and it hides the sign-in. Claude is pointed
+    // at an empty home, which on macOS also keeps the scan off the real Keychain item.
+    let empty = fixture.0.join("empty-claude");
+    std::fs::create_dir_all(&empty).unwrap();
+    let scan = |variable: &str| {
+        fixture
+            .command()
+            .env("PATH", &bin)
+            .env("CLAUDE_CONFIG_DIR", &empty)
+            .env(variable, "shell-key")
+            .arg("load")
+            .output()
+            .unwrap()
+    };
+    let output = scan("XAI_API_KEY");
+    let text = String::from_utf8_lossy(&output.stderr);
+    assert!(text.contains("skipped grok"), "{output:?}");
+    assert!(!fixture.0.join("profiles/grok-personal.grok").exists());
+    let output = scan("UNRELATED_KEY");
+    assert!(output.status.success(), "{output:?}");
+    assert!(fixture.credential("file.grok").contains("file-sign-in"));
+    let output = run("UNRELATED_KEY", &["load", "grok", "from-file"]);
+    assert!(output.status.success(), "{output:?}");
+    assert!(fixture.credential("from-file").contains("file-sign-in"));
+    assert_eq!(email("from-file"), "file@example.com");
+}
+
+#[cfg(unix)]
+#[test]
+fn exporting_a_second_account_replaces_the_first_in_the_shell() {
+    let fixture = Fixture::new();
+    let account = |provider: &str, name: &str, kind: &str, credential: &str| json!({"provider":provider,"name":name,"addedAt":"2026-01-01T00:00:00Z","profileType":kind,"credential":credential});
+    let oauth = r#"{"claudeAiOauth":{"accessToken":"synthetic"}}"#;
+    fixture.import(json!([
+        account(
+            "claude",
+            "token",
+            "isolated",
+            r#"{"type":"claude-code-oauth-token","token":"long-lived"}"#
+        ),
+        account("claude", "signed-in", "isolated", oauth),
+        account("claude", "main", "system", oauth),
+        account("zai", "glm", "isolated", "zai-key"),
+    ]));
+    // What a shell holds after evaluating each account's export in turn.
+    let shell = |claude_home: Option<&str>, names: &str| {
+        let mut command = std::process::Command::new("/bin/sh");
+        for (name, value) in fixture.command().get_envs() {
+            match value {
+                Some(value) => command.env(name, value),
+                None => command.env_remove(name),
+            };
+        }
+        if let Some(home) = claude_home {
+            command.env("CLAUDE_CONFIG_DIR", home);
+        }
+        let output = command
+            .env("AAS", env!("CARGO_BIN_EXE_aas"))
+            .args([
+                "-c",
+                r#"for name in $1; do eval "$("$AAS" export "$name")"; done
+printf '%s|%s|%s' "${CLAUDE_CODE_OAUTH_TOKEN-unset}" "${CLAUDE_CONFIG_DIR-unset}" "${ZAI_API_KEY-unset}""#,
+                "sh",
+                names,
+            ])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let home = |name: &str| {
+        fixture
+            .0
+            .join(format!("profiles/claude-{name}"))
+            .display()
+            .to_string()
+    };
+
+    // The other provider's export stays in place throughout.
+    assert_eq!(
+        shell(None, "glm token"),
+        format!("long-lived|{}|zai-key", home("token"))
+    );
+    assert_eq!(
+        shell(None, "glm token signed-in"),
+        format!("unset|{}|zai-key", home("signed-in"))
+    );
+    assert_eq!(shell(None, "glm token main"), "unset|unset|zai-key");
+    // A home the user picked is not aas's to remove.
+    assert_eq!(
+        shell(Some("/own/claude"), "glm main"),
+        "unset|/own/claude|zai-key"
+    );
 }

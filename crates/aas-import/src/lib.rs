@@ -56,7 +56,20 @@ pub fn decrypt_bundle(data: &[u8], passphrase: &str) -> anyhow::Result<Bundle> {
     let identity = age::scrypt::Identity::new(SecretString::from(passphrase.to_owned()));
     let plaintext = age::decrypt(&identity, data)
         .map_err(|error| anyhow::anyhow!("could not decrypt vault: {error}"))?;
-    serde_json::from_slice(&plaintext).map_err(Into::into)
+    parse_bundle(&plaintext)
+}
+
+/// Parse a plaintext bundle. serde quotes the value it could not use, which in a malformed bundle
+/// can be a credential, so the error only says where it is.
+pub fn parse_bundle(data: &[u8]) -> anyhow::Result<Bundle> {
+    serde_json::from_slice(data).map_err(|error| {
+        anyhow::anyhow!(
+            "not a valid aas bundle ({:?} error at line {}, column {})",
+            error.classify(),
+            error.line(),
+            error.column()
+        )
+    })
 }
 
 /// Collect every account + its credential into a portable bundle.
@@ -228,6 +241,17 @@ mod tests {
     use std::sync::Mutex;
 
     static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn a_malformed_bundle_error_does_not_quote_its_contents() {
+        // `Bundle` has no `Debug` on purpose: it would make credentials printable.
+        let error = parse_bundle(br#"{"version":1,"accounts":"sk-secret-value"}"#)
+            .err()
+            .unwrap();
+        let text = format!("{error:#}");
+        assert!(!text.contains("sk-secret-value"), "{text}");
+        assert!(text.contains("line 1"), "{text}");
+    }
 
     #[test]
     fn bundle_round_trip_preserves_account_metadata_and_credential() {

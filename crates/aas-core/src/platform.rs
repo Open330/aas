@@ -178,6 +178,14 @@ pub fn is_managed_home(dir: &Path) -> bool {
     }
 }
 
+/// True when the inherited `var` names a profile home aas handed out, not one the caller chose.
+pub fn inherits_managed_home(var: &str) -> bool {
+    std::env::var(var)
+        .ok()
+        .filter(|raw| !raw.is_empty())
+        .is_some_and(|raw| is_managed_home(&expand_home(&raw)))
+}
+
 /// The home named for `var` by this process's override or the caller's own environment.
 /// `None` means the provider's default applies — including when the variable only carries a
 /// profile home aas itself handed out.
@@ -304,12 +312,14 @@ mod tests {
         // server started inside it: a profile aas chose, not the user's install.
         std::env::set_var("CLAUDE_CONFIG_DIR", &profile);
         assert!(is_managed_home(&profile));
+        assert!(inherits_managed_home("CLAUDE_CONFIG_DIR"));
         assert_eq!(claude_config_dir(), home_dir().join(".claude"));
         assert_eq!(claude_scoped_config_dir(), None);
         assert_eq!(system_home_for("claude"), Some(home_dir().join(".claude")));
 
         // A home the caller picked for themselves still decides where the install lives.
         std::env::set_var("CLAUDE_CONFIG_DIR", "/tmp/my-own-claude");
+        assert!(!inherits_managed_home("CLAUDE_CONFIG_DIR"));
         assert_eq!(claude_config_dir(), PathBuf::from("/tmp/my-own-claude"));
         assert_eq!(
             claude_scoped_config_dir(),

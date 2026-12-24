@@ -34,7 +34,8 @@ The engine stays the `aas` CLI — the app just runs `aas usage --json` and rend
   (`MAX · 20x`), two health‑colored meters (5h / 7d) with `%` and reset time.
 - **Sorted by urgency** — the account you'll hit first floats to the top.
 - **No polling by design** — shows a cached snapshot; hits the network only when you press
-  **Refresh** (the usage API is rate‑limited — the CLI also honors `Retry-After`).
+  **Refresh** (the usage API is rate‑limited — the CLI also honors `Retry-After`,
+  apart from an hourly check of Claude long-lived tokens).
 - **Launch at Login** and **Quit** from the `⋯` menu.
 
 ## 📋 Requirements
