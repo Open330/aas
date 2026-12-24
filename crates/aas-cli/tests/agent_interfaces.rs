@@ -27,8 +27,55 @@ impl Fixture {
             .env_remove("CODEX_HOME")
             .env_remove("CLAUDE_CONFIG_DIR")
             .env_remove("GROK_HOME")
-            .env_remove("PI_CODING_AGENT_DIR");
+            .env_remove("PI_CODING_AGENT_DIR")
+            // Run from inside an aas session, these would lead back to the real home and accounts.
+            .env_remove("AAS_REAL_HOME")
+            .env_remove("AAS_SHIM")
+            .env_remove("AAS_SHIM_BIN")
+            .env_remove("CLAUDE_CODE_OAUTH_TOKEN")
+            .env_remove("XAI_API_KEY")
+            .env_remove("GROK_API_KEY")
+            .env_remove("GROK_KEY");
         cmd
+    }
+    /// Add accounts, each with a synthetic `credential`.
+    fn import(&self, accounts: Value) {
+        use std::io::Write;
+        use std::process::Stdio;
+        let mut child = self
+            .command()
+            .args(["import", "-"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(
+                json!({"version":1,"accounts":accounts})
+                    .to_string()
+                    .as_bytes(),
+            )
+            .unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+    }
+    /// The credential stored for `name`, or an empty string.
+    fn credential(&self, name: &str) -> String {
+        let output = self.command().args(["export", "--all"]).output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let bundle: Value = serde_json::from_slice(&output.stdout).unwrap();
+        bundle["accounts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|account| account["name"] == name)
+            .and_then(|account| account["credential"].as_str())
+            .unwrap_or_default()
+            .to_string()
     }
 }
 impl Drop for Fixture {
@@ -946,4 +993,64 @@ fn email_command_records_what_a_login_could_not() {
     assert!(String::from_utf8_lossy(&list.stdout).contains("me@example.com"));
     assert!(run(&["email", "primary", "--clear"]).status.success());
     assert!(!run(&["email", "primary"]).status.success());
+}
+
+/// Signing in to a system account from inside another account's session, or through the shim,
+/// reaches the system install and leaves the other account alone.
+#[cfg(unix)]
+#[test]
+fn system_login_never_lands_in_another_accounts_profile() {
+    let fixture = Fixture::new();
+    let bin = fake_cli(
+        &fixture,
+        "codex",
+        r#"printf '{"email":"main@example.com","tokens":{"access_token":"%s"}}' "$TOKEN" > "${CODEX_HOME:-$HOME/.codex}/auth.json""#,
+    );
+    fixture.import(json!([
+        {"provider":"codex","name":"alice","addedAt":"2026-01-01T00:00:00Z","profileType":"isolated",
+         "credential":r#"{"tokens":{"access_token":"token-alice"}}"#},
+        {"provider":"codex","name":"main","addedAt":"2026-01-01T00:00:00Z","profileType":"system",
+         "credential":r#"{"tokens":{"access_token":"token-main"}}"#},
+    ]));
+    let system_home = fixture.0.join("home/.codex");
+    std::fs::create_dir_all(&system_home).unwrap();
+    std::fs::write(
+        system_home.join("auth.json"),
+        r#"{"tokens":{"access_token":"token-old-system"}}"#,
+    )
+    .unwrap();
+    let login = |path: &PathBuf, codex_home: Option<&PathBuf>, token: &str| {
+        let mut command = fixture.command();
+        command.env("PATH", path).env("TOKEN", token);
+        if let Some(home) = codex_home {
+            command.env("CODEX_HOME", home);
+        }
+        let output = command.args(["login", "codex", "main"]).output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert!(fixture.credential("main").contains(token), "{output:?}");
+        assert!(fixture.credential("alice").contains("token-alice"));
+    };
+
+    // Inside `aas exec alice`.
+    let alice = fixture.0.join("profiles/codex-alice");
+    login(&bin, Some(&alice), "token-from-session");
+
+    // The shim comes first on PATH and alice is active.
+    let output = fixture
+        .command()
+        .args(["shim", "install", "codex", "--bin"])
+        .arg(bin.join("codex"))
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    std::fs::write(fixture.0.join(".active.json"), r#"{"codex":"alice"}"#).unwrap();
+    login(&fixture.0.join("shims"), None, "token-through-shim");
+
+    // A home the user picked is still where their system install lives.
+    let own = fixture.0.join("own-codex");
+    std::fs::create_dir(&own).unwrap();
+    login(&bin, Some(&own), "token-own-home");
+    assert!(std::fs::read_to_string(own.join("auth.json"))
+        .unwrap()
+        .contains("token-own-home"));
 }

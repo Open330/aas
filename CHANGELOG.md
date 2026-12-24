@@ -27,6 +27,11 @@ All notable user-facing changes are recorded here. The format follows
   person silently overwrote the named account's credential, and every login without a name
   overwrote the same `personal.<provider>` account. Both are now refused and the stored credential
   is kept; `aas email <name> <address>` hands a name over on purpose.
+- `aas login` for a system account no longer signs in over another account. Run from inside an
+  `aas exec` session, or with the shim first on `PATH`, the native CLI was pointed at the session's
+  or the active account's profile: the sign-in replaced that account's credential, and the old
+  system login was stored under the name you gave. A `CODEX_HOME` (or the like) you set yourself is
+  still used.
 - `aas login claude <name>` run from inside a session aas started with a long-lived token stored
   that session's token under the new name and dropped the actual sign-in.
 - A Claude login whose profile request fails takes the email from Claude's own record of the

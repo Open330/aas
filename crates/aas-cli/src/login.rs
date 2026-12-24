@@ -63,14 +63,28 @@ fn prompt_secret(msg: &str) -> anyhow::Result<String> {
     Ok(rpassword::prompt_password(msg)?.trim().to_string())
 }
 
+/// Run the provider's own CLI against `home`, or against its system install when `home` is `None`.
+///
+/// Neither the shim nor an enclosing `aas exec` session may redirect it: both would point it at
+/// another account's profile, and the sign-in would replace that account's credential.
 fn run_native(
     cmd: &[String],
-    env: Option<(&str, &Path)>,
+    home_var: Option<&str>,
+    home: Option<&Path>,
 ) -> anyhow::Result<std::process::ExitStatus> {
     let mut c = Command::new(platform::native_agent_program(&cmd[0]));
     c.args(&cmd[1..]);
-    if let Some((k, v)) = env {
-        c.env(k, v);
+    // A shim found on PATH runs the real CLI instead of re-entering `aas exec <active>`.
+    c.env(crate::exec::SHIM_GUARD_ENV, "1");
+    match (home_var, home) {
+        (Some(var), Some(dir)) => {
+            c.env(var, dir);
+        }
+        // A home the user chose themselves is their system install and stays.
+        (Some(var), None) if platform::inherits_managed_home(var) => {
+            c.env_remove(var);
+        }
+        _ => {}
     }
     // stdio inherited by default → interactive login works.
     let status = c.status()?;
@@ -220,7 +234,7 @@ async fn login_in_home(
         } else {
             ui::hint("a browser will open — finish the sign-in there");
         }
-        let status = run_native(&cmd, env)?;
+        let status = run_native(&cmd, env_var, home)?;
         if !status.success() {
             let message = match status.code() {
                 Some(code) => format!("native login exited with code {code}"),
@@ -282,7 +296,7 @@ pub async fn run_login_flow(
         ui::step(format!(
             "Setting up a long-lived token for claude as \"{target}\""
         ));
-        let status = run_native(&cmd, None)?;
+        let status = run_native(&cmd, home_env_var(&key), None)?;
         if !status.success() {
             let message = match status.code() {
                 Some(code) => format!("setup-token exited with code {code}"),
