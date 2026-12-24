@@ -15,7 +15,8 @@ struct VisualEffectBackground: NSViewRepresentable {
 
 struct PopoverView: View {
     @ObservedObject var model: UsageModel
-    var showFooter = true
+    /// Drawn by `ImageRenderer`, which leaves a scroll view empty: show every account and no footer.
+    var forSnapshot = false
     @State private var loginEnabled = SMAppService.mainApp.status == .enabled
     @State private var loginError: String?
     @State private var showingLoginError = false
@@ -25,7 +26,7 @@ struct PopoverView: View {
             header
             Divider().opacity(0.6)
             content
-            if showFooter {
+            if !forSnapshot {
                 Divider().opacity(0.6)
                 footer
             }
@@ -86,30 +87,36 @@ struct PopoverView: View {
                 } else if let notice = model.refreshNotice {
                     StatusBanner(text: notice, color: .secondary)
                 }
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 11) {
-                        ForEach(providerOrder, id: \.self) { provider in
-                            VStack(alignment: .leading, spacing: 5) {
-                                HStack(spacing: 5) {
-                                    ProviderMark(provider: provider)
-                                    Text(displayProvider(provider).uppercased())
-                                        .font(.system(size: 10, weight: .semibold))
-                                        .tracking(0.7)
-                                        .foregroundStyle(.tertiary)
-                                }
-                                .padding(.leading, 2)
-                                ForEach(accounts(for: provider)) { account in
-                                    AccountRow(account: account, nowMs: currentMs())
-                                }
-                            }
-                        }
-                    }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 12)
+                if forSnapshot {
+                    accountList
+                } else {
+                    ScrollView { accountList }
+                        .frame(maxHeight: 480)
                 }
-                .frame(maxHeight: 480)
             }
         }
+    }
+
+    private var accountList: some View {
+        VStack(alignment: .leading, spacing: 11) {
+            ForEach(providerOrder, id: \.self) { provider in
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack(spacing: 5) {
+                        ProviderMark(provider: provider)
+                        Text(displayProvider(provider).uppercased())
+                            .font(.system(size: 10, weight: .semibold))
+                            .tracking(0.7)
+                            .foregroundStyle(.tertiary)
+                    }
+                    .padding(.leading, 2)
+                    ForEach(accounts(for: provider)) { account in
+                        AccountRow(account: account, nowMs: currentMs())
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
     }
 
     /// Accounts for a provider, most urgent first (errors, then tightest remaining).
