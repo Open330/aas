@@ -66,6 +66,10 @@ All notable user-facing changes are recorded here. The format follows
   sorts that account to the top as exhausted. With no current reading left it says `refresh needed`.
 - An aas-bar meter row whose window has reset since it was measured is a neutral `—` instead of the
   old window's percentage and colour.
+- The BarShelf usage widget no longer shows a green `100% left` when there is no number to show, and
+  a meter whose window has reset since it was measured is a neutral `—` instead of the old value.
+  Meter rows change colour at the same point as the card and header; at exactly 90% used the row
+  was red under an amber card.
 
 ## [0.2.12] - 2026-12-10
 
