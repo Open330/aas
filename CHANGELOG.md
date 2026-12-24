@@ -29,7 +29,8 @@ All notable user-facing changes are recorded here. The format follows
   `config.toml`, and an edit made to the file at that moment is kept. Each session rewrote the
   whole file from the copy it had read.
 - A login interrupted partway, for example with Ctrl+C, could leave its credential in a temporary
-  profile for good. The next isolated login removes such leftovers (macOS and Linux).
+  profile for good. The next isolated login removes leftovers more than a day old (macOS and
+  Linux).
 - `aas export --shell fish` keeps a backtick in a value. It came out as a backslash and a backtick.
 - `aas login` no longer replaces an account with someone else's. A browser signed in as another
   person silently overwrote the named account's credential, and every login without a name

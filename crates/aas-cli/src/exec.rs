@@ -1013,6 +1013,7 @@ mod tests {
 
     #[test]
     fn only_a_home_the_caller_chose_survives_a_system_profile_launch() {
+        let _guard = crate::login::tests::ENV_LOCK.blocking_lock();
         let profile = platform::profiles_dir().join("claude-someone_claude");
         let inherited = profile.display().to_string();
 

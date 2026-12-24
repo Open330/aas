@@ -139,6 +139,9 @@ fn filter_state_tables(body: &str, mut drop: impl FnMut(&StateKey) -> bool) -> (
     (out, dropped)
 }
 
+/// How long a starting session waits for the others to finish with the config.
+const LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// How often to start over when the config changes between reading and replacing it.
 const REPLACE_ATTEMPTS: usize = 5;
 
@@ -410,9 +413,13 @@ pub fn seed_profile_hook_trust(
     }
 
     // Profiles share the file, and several sessions often start at once. Without the lock the
-    // last one to write would drop what the others added.
+    // last one to write would drop what the others added. A stuck session must not keep this one
+    // from starting, so go on without it after a while.
     let _lock = profiles_dir.parent().and_then(|dir| {
-        crate::keyed_lock::acquire_in(dir, "codex-config", &real.to_string_lossy()).ok()
+        let key = real.to_string_lossy();
+        crate::keyed_lock::acquire_in_within(dir, "codex-config", &key, LOCK_WAIT)
+            .ok()
+            .flatten()
     });
     for _ in 0..REPLACE_ATTEMPTS {
         if let Some(report) = seed_once(

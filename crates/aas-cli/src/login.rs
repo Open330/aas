@@ -9,29 +9,52 @@ use aas_core::store::AccountStore;
 use aas_providers::Provider;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::Duration;
 
 /// Starts the name of the temporary profile a login signs in to:
 /// `.login-stage-<account>-<pid>-<uuid>`.
 const STAGE_PREFIX: &str = ".login-stage-";
 
+/// No sign-in takes this long. The process id alone does not settle it: with a state directory
+/// shared between hosts or containers, the login may be running on another one.
+const STAGE_MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// The provider, stage name and process id in a temporary profile's directory name. A removal that
+/// was itself cut short leaves `.deleted-<directory name>.<pid>.<seq>`, which counts too.
+fn parse_stage_dir(dir_name: &str) -> Option<(&str, &str, u32)> {
+    let live_name = match dir_name.strip_prefix(".deleted-") {
+        Some(deleted) => deleted.rsplitn(3, '.').nth(2)?,
+        None => dir_name,
+    };
+    let at = live_name.find(&format!("-{STAGE_PREFIX}"))?;
+    let (provider, stage) = (&live_name[..at], &live_name[at + 1..]);
+    let mut parts = stage.rsplitn(3, '-');
+    let id = parts.next()?;
+    let pid = parts.next()?.parse().ok()?;
+    let known = aas_providers::get_adapter(provider).is_some();
+    (known && id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()))
+        .then_some((provider, stage, pid))
+}
+
 /// Remove the temporary profiles of logins that were interrupted, with the credential one may
-/// hold. A login that is still running keeps its own. Best effort: the next login tries again.
+/// hold. Best effort: the next login tries again.
 fn remove_abandoned_stages() {
     let Ok(entries) = std::fs::read_dir(platform::profiles_dir()) else {
         return;
     };
     for entry in entries.flatten() {
         let dir_name = entry.file_name().to_string_lossy().into_owned();
-        let Some((provider, rest)) = dir_name.split_once(&format!("-{STAGE_PREFIX}")) else {
+        let Some((provider, stage, pid)) = parse_stage_dir(&dir_name) else {
             continue;
         };
-        let pid = rest
-            .rsplit('-')
-            .nth(1)
-            .and_then(|pid| pid.parse::<u32>().ok());
-        if aas_providers::get_adapter(provider).is_some() && pid.is_some_and(process_is_gone) {
-            // The directory name is already in its on-disk form, which maps to itself.
-            let _ = secure_store::delete_secret(provider, &format!("{STAGE_PREFIX}{rest}"));
+        let old = entry
+            .metadata()
+            .and_then(|meta| meta.modified())
+            .is_ok_and(|at| at.elapsed().is_ok_and(|age| age > STAGE_MAX_AGE));
+        if old && process_is_gone(pid) {
+            // The stage name is already in its on-disk form, which maps to itself.
+            let _ = secure_store::delete_secret(provider, stage);
+            let _ = secure_store::cleanup_quarantines(provider, stage);
         }
     }
 }
@@ -513,10 +536,11 @@ pub async fn run_login_flow(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
-    static ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    /// Held by every test that sets or depends on `AAS_CONFIG_DIR`.
+    pub(crate) static ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
     #[test]
     fn codex_device_login_adds_headless_flag() {
@@ -540,19 +564,41 @@ mod tests {
         let gone = child.id();
         child.wait().unwrap();
 
-        let stage = |account: &str, pid: u32| format!("{STAGE_PREFIX}{account}-{pid}-0123abcd");
+        let stage = |account: &str, pid: u32| {
+            format!(
+                "{STAGE_PREFIX}{account}-{pid}-{}",
+                uuid::Uuid::new_v4().simple()
+            )
+        };
         let abandoned = stage("my-work@x", gone);
+        let recent = stage("recent", gone);
         let running = stage("other", std::process::id());
-        for name in [abandoned.as_str(), running.as_str(), "work-1-2"] {
+        let account = ".login-stage-work";
+        for name in [abandoned.as_str(), &recent, &running, account] {
             secure_store::set_secret("codex", name, "token").unwrap();
+        }
+        let half_deleted = platform::profiles_dir().join(format!(
+            ".deleted-{}.{gone}.0",
+            aas_core::naming::safe_profile_dir_name("codex", &stage("x", gone))
+        ));
+        std::fs::create_dir_all(&half_deleted).unwrap();
+        let long_ago = std::time::SystemTime::now() - 2 * STAGE_MAX_AGE;
+        for dir in [
+            profile_home("codex", &abandoned),
+            profile_home("codex", &running),
+            profile_home("codex", account),
+            half_deleted.clone(),
+        ] {
+            let dir = std::fs::File::open(dir).unwrap();
+            dir.set_modified(long_ago).unwrap();
         }
         remove_abandoned_stages();
 
-        let left = |name: &str| secure_store::get_secret("codex", name).is_some();
-        assert!(!left(&abandoned));
         assert!(!profile_home("codex", &abandoned).exists());
-        assert!(left(&running));
-        assert!(left("work-1-2"));
+        assert!(!half_deleted.exists());
+        for name in [recent.as_str(), &running, account] {
+            assert!(secure_store::get_secret("codex", name).is_some(), "{name}");
+        }
 
         std::env::remove_var("AAS_CONFIG_DIR");
         let _ = std::fs::remove_dir_all(root);
