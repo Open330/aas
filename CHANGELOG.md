@@ -63,15 +63,16 @@ All notable user-facing changes are recorded here. The format follows
 - The `aas usage` table shows a meter whose window has reset since it was measured as `—` with
   `reset; not measured since`, instead of the old window's `99% used` in red.
 - aas-bar no longer counts a window that has reset since it was measured as `worst 0% left`, nor
-  sorts that account to the top as exhausted. With no current reading left it says `refresh needed`.
+  sorts that account to the top as exhausted. With no current reading left it says `reset; not measured`, and it now redraws at the reset instead of at the next refresh.
 - An aas-bar meter row whose window has reset since it was measured is a neutral `—` instead of the
   old window's percentage and colour.
 - The BarShelf usage widget no longer shows a green `100% left` when there is no number to show, and
   a meter whose window has reset since it was measured is a neutral `—` instead of the old value.
   Meter rows change colour at the same point as the card and header; at exactly 90% used the row
   was red under an amber card.
-- The BarShelf usage widget marks an uncertain reading with `~` and shows it in amber, as aas-bar
-  does.
+- The BarShelf usage widget marks an uncertain reading with `~` and shows it in amber. The header
+  stays red while a confirmed account is under 10% (`worstConfirmedRemainingPct` in
+  `aas usage --json`).
 - A Z.AI or Kimi key the provider rejects (401 or 403) no longer keeps showing the last cached usage
   behind the error. The error text now names the status as `HTTP 401`, as for other providers.
 - A Grok account with a monthly limit of 0 is no longer shown as `100% used`.
