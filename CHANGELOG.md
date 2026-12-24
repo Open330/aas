@@ -60,6 +60,8 @@ All notable user-facing changes are recorded here. The format follows
 - `aas usage --json` leaves a meter whose window has reset since it was measured out of
   `remainingPct` and `worstRemainingPct`, which reported the old window's remainder, often 0%. They
   are `null` when no current window is left; the raw meters are unchanged.
+- The `aas usage` table shows a meter whose window has reset since it was measured as `—` with
+  `reset; not measured since`, instead of the old window's `99% used` in red.
 
 ## [0.2.12] - 2026-12-10
 

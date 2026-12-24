@@ -213,7 +213,16 @@ fn usage_reset_cells(u: &Usage, uncertain: bool) -> (String, String) {
     if let Some(err) = &u.error {
         usage_lines.push(color_line(format!("⚠ {err}"), BarLevel::Bad));
     }
+    let now = now_ms();
     for m in &u.meters {
+        // A cached meter whose reset already passed measured an earlier window: show it as
+        // unknown (no number, no colour), not as the current window's usage. The Reset column
+        // does not promise that a plain rerun helps: it serves the same reading for ten minutes.
+        if m.reset_ms.is_some_and(|reset| reset <= now) {
+            usage_lines.push(format!("{:<3}{}    —", m.label, render_bar_plain(0.0, 8)));
+            reset_lines.push("reset; not measured since".to_string());
+            continue;
+        }
         let used = m.used_pct.clamp(0.0, 100.0);
         // Bar fills with USED (like Claude Code's /usage): a full bar = at the limit.
         let bar = render_bar_plain(used, 8);
@@ -341,5 +350,38 @@ mod tests {
         };
         assert!(usage_reset_cells(&usage, false).0.ends_with(" 100% used"));
         assert!(usage_reset_cells(&usage, true).0.ends_with("~100% used"));
+    }
+
+    #[test]
+    fn a_meter_whose_window_already_reset_is_not_shown_as_current_usage() {
+        let far = i64::MAX / 2;
+        let usage = |meters: Vec<Meter>| Usage {
+            meters,
+            ..Default::default()
+        };
+        // Inside its window the reading is shown as-is.
+        let (text, _) = usage_reset_cells(&usage(vec![Meter::new("7d", 79.0, Some(far))]), false);
+        assert!(text.contains("79% used"), "{text}");
+
+        // A snapshot served after its reset measured the previous window, uncertain or not.
+        for uncertain in [false, true] {
+            for used in [99.0, 100.0] {
+                let passed = usage(vec![Meter::new("7d", used, Some(1))]);
+                let (text, reset) = usage_reset_cells(&passed, uncertain);
+                assert!(!text.contains('%'), "used={used}: {text}");
+                assert!(text.contains("7d") && text.ends_with('—'), "{text}");
+                assert_eq!(reset, "reset; not measured since");
+            }
+        }
+
+        // An already-reset 5h does not hide the still-current 7d reading.
+        let mixed = usage(vec![
+            Meter::new("5h", 100.0, Some(1)),
+            Meter::new("7d", 79.0, Some(far)),
+        ]);
+        let (text, reset) = usage_reset_cells(&mixed, false);
+        assert!(!text.contains("100%"), "{text}");
+        assert!(text.contains("79% used"), "{text}");
+        assert_eq!(text.lines().count(), reset.lines().count());
     }
 }
