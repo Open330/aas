@@ -5,7 +5,6 @@
 //! [`Usage`]/[`aas_core::usage::Meter`] data so the CLI can render bars/tables/colors and fan out `list -u`.
 
 use aas_core::naming::normalize_provider;
-use aas_core::store::ProfileType;
 use aas_core::usage::Usage;
 use std::fs::File;
 
@@ -233,17 +232,9 @@ impl Provider {
             .filter_map(|account| {
                 Some(native_owner::Candidate {
                     secret: aas_core::secure_store::get_secret(self.id(), &account.name)?,
-                    // Loading a credential into an account makes it a system one, so only an
-                    // isolated profile's own record still describes the login stored there.
-                    owner: (*self == Provider::Claude
-                        && account.profile_type == Some(ProfileType::Isolated))
-                    .then(|| {
-                        claude::recorded_owner(&aas_core::naming::profile_home(
-                            self.id(),
-                            &account.name,
-                        ))
-                    })
-                    .flatten(),
+                    // Only a live lookup proves it: `.claude.json` in a profile's home survives a
+                    // new login or load and can name the previous owner.
+                    owner: None,
                     name: account.name,
                 })
             })
@@ -282,7 +273,7 @@ impl Provider {
             });
         }
         if owners.iter().any(Option::is_some) {
-            for candidate in candidates.iter_mut().filter(|c| c.owner.is_none()) {
+            for candidate in &mut candidates {
                 candidate.owner = claude::login_owner(&candidate.secret).await;
             }
             // Agents renew their logins without aas's lock, and asking took a while.

@@ -513,22 +513,6 @@ pub(crate) async fn login_owner(raw: &str) -> Option<Owner> {
     })
 }
 
-/// The owner Claude recorded in an isolated profile's home when it signed in there.
-pub(crate) fn recorded_owner(home: &std::path::Path) -> Option<Owner> {
-    let config: Value =
-        serde_json::from_str(&std::fs::read_to_string(home.join(".claude.json")).ok()?).ok()?;
-    let field = |name: &str| {
-        config["oauthAccount"][name]
-            .as_str()
-            .filter(|value| !value.is_empty())
-            .map(String::from)
-    };
-    Some(Owner {
-        email: field("emailAddress")?,
-        organization: field("organizationUuid")?,
-    })
-}
-
 fn profile_email(d: &Value) -> Option<String> {
     d.get("email_address")
         .and_then(|v| v.as_str())
