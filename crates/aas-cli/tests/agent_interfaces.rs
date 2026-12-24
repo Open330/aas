@@ -64,6 +64,7 @@ impl Fixture {
         assert!(output.status.success(), "{output:?}");
     }
     /// The credential stored for `name`, or an empty string.
+    #[cfg(unix)]
     fn credential(&self, name: &str) -> String {
         let output = self.command().args(["export", "--all"]).output().unwrap();
         assert!(output.status.success(), "{output:?}");
@@ -1053,4 +1054,76 @@ fn system_login_never_lands_in_another_accounts_profile() {
     assert!(std::fs::read_to_string(own.join("auth.json"))
         .unwrap()
         .contains("token-own-home"));
+}
+
+#[cfg(unix)]
+#[test]
+fn load_never_replaces_another_persons_account() {
+    let fixture = Fixture::new();
+    fixture.import(json!([
+        {"provider":"codex","name":"work","email":"alice@example.com","addedAt":"2026-01-01T00:00:00Z",
+         "profileType":"isolated","credential":r#"{"tokens":{"access_token":"token-work"}}"#},
+        {"provider":"codex","name":"bob.codex","email":"bob@one.example","addedAt":"2026-01-01T00:00:00Z",
+         "profileType":"isolated","credential":r#"{"tokens":{"access_token":"token-bob-one"}}"#},
+    ]));
+    let native = fixture.0.join("home/.codex");
+    std::fs::create_dir_all(&native).unwrap();
+    let load = |email: &str, token: &str, args: &[&str]| {
+        std::fs::write(
+            native.join("auth.json"),
+            json!({"email":email,"tokens":{"access_token":token}}).to_string(),
+        )
+        .unwrap();
+        let output = fixture
+            .command()
+            .args(["load", "codex"])
+            .args(args)
+            .output()
+            .unwrap();
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        (output.status.success(), text)
+    };
+
+    // A name given for someone else's account.
+    let accounts = std::fs::read(fixture.0.join("accounts.json")).unwrap();
+    let (ok, text) = load("bob@two.example", "token-bob-two", &["work"]);
+    assert!(!ok, "{text}");
+    assert!(text.contains("belongs to alice@example.com"), "{text}");
+    assert!(text.contains("aas load codex <new-name>"), "{text}");
+    assert!(
+        text.contains("aas email work bob@two.example"),
+        "the deliberate way must be named: {text}"
+    );
+    assert!(fixture.credential("work").contains("token-work"));
+
+    // A name derived from the address, which another domain's address shares.
+    let (ok, text) = load("bob@two.example", "token-bob-two", &[]);
+    assert!(!ok, "{text}");
+    assert!(text.contains("belongs to bob@one.example"), "{text}");
+    assert!(fixture.credential("bob.codex").contains("token-bob-one"));
+    assert_eq!(
+        std::fs::read(fixture.0.join("accounts.json")).unwrap(),
+        accounts
+    );
+
+    // The same person again, an account without a recorded email, and a handover.
+    let (ok, text) = load("Alice@example.com", "token-renewed", &["work"]);
+    assert!(ok, "{text}");
+    assert!(fixture.credential("work").contains("token-renewed"));
+    let (ok, text) = load("bob@two.example", "token-bob-two", &["primary"]);
+    assert!(ok, "{text}");
+    assert!(fixture.credential("primary").contains("token-bob-two"));
+    let handover = fixture
+        .command()
+        .args(["email", "work", "bob@two.example"])
+        .output()
+        .unwrap();
+    assert!(handover.status.success(), "{handover:?}");
+    let (ok, text) = load("bob@two.example", "token-handover", &["work"]);
+    assert!(ok, "{text}");
+    assert!(fixture.credential("work").contains("token-handover"));
 }

@@ -179,17 +179,26 @@ async fn stop_agy(child: &mut tokio::process::Child) {
 /// Refuse to store a sign-in that belongs to someone other than the account it is meant for. The
 /// browser signs in whoever is logged in there, and storing that would silently replace the only
 /// copy of the account's own credential.
-async fn reject_other_identity(provider: Provider, target: &str) -> anyhow::Result<()> {
+///
+/// `signed_in` yields the live sign-in's email, asked for only when there is one to compare it
+/// with, and `command` is the aas command that would store it. Without both emails the sign-in is
+/// accepted.
+pub(crate) async fn reject_other_identity(
+    provider: Provider,
+    target: &str,
+    signed_in: impl std::future::Future<Output = Option<String>>,
+    command: &str,
+) -> anyhow::Result<()> {
     let recorded = AccountStore::open_default()
         .get(provider.id(), target)?
         .and_then(|account| account.email);
     let Some(recorded) = recorded else {
         return Ok(());
     };
-    match provider.current_email().await {
+    match signed_in.await {
         Some(email) if !email.eq_ignore_ascii_case(&recorded) => anyhow::bail!(
             "signed in as {email}, but {target} belongs to {recorded}; {target} was left as it was. \
-             Sign in as {recorded}, or store this one under its own name: aas login {} <new-name>. \
+             Sign in as {recorded}, or store this one under its own name: aas {command} {} <new-name>. \
              To hand {target} over to {email}, run `aas email {target} {email}` first.",
             provider.id()
         ),
@@ -250,7 +259,8 @@ async fn login_in_home(
     if let Some((ev, home)) = env {
         platform::set_home_override(ev, home);
     }
-    let res = match reject_other_identity(provider, target).await {
+    let res = match reject_other_identity(provider, target, provider.current_email(), "login").await
+    {
         Ok(()) => provider.load_current(target, None).await,
         Err(error) => Err(error),
     };

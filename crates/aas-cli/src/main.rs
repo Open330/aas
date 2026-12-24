@@ -1033,6 +1033,7 @@ async fn cmd_load(
             .collect(),
     };
     let mut loaded_any = false;
+    let mut refused_any = false;
     for (prov, explicit) in targets {
         let Some(adapter) = get_adapter(&prov) else {
             if provider.is_some() {
@@ -1071,6 +1072,18 @@ async fn cmd_load(
             .unwrap_or_else(|| {
                 aas_core::naming::derive_account_name(email.as_deref(), adapter.id())
             });
+        // Also covers a derived name: `me@one.example` and `me@two.example` share one.
+        if let Err(error) =
+            login::reject_other_identity(adapter, &final_name, async { email.clone() }, "load")
+                .await
+        {
+            if provider.is_some() {
+                return Err(error);
+            }
+            ui::warn(error);
+            refused_any = true;
+            continue;
+        }
         match adapter.load_current(&final_name, None).await {
             Ok(()) => {
                 store.set_profile_type(adapter.id(), &final_name, ProfileType::System)?;
@@ -1084,7 +1097,7 @@ async fn cmd_load(
             }
         }
     }
-    if provider.is_none() && !loaded_any {
+    if provider.is_none() && !loaded_any && !refused_any {
         ui::warn("No configured agents found to load.");
     }
     Ok(())

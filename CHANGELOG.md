@@ -27,6 +27,10 @@ All notable user-facing changes are recorded here. The format follows
   person silently overwrote the named account's credential, and every login without a name
   overwrote the same `personal.<provider>` account. Both are now refused and the stored credential
   is kept; `aas email <name> <address>` hands a name over on purpose.
+- `aas load` no longer replaces an account with someone else's. Loading under the name of an account
+  that belongs to another person, or without a name when `me@one.example` and `me@two.example` both
+  come out as `me.<provider>`, overwrote the stored credential. Both are now refused; load it under
+  a new name, or hand the name over with `aas email <name> <address>` first.
 - `aas login` for a system account no longer signs in over another account. Run from inside an
   `aas exec` session, or with the shim first on `PATH`, the native CLI was pointed at the session's
   or the active account's profile: the sign-in replaced that account's credential, and the old
