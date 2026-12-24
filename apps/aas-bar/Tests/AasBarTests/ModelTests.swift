@@ -227,4 +227,22 @@ final class ModelTests: XCTestCase {
         XCTAssertEqual(summary.text, "needs attention")
         XCTAssertEqual(failed.urgency(nowMs: now), -1)
     }
+
+    func testMeterRowsAreNeutralAfterAResetAndKeepCurrentValues() {
+        func shown(_ used: Double, _ reset: Int64?, uncertain: Bool = false) -> MeterPresentation {
+            meterPresentation(Meter(label: "7d", usedPct: used, resetMs: reset), uncertain: uncertain, nowMs: now)
+        }
+        let neutral = MeterPresentation(text: "—", level: .none, fill: 0)
+        XCTAssertEqual(shown(100, now - hour), neutral)
+        XCTAssertEqual(shown(100, now), neutral)
+        XCTAssertEqual(shown(100, now - hour, uncertain: true), neutral)
+        XCTAssertEqual(shown(.nan, nil), neutral)
+        // Current windows, and meters without a reset time, keep their meaning, including 0 and 100.
+        XCTAssertEqual(shown(75, now + 1), MeterPresentation(text: "75%", level: .warn, fill: 0.75))
+        XCTAssertEqual(shown(0, nil), MeterPresentation(text: "0%", level: .good, fill: 0))
+        XCTAssertEqual(shown(100, now + hour), MeterPresentation(text: "100%", level: .bad, fill: 1))
+        // An uncertain reading is approximate and amber, whatever its value.
+        XCTAssertEqual(shown(100, now + hour, uncertain: true), MeterPresentation(text: "~100%", level: .warn, fill: 1))
+        XCTAssertEqual(shown(0, nil, uncertain: true), MeterPresentation(text: "~0%", level: .warn, fill: 0))
+    }
 }

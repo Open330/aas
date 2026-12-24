@@ -311,6 +311,7 @@ struct LinearMeter: View {
     var uncertain = false
 
     var body: some View {
+        let shown = meterPresentation(meter, uncertain: uncertain)
         HStack(spacing: 8) {
             Text(meter.label)
                 .font(.system(size: 9.5, weight: .medium, design: .monospaced))
@@ -322,13 +323,13 @@ struct LinearMeter: View {
                     .fill(Color.primary.opacity(0.09))
                     .overlay(alignment: .leading) {
                         Capsule()
-                            .fill(meterColor(usedPct: meter.usedPct, uncertain: uncertain))
-                            .frame(width: max(4, geo.size.width * CGFloat(min(1, meter.usedPct / 100))))
+                            .fill(shown.level.color)
+                            .frame(width: max(4, geo.size.width * CGFloat(shown.fill)))
                     }
             }
             .frame(height: 5)
 
-            Text("\(uncertain ? "~" : "")\(Int(meter.usedPct.rounded()))%")
+            Text(shown.text)
                 .font(.system(size: 11, weight: .semibold))
                 .monospacedDigit()
                 .lineLimit(1)

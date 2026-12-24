@@ -191,9 +191,26 @@ func meterLevel(usedPct: Double) -> HealthLevel {
     return .good
 }
 
-/// An uncertain reading is never shown as settled: neither healthy green nor exhausted red.
-func meterColor(usedPct: Double, uncertain: Bool = false) -> Color {
-    uncertain ? HealthLevel.warn.color : meterLevel(usedPct: usedPct).color
+/// What a meter row shows.
+struct MeterPresentation: Equatable {
+    let text: String
+    let level: HealthLevel
+    let fill: Double
+}
+
+/// A meter whose window already reset measured an earlier one, so it gets a neutral row without a
+/// number. An uncertain reading is never shown as settled: neither healthy green nor exhausted red.
+func meterPresentation(
+    _ meter: Meter, uncertain: Bool = false, nowMs: Int64 = currentMs()
+) -> MeterPresentation {
+    guard meter.isCurrent(nowMs: nowMs), meter.usedPct.isFinite else {
+        return MeterPresentation(text: "—", level: .none, fill: 0)
+    }
+    return MeterPresentation(
+        text: "\(uncertain ? "~" : "")\(Int(meter.usedPct.rounded()))%",
+        level: uncertain ? .warn : meterLevel(usedPct: meter.usedPct),
+        fill: min(1, meter.usedPct / 100)
+    )
 }
 
 struct Summary {
