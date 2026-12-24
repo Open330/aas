@@ -211,9 +211,15 @@ fn a_long_lived_account_held_by_a_429_is_measured_again_hourly() {
 fn a_hanging_recheck_does_not_hold_up_the_other_accounts() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let proxy = format!("http://{}", listener.local_addr().unwrap());
+    let requests = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let seen = requests.clone();
     std::thread::spawn(move || {
         // Accept and never answer.
-        let _held: Vec<_> = listener.incoming().collect();
+        let mut held = Vec::new();
+        for stream in listener.incoming() {
+            seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            held.push(stream);
+        }
     });
     let fixture = Fixture::new();
     let now = std::time::SystemTime::now()
@@ -272,6 +278,15 @@ fn a_hanging_recheck_does_not_hold_up_the_other_accounts() {
     for account in usage["accounts"].as_array().unwrap() {
         assert!(account["error"].is_null(), "{account}");
     }
+    // The probe that was cut off was sent, and counts as this hour's attempt.
+    assert_eq!(requests.load(std::sync::atomic::Ordering::SeqCst), 1);
+    let gates: Value = serde_json::from_str(
+        &std::fs::read_to_string(fixture.0.join("usage-backoff.json")).unwrap(),
+    )
+    .unwrap();
+    let held = &gates["entries"]["claude/held"];
+    assert!(held["recorded_at_ms"].as_i64().unwrap() >= now, "{gates}");
+    assert_eq!(held["until_ms"], now + 3 * DAY, "{gates}");
 }
 
 #[test]

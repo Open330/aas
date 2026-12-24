@@ -294,13 +294,25 @@ async fn fetch_account(provider: Provider, account: &str, mode: UsageCacheMode) 
 
     // A live gate holds everyone back except a long-lived probe that is due again: an inference
     // cooldown is not proof that quota headers are unavailable, or that the quota is still used up.
-    if let Some(until) = aas_core::backoff::rate_limited_until(&key) {
+    let gate = aas_core::backoff::rate_limited_until(&key);
+    if let Some(until) = gate {
         if !can_recheck_probe(provider, account, mode, &key) {
             return deferred_usage(&key, provider, account, until);
         }
     }
 
-    let _fetch_lock = match acquire_lock("usage", &key).await {
+    // An automatic recheck could have been answered from the last reading, so neither the wait for
+    // another process's request nor its own may hold up the accounts beside it, or make
+    // `aas exec <provider>` time out.
+    let deadline = tokio::time::Instant::now() + AUTOMATIC_RECHECK_TIMEOUT;
+    let lock = match gate.filter(|_| mode == UsageCacheMode::PreferCache) {
+        Some(until) => match tokio::time::timeout_at(deadline, acquire_lock("usage", &key)).await {
+            Ok(lock) => lock,
+            Err(_) => return deferred_usage(&key, provider, account, until),
+        },
+        None => acquire_lock("usage", &key).await,
+    };
+    let _fetch_lock = match lock {
         Ok(lock) => lock,
         Err(error) => {
             return failure_with_cache(
@@ -367,9 +379,7 @@ async fn fetch_account(provider: Provider, account: &str, mode: UsageCacheMode) 
         if mode == UsageCacheMode::Refresh {
             recheck.await
         } else {
-            // This account could have been answered from its last reading. Do not let a slow probe
-            // hold up, and in `aas exec <provider>` time out, the accounts beside it.
-            match tokio::time::timeout(AUTOMATIC_RECHECK_TIMEOUT, recheck).await {
+            match tokio::time::timeout_at(deadline, recheck).await {
                 Ok(usage) => usage,
                 Err(_) => {
                     let until = aas_core::backoff::rate_limited_until(&key).unwrap_or_else(now_ms);

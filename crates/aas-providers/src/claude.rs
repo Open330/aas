@@ -613,7 +613,13 @@ async fn usage_inner(account: &str, recheck: bool) -> Usage {
         let standing = aas_core::backoff::rate_limited_until(&backoff_key);
         let hint_ms = wait_after_429(retry.as_deref(), standing, now_ms());
         let until = aas_core::backoff::record_rate_limit(&backoff_key, hint_ms);
-        let secs = ((until - now_ms()) / 1000).max(0);
+        // A long-lived account is measured again well before a long wait ends.
+        let retry_at = if long_lived {
+            aas_core::backoff::next_automatic_recheck(&backoff_key).unwrap_or(until)
+        } else {
+            until
+        };
+        let secs = ((retry_at - now_ms()) / 1000).max(0);
         return rate_limited_usage(headline, plan, meters, long_lived, secs);
     }
     if meters.is_empty() {
