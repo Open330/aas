@@ -12,9 +12,26 @@ All notable user-facing changes are recorded here. The format follows
   shims on `PATH` once the old path is gone, so the bare `claude`/`codex` no longer follows
   `aas switch`, while `aas migrate` used to report that nothing was left. aas does not edit the
   files.
+- `aas email <name> [address]` shows, sets or (`--clear`) forgets the email `aas list` shows for an
+  account. A Claude long-lived token cannot report its owner, so those accounts stayed blank unless
+  `accounts.json` was edited by hand; `aas login` now says so when it ends without an email.
+
+### Changed
+
+- The usage table shows resets more than a day away in days (`3d 5h` instead of `77h 10m`), as
+  `aas exec <provider>` already did.
 
 ### Fixed
 
+- `aas login` no longer replaces an account with someone else's. A browser signed in as another
+  person silently overwrote the named account's credential, and every login without a name
+  overwrote the same `personal.<provider>` account. Both are now refused and the stored credential
+  is kept; `aas email <name> <address>` hands a name over on purpose.
+- `aas login claude <name>` run from inside a session aas started with a long-lived token stored
+  that session's token under the new name and dropped the actual sign-in.
+- A Claude login whose profile request fails takes the email from Claude's own record of the
+  sign-in instead of leaving it blank.
+- An account named `shim` or `active` no longer takes over the command of that name.
 - `aas update` now updates the CLI sessions run. A direct `aas exec` (not through the shim)
   looked the agent up on `PATH`, while `aas update` updated the shim's pinned binary. With two
   installs, such as Codex standalone in `~/.local/bin` beside an npm copy, sessions kept running

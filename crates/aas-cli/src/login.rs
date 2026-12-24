@@ -162,6 +162,27 @@ async fn stop_agy(child: &mut tokio::process::Child) {
     let _ = child.wait().await;
 }
 
+/// Refuse to store a sign-in that belongs to someone other than the account it is meant for. The
+/// browser signs in whoever is logged in there, and storing that would silently replace the only
+/// copy of the account's own credential.
+async fn reject_other_identity(provider: Provider, target: &str) -> anyhow::Result<()> {
+    let recorded = AccountStore::open_default()
+        .get(provider.id(), target)?
+        .and_then(|account| account.email);
+    let Some(recorded) = recorded else {
+        return Ok(());
+    };
+    match provider.current_email().await {
+        Some(email) if !email.eq_ignore_ascii_case(&recorded) => anyhow::bail!(
+            "signed in as {email}, but {target} belongs to {recorded}; {target} was left as it was. \
+             Sign in as {recorded}, or store this one under its own name: aas login {} <new-name>. \
+             To hand {target} over to {email}, run `aas email {target} {email}` first.",
+            provider.id()
+        ),
+        _ => Ok(()),
+    }
+}
+
 async fn login_in_home(
     provider: Provider,
     target: &str,
@@ -171,6 +192,12 @@ async fn login_in_home(
     let key = normalize_provider_key(provider.id());
     let env_var = home_env_var(&key);
     let cmd = build_login_command(provider, device_auth)?;
+    if provider == Provider::Claude {
+        // `aas exec` hands a long-lived account to its session through this variable, so a shell
+        // opened there still carries it. Left set, it outranks the login that is about to happen
+        // and the session's own token would be stored under `target` instead.
+        std::env::remove_var("CLAUDE_CODE_OAUTH_TOKEN");
+    }
 
     let env = match (home, env_var) {
         (Some(h), Some(ev)) => Some((ev, h)),
@@ -209,7 +236,10 @@ async fn login_in_home(
     if let Some((ev, home)) = env {
         platform::set_home_override(ev, home);
     }
-    let res = provider.load_current(target, None).await;
+    let res = match reject_other_identity(provider, target).await {
+        Ok(()) => provider.load_current(target, None).await,
+        Err(error) => Err(error),
+    };
     if let Some((ev, _)) = env {
         platform::clear_home_override(ev);
     }
@@ -230,7 +260,17 @@ pub async fn run_login_flow(
     let target = name
         .map(String::from)
         .unwrap_or_else(|| derive_account_name(None, provider.id()));
-    AccountStore::open_default().validate_account_identity(provider.id(), &target)?;
+    let store = AccountStore::open_default();
+    store.validate_account_identity(provider.id(), &target)?;
+    // Without a name every login lands on the same default one, so a second account would
+    // replace the first.
+    if name.is_none() && store.get(provider.id(), &target)?.is_some() {
+        anyhow::bail!(
+            "{target} already exists. To add another account: aas login {0} <new-name>. \
+             To sign in to it again: aas login {0} {target}",
+            provider.id()
+        );
+    }
 
     if device_auth && provider == Provider::Claude && !long_lived {
         ui::hint("claude has no device flow — use `--long-lived` for headless setups.");

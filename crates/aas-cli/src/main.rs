@@ -198,6 +198,15 @@ enum Command {
     },
     /// Rename an account.
     Rename { from: String, to: String },
+    /// Show, set or `--clear` the email `aas list` shows for an account. Sign-in fills it when the
+    /// provider reports one; a Claude long-lived token never does.
+    Email {
+        name: String,
+        address: Option<String>,
+        /// Forget the recorded email.
+        #[arg(long, conflicts_with = "address")]
+        clear: bool,
+    },
     /// Remove a stored account.
     #[command(visible_alias = "rm")]
     Remove { args: Vec<String> },
@@ -374,6 +383,11 @@ async fn main() {
         } => candidates::run(&store, provider.as_deref(), &exclude, json, fresh).await,
         Command::Switch { provider, name } => cmd_switch(&store, &provider, name.as_deref()).await,
         Command::Rename { from, to } => cmd_rename(&store, &from, &to),
+        Command::Email {
+            name,
+            address,
+            clear,
+        } => cmd_email(&store, &name, address.as_deref(), clear),
         Command::Remove { args } => cmd_remove(&store, &args),
         Command::Sharing { name, share } => cmd_sharing(&store, &name, &share),
         Command::Hide { args } => cmd_set_hidden(&store, &args, true),
@@ -412,6 +426,16 @@ fn parse_cli_with_default_exec(store: &AccountStore) -> anyhow::Result<Cli> {
     Ok(Cli::parse_from(args))
 }
 
+/// Whether `word` names a subcommand or one of its aliases. Asked of clap rather than a list kept
+/// beside it, so an account can never shadow a command the list forgot.
+fn is_command(word: &str) -> bool {
+    use clap::CommandFactory;
+    word == "help"
+        || Cli::command().get_subcommands().any(|command| {
+            command.get_name() == word || command.get_all_aliases().any(|a| a == word)
+        })
+}
+
 fn rewrite_default_exec_args(
     store: &AccountStore,
     mut args: Vec<std::ffi::OsString>,
@@ -420,33 +444,6 @@ fn rewrite_default_exec_args(
         .get(1)
         .and_then(|value| value.to_str())
         .filter(|value| !value.starts_with('-'));
-    const COMMANDS: &[&str] = &[
-        "candidates",
-        "list",
-        "ls",
-        "usage",
-        "u",
-        "status",
-        "export",
-        "import",
-        "migrate",
-        "load",
-        "login",
-        "switch",
-        "s",
-        "rename",
-        "remove",
-        "rm",
-        "sharing",
-        "hide",
-        "unhide",
-        "refresh",
-        "exec",
-        "e",
-        "proxy",
-        "update",
-        "help",
-    ];
     if let Some(candidate) = first {
         // A provider with accounts but no active one still runs: `exec` auto-picks among them.
         let pickable_provider = || -> anyhow::Result<bool> {
@@ -455,7 +452,7 @@ fn rewrite_default_exec_args(
                 .transpose()?
                 .is_some_and(|accounts| !accounts.is_empty()))
         };
-        if !COMMANDS.contains(&candidate)
+        if !is_command(candidate)
             && (store.resolve_run_target(candidate)?.is_some() || pickable_provider()?)
         {
             args.insert(1, "exec".into());
@@ -1142,6 +1139,15 @@ async fn cmd_login(
             store.set_share(adapter.id(), &final_name, share_sel.value)?;
         }
         ui::success(format!("Logged in: {}/{}", adapter.id(), final_name));
+        // API keys carry no identity, so an empty email is expected there.
+        let email = store
+            .get(adapter.id(), &final_name)?
+            .and_then(|account| account.email);
+        if email.is_none() && !adapter.takes_api_key_login() {
+            ui::hint(format!(
+                "the provider did not report whose account this is; record it with: aas email {final_name} <address>"
+            ));
+        }
     }
     Ok(())
 }
@@ -1169,6 +1175,38 @@ fn cmd_rename(store: &AccountStore, from: &str, to: &str) -> anyhow::Result<()> 
     aas_core::usage_cache::invalidate(&format!("{}/{from}", account.provider));
     aas_core::usage_cache::invalidate(&format!("{}/{to}", account.provider));
     ui::success(format!("Renamed {from} → {to}"));
+    Ok(())
+}
+
+fn cmd_email(
+    store: &AccountStore,
+    name: &str,
+    address: Option<&str>,
+    clear: bool,
+) -> anyhow::Result<()> {
+    let Some(account) = store.get_by_name(name)? else {
+        anyhow::bail!("Account not found: {name}");
+    };
+    let id = format!("{}/{name}", account.provider);
+    if clear {
+        store.set_email(&account.provider, name, None)?;
+        ui::success(format!("Cleared the email of {id}"));
+    } else if let Some(address) = address {
+        let address = address.trim();
+        let valid = address.split_once('@').is_some_and(|(local, domain)| {
+            !local.is_empty() && !domain.is_empty() && !domain.contains('@')
+        }) && !address.contains(char::is_whitespace);
+        if !valid {
+            anyhow::bail!("Not an email address: {address:?}");
+        }
+        store.set_email(&account.provider, name, Some(address.to_string()))?;
+        ui::success(format!("{id} is {address}"));
+    } else {
+        match account.email {
+            Some(email) => println!("{email}"),
+            None => anyhow::bail!("No email recorded for {id}; set it: aas email {name} <address>"),
+        }
+    }
     Ok(())
 }
 
@@ -1424,7 +1462,10 @@ mod tests {
     #[test]
     fn known_commands_and_unknown_names_are_not_rewritten() {
         let (store, dir) = test_store();
-        for candidate in ["list", "unknown"] {
+        // An account named like a command must not take the command over.
+        store.add(AccountRecord::new("codex", "shim")).unwrap();
+        store.add(AccountRecord::new("codex", "rm")).unwrap();
+        for candidate in ["list", "shim", "active", "email", "rm", "help", "unknown"] {
             let args = vec!["aas".into(), candidate.into()];
             let rewritten = rewrite_default_exec_args(&store, args).unwrap();
             assert_eq!(rewritten.len(), 2);

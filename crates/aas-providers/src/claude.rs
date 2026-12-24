@@ -627,7 +627,9 @@ pub(crate) async fn current_email() -> Option<String> {
         }
     }
     let current = read_current_credentials()?;
-    extract_claude_email(&current).await
+    extract_claude_email(&current)
+        .await
+        .or_else(read_scoped_account_email)
 }
 
 pub(crate) async fn load_current(account: &str, label: Option<&str>) -> anyhow::Result<()> {
@@ -650,7 +652,9 @@ pub(crate) async fn load_current(account: &str, label: Option<&str>) -> anyhow::
             );
         }
     }
-    store_account_secret(PROVIDER, account, label, email, &current)?;
+    // Claude records who signed in beside the credential, so a failed profile request does not
+    // have to leave the account without an email.
+    store_account_secret(PROVIDER, account, label, email.or(scoped_email), &current)?;
     Ok(())
 }
 
