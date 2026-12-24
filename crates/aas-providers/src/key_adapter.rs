@@ -635,7 +635,8 @@ pub(crate) async fn refresh_grok(account: &str) -> RefreshOutcome {
         Ok(true) => " [native synced]".to_string(),
         Ok(false) => String::new(),
         Err(error) => format!(
-            "; the native Grok login still has the old token ({error}). Run: aas switch {account}"
+            "; the native Grok login still has the old token ({error}). Run: aas switch {}",
+            aas_core::naming::shell_arg(account)
         ),
     };
     RefreshOutcome {

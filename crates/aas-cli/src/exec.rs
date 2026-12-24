@@ -49,8 +49,9 @@ fn check_refresh(
     if let Some(outcome) = outcome {
         if !outcome.ok {
             anyhow::bail!(
-                "Cannot run {account}: {}. Run `aas refresh {account} --no-login` to diagnose.",
-                outcome.message
+                "Cannot run {account}: {}. Run `aas refresh {} --no-login` to diagnose.",
+                outcome.message,
+                aas_core::naming::shell_arg(account)
             );
         }
     }
@@ -215,14 +216,15 @@ fn set_0600(_p: &Path) {}
 /// Why a system profile cannot run. The CLI renews its own login, and a renewed login no longer
 /// equals the stored one: `aas switch` would then overwrite its only working copy.
 fn not_current_message(provider: &str, account: &str, signed_in: bool) -> String {
+    let name = aas_core::naming::shell_arg(account);
     let base = format!(
-        "{provider}/{account} is a system profile but is not current in system. Run: aas switch {account}"
+        "{provider}/{account} is a system profile but is not current in system. Run: aas switch {name}"
     );
     if !signed_in {
         return base;
     }
     format!(
-        "{base}\nThat replaces the {provider} login on this machine. If that login is {account}, renewed since, keep it with: aas load {provider} {account}"
+        "{base}\nThat replaces the {provider} login on this machine. If that login is {account}, renewed since, keep it with: aas load {provider} {name}"
     )
 }
 
@@ -1103,6 +1105,16 @@ mod claude_onboarding_seed_tests {
     fn a_renewed_native_login_is_not_only_told_to_switch() {
         assert!(not_current_message("codex", "work", true).contains("aas load codex work"));
         assert!(!not_current_message("codex", "work", false).contains("aas load"));
+        let quoted = aas_core::naming::shell_arg("my work");
+        let message = not_current_message("codex", "my work", true);
+        assert!(
+            message.contains(&format!("aas switch {quoted}")),
+            "{message}"
+        );
+        assert!(
+            message.contains(&format!("aas load codex {quoted}")),
+            "{message}"
+        );
     }
 
     #[test]

@@ -186,7 +186,10 @@ pub fn cmd_export(store: &AccountStore, name: &str, shell: Shell) -> anyhow::Res
             "{}/{} runs with its profile as the home directory, which a shell export cannot do safely.",
             acct.provider, acct.name
         ));
-        ui::hint(format!("run under it:  aas exec {name}"));
+        ui::hint(format!(
+            "run under it:  aas exec {}",
+            aas_core::naming::shell_arg(name)
+        ));
         return Ok(());
     }
     let vars = profile_env_vars(&key, system, home, secret.as_deref());
@@ -215,7 +218,10 @@ pub fn cmd_export(store: &AccountStore, name: &str, shell: Shell) -> anyhow::Res
     }
     // Only nudge when run interactively (not when the output is being eval'd/piped).
     if std::io::stdout().is_terminal() {
-        ui::hint(format!("apply with:  eval \"$(aas export {name})\""));
+        ui::hint(format!(
+            "apply with:  eval \"$(aas export {})\"",
+            aas_core::naming::shell_arg(name)
+        ));
     }
     Ok(())
 }

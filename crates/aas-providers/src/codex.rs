@@ -526,8 +526,9 @@ pub(crate) async fn usage(account: &str) -> Usage {
     // Usage is observational: explicit refresh and native interactive sessions own renewal.
     // Never run doctor here or repeat native refresh after an HTTP authentication failure.
     if is_expired_at(&raw, now_ms()) {
+        let name = aas_core::naming::shell_arg(account);
         return Usage::error("codex", format!(
-            "access token expired; run `aas refresh {account} --no-login` or `aas login codex {account} --device-auth`"
+            "access token expired; run `aas refresh {name} --no-login` or `aas login codex {name} --device-auth`"
         ));
     }
     let account_id = codex_account_id(&data);
