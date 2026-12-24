@@ -21,7 +21,9 @@ valid inference credentials, or compatibility. `cached` and `fetchedAtMs` descri
 freshness. `uncertain` marks an older reading that could not be renewed: the real
 quota may be higher or lower. Missing meters and usage errors are unknown, not available capacity.
 `usageCooldownUntilMs` is a usage-endpoint cooldown, not an inference reset time.
-Use `--fresh` to refresh evidence when needed; it still honors usage backoff.
+A Claude long-lived token is measured again hourly during that cooldown, so it may end early.
+Use `--fresh` to refresh evidence when needed; it still honors usage backoff, except that it
+may measure such an account once a minute.
 Repeat `--exclude <name>` to exclude accounts already attempted.
 An entry with reason `hidden` was set aside by the user: never pick it as an
 alternate unless the user names it.

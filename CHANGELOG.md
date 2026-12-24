@@ -52,7 +52,9 @@ All notable user-facing changes are recorded here. The format follows
 - A Claude long-lived token account that hit a 429 is measured again once an hour instead of only
   when `Retry-After` ends, which can be days after its quota came back. Until then automatic account
   selection skipped it and `aas usage` kept its last reading. Each check is one tiny inference
-  request on that account. Other accounts still wait for `Retry-After`.
+  request on that account. Other accounts still wait for `Retry-After`. A check that hangs is given up
+  after 2.5 seconds, one answered without `Retry-After` does not shorten the wait, and one that finds
+  the token rejected says so instead of "rate limited".
 - aas-bar shows resets more than a day away in days (`3d 5h` instead of `77h 10m`).
 
 ## [0.2.12] - 2026-12-10

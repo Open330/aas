@@ -206,6 +206,74 @@ fn a_long_lived_account_held_by_a_429_is_measured_again_hourly() {
     assert_eq!(requests.load(Ordering::SeqCst), 1);
 }
 
+/// A probe that hangs must not make `aas exec <provider>` time out and ignore the account beside it.
+#[test]
+fn a_hanging_recheck_does_not_hold_up_the_other_accounts() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let proxy = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        // Accept and never answer.
+        let _held: Vec<_> = listener.incoming().collect();
+    });
+    let fixture = Fixture::new();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+    const DAY: i64 = 86_400_000;
+    let run = |args: &[&str], input: &str| {
+        use std::io::Write;
+        let mut command = fixture.command();
+        for name in ["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"] {
+            command.env(name, &proxy);
+        }
+        let mut child = command
+            .env_remove("NO_PROXY")
+            .env_remove("no_proxy")
+            .args(args)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        stdin.write_all(input.as_bytes()).unwrap();
+        drop(stdin);
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let account = |name: &str| json!({"provider":"claude","name":name,"addedAt":"2026-01-01T00:00:00Z","profileType":"isolated","credential":r#"{"type":"claude-code-oauth-token","token":"synthetic-token"}"#});
+    run(
+        &["import", "-"],
+        &json!({"version":1,"accounts":[account("held"),account("ready")]}).to_string(),
+    );
+    let reading = |used: f64, age: i64| json!({"fetchedAtMs":now - age,"usage":{"headline":"long-lived token","plan":null,"meters":[{"label":"7d","used_pct":used,"reset_ms":now + 3 * DAY}],"notes":[],"error":null}});
+    std::fs::write(
+        fixture.0.join("usage-cache.json"),
+        json!({"version":1,"entries":{"claude/held":reading(100.0, DAY),"claude/ready":reading(10.0, 1_000)}}).to_string(),
+    )
+    .unwrap();
+    std::fs::write(
+        fixture.0.join("usage-backoff.json"),
+        json!({"version":2,"entries":{"claude/held":{"until_ms":now + 3 * DAY,"recorded_at_ms":now - DAY}}}).to_string(),
+    )
+    .unwrap();
+
+    let ranked: Value =
+        serde_json::from_str(&run(&["candidates", "--provider", "claude", "--json"], "")).unwrap();
+    let accounts = ranked["accounts"].as_array().unwrap();
+    assert_eq!(accounts[0]["name"], "ready", "{ranked}");
+    assert_eq!(accounts[0]["eligible"], true, "{ranked}");
+    // Cut off after its 2.5 s rather than reqwest's 20: the last reading, not an HTTP error.
+    assert_eq!(accounts[1]["reason"], "usage_rate_limited", "{ranked}");
+    assert_eq!(accounts[1]["uncertain"], true, "{ranked}");
+    let usage: Value = serde_json::from_str(&run(&["usage", "claude", "--json"], "")).unwrap();
+    for account in usage["accounts"].as_array().unwrap() {
+        assert!(account["error"].is_null(), "{account}");
+    }
+}
+
 #[test]
 fn credential_bundle_imports_from_stdin_and_exports_again() {
     use std::io::Write;
