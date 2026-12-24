@@ -10,6 +10,49 @@ use aas_providers::Provider;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+/// Starts the name of the temporary profile a login signs in to:
+/// `.login-stage-<account>-<pid>-<uuid>`.
+const STAGE_PREFIX: &str = ".login-stage-";
+
+/// Remove the temporary profiles of logins that were interrupted, with the credential one may
+/// hold. A login that is still running keeps its own. Best effort: the next login tries again.
+fn remove_abandoned_stages() {
+    let Ok(entries) = std::fs::read_dir(platform::profiles_dir()) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let dir_name = entry.file_name().to_string_lossy().into_owned();
+        let Some((provider, rest)) = dir_name.split_once(&format!("-{STAGE_PREFIX}")) else {
+            continue;
+        };
+        let pid = rest
+            .rsplit('-')
+            .nth(1)
+            .and_then(|pid| pid.parse::<u32>().ok());
+        if aas_providers::get_adapter(provider).is_some() && pid.is_some_and(process_is_gone) {
+            // The directory name is already in its on-disk form, which maps to itself.
+            let _ = secure_store::delete_secret(provider, &format!("{STAGE_PREFIX}{rest}"));
+        }
+    }
+}
+
+#[cfg(unix)]
+fn process_is_gone(pid: u32) -> bool {
+    let Ok(pid) = libc::pid_t::try_from(pid) else {
+        return false;
+    };
+    // Signal 0 only asks whether the process exists. Zero would mean our own process group.
+    pid > 0
+        && unsafe { libc::kill(pid, 0) } != 0
+        && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+}
+
+/// Unknown here, so nothing is removed.
+#[cfg(not(unix))]
+fn process_is_gone(_pid: u32) -> bool {
+    false
+}
+
 /// Native login argv, with the provider's headless/device flag appended when requested.
 fn build_login_command(provider: Provider, device_auth: bool) -> anyhow::Result<Vec<String>> {
     let mut cmd = provider.login_command().ok_or_else(|| {
@@ -442,8 +485,9 @@ pub async fn run_login_flow(
     // 6. Isolated agent profile → authenticate in a fresh sibling home. The existing profile is
     // never touched until provider.load_current has validated the new credential and atomically
     // committed it under `target`.
+    remove_abandoned_stages();
     let stage_name = format!(
-        ".login-stage-{}-{}-{}",
+        "{STAGE_PREFIX}{}-{}-{}",
         target,
         std::process::id(),
         uuid::Uuid::new_v4().simple()
@@ -484,6 +528,34 @@ mod tests {
     fn grok_login_does_not_invent_a_device_flag() {
         let command = build_login_command(Provider::Grok, true).unwrap();
         assert_eq!(command, ["grok", "login"]);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn only_abandoned_login_stages_are_removed() {
+        let _guard = ENV_LOCK.lock().await;
+        let root = std::env::temp_dir().join(format!("aas-login-stages-{}", uuid::Uuid::new_v4()));
+        std::env::set_var("AAS_CONFIG_DIR", &root);
+        let mut child = Command::new("true").spawn().unwrap();
+        let gone = child.id();
+        child.wait().unwrap();
+
+        let stage = |account: &str, pid: u32| format!("{STAGE_PREFIX}{account}-{pid}-0123abcd");
+        let abandoned = stage("my-work@x", gone);
+        let running = stage("other", std::process::id());
+        for name in [abandoned.as_str(), running.as_str(), "work-1-2"] {
+            secure_store::set_secret("codex", name, "token").unwrap();
+        }
+        remove_abandoned_stages();
+
+        let left = |name: &str| secure_store::get_secret("codex", name).is_some();
+        assert!(!left(&abandoned));
+        assert!(!profile_home("codex", &abandoned).exists());
+        assert!(left(&running));
+        assert!(left("work-1-2"));
+
+        std::env::remove_var("AAS_CONFIG_DIR");
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[cfg(unix)]

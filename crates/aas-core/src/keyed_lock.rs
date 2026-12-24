@@ -16,7 +16,8 @@ pub fn acquire(scope: &str, key: &str) -> io::Result<File> {
     acquire_in(&dir, scope, key)
 }
 
-fn acquire_in(dir: &Path, scope: &str, key: &str) -> io::Result<File> {
+/// As [`acquire`], with the lock file in `dir`.
+pub(crate) fn acquire_in(dir: &Path, scope: &str, key: &str) -> io::Result<File> {
     let file = open_in(dir, scope, key)?;
     file.lock_exclusive()?;
     Ok(file)
