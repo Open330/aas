@@ -509,6 +509,8 @@ mod tests {
         };
         let fetched = from_cache(entry, Some("rate limited".into()));
         assert!(fetched.cached);
+        // The fallback keeps the snapshot's own time; an old reading is never restamped as new.
+        assert_eq!(fetched.fetched_at_ms, Some(42));
         assert_eq!(fetched.usage.meters.len(), 1);
         assert_eq!(fetched.usage.error.as_deref(), Some("rate limited"));
         assert!(fetched.usage.notes[0].contains("may have changed since"));

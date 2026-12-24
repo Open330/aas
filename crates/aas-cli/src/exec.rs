@@ -513,7 +513,7 @@ fn pick_summary(candidate: &crate::candidates::Candidate, eligible: usize) -> St
             "  {} {}{:.0}% left",
             meter.label,
             if candidate.uncertain { "~" } else { "" },
-            meter.remaining_pct()
+            aas_core::pick::effective_remaining(meter, now)
         ));
         if let Some(reset) = meter.reset_ms.filter(|r| *r > now) {
             line.push_str(&format!(
@@ -912,6 +912,36 @@ pub async fn cmd_proxy(store: &AccountStore, name: &str, frontend: &str) -> anyh
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_pick_line_does_not_quote_a_window_that_already_reset() {
+        use aas_core::usage::Meter;
+        let now = crate::candidates::now_ms();
+        let summary = |reset_ms: i64, uncertain: bool| {
+            let meters = vec![Meter::new("7d", 90.0, Some(reset_ms))];
+            let candidate = crate::candidates::Candidate {
+                provider: "codex".into(),
+                name: "work".into(),
+                active: false,
+                eligible: true,
+                reason: "quota_available",
+                cached: true,
+                fetched_at_ms: Some(now),
+                uncertain,
+                cooldown_until_ms: None,
+                score: aas_core::pick::score(&meters, now),
+                meters,
+            };
+            pick_summary(&candidate, 1)
+        };
+        let passed = summary(now - 60_000, false);
+        assert!(passed.contains("7d 100% left"), "{passed}");
+        assert!(!passed.contains("resets"), "{passed}");
+        let passed = summary(now - 60_000, true);
+        assert!(passed.contains("7d ~100% left"), "{passed}");
+        let current = summary(now + 86_400_000, true);
+        assert!(current.contains("7d ~10% left"), "{current}");
+    }
 
     #[cfg(unix)]
     #[test]

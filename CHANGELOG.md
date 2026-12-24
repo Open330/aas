@@ -54,6 +54,9 @@ All notable user-facing changes are recorded here. The format follows
   selection skipped it and `aas usage` kept its last reading. Each check is one tiny inference
   request on that account. Other accounts still wait for `Retry-After`.
 - aas-bar shows resets more than a day away in days (`3d 5h` instead of `77h 10m`).
+- Automatic account selection and `aas candidates` no longer skip an account as `quota_exhausted`
+  because of a cached 100% from a window that has reset since. The `aas exec <provider>` pick line
+  no longer quotes that old window's remainder either.
 
 ## [0.2.12] - 2026-12-10
 
