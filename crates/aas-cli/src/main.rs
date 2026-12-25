@@ -413,6 +413,7 @@ async fn main() {
             shim::ShimAction::Status => shim::status(),
         },
     };
+    aas_providers::finish_renewals().await;
     if let Err(e) = result {
         ui::error(e);
         std::process::exit(1);

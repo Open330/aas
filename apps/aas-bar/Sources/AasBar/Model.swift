@@ -559,7 +559,9 @@ final class UsageModel: ObservableObject {
         let timedOut = process.isRunning && Date() >= deadline
         if process.isRunning {
             process.terminate()
-            let grace = Date().addingTimeInterval(2)
+            // aas first finishes a login renewal it has started, which can take 20 seconds.
+            // Killing it before that would lose the login.
+            let grace = Date().addingTimeInterval(25)
             while process.isRunning && Date() < grace {
                 Thread.sleep(forTimeInterval: 0.05)
             }

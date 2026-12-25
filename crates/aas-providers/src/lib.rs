@@ -13,6 +13,7 @@ mod claude;
 mod codex;
 mod common;
 mod cursor;
+mod hold_signals;
 mod key_adapter;
 mod native_owner;
 mod pi;
@@ -20,6 +21,7 @@ mod snapshot;
 
 pub use agy::FILE_TOKEN_STORAGE_ENV as AGY_FILE_TOKEN_STORAGE_ENV;
 pub use agy::LOGIN_FILE_STORAGE_ENV as AGY_LOGIN_FILE_STORAGE_ENV;
+pub use hold_signals::{finish_renewals, stop_if_asked};
 pub use key_adapter::{trusted_endpoint_base, KeyEndpoint};
 pub use snapshot::{
     resolve_scope, snapshot, snapshot_sorted, snapshot_sorted_with_cache, AccountUsage,

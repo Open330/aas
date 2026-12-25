@@ -859,6 +859,7 @@ pub(crate) async fn refresh(account: &str) -> RefreshOutcome {
         "refresh_token": refresh_token,
         "client_id": CLAUDE_OAUTH_CLIENT_ID,
     });
+    let _hold = crate::hold_signals::hold().await;
     let res = match client
         .post("https://console.anthropic.com/v1/oauth/token")
         .header("content-type", "application/json")
@@ -912,7 +913,10 @@ pub(crate) async fn refresh(account: &str) -> RefreshOutcome {
     oauth_obj.insert("expiresAt".into(), json!(expires_at));
     let oauth = Value::Object(oauth_obj);
     let mut new_raw = with_oauth(&parsed, &oauth);
-    if set_secret(PROVIDER, account, &new_raw).is_err() {
+    // Tried twice: Ctrl+C also stops the system tool that writes the Keychain.
+    if set_secret(PROVIDER, account, &new_raw).is_err()
+        && set_secret(PROVIDER, account, &new_raw).is_err()
+    {
         // A document too long for the Keychain takes a path with more ways to fail. The old refresh
         // token is already spent, so keep at least the sign-in.
         new_raw = json!({ "claudeAiOauth": oauth }).to_string();
@@ -923,7 +927,8 @@ pub(crate) async fn refresh(account: &str) -> RefreshOutcome {
 
     let mut synced = false;
     if read_current_credentials().as_deref() == Some(raw.as_str())
-        && write_active_credentials(&new_raw).is_ok()
+        && (write_active_credentials(&new_raw).is_ok()
+            || write_active_credentials(&new_raw).is_ok())
     {
         synced = true;
     }

@@ -32,6 +32,10 @@ All notable user-facing changes are recorded here. The format follows
 
 ### Fixed
 
+- Stopping aas while it renews a Claude or Grok login no longer loses the login. The old token stops
+  working as soon as the server answers, so Ctrl+C, a closed terminal or the aas-bar time limit at
+  that moment meant signing in again. On macOS and Linux aas now stores the renewed login first and
+  then stops.
 - Getting started: `aas login` and `aas exec` name the agent CLI that is not installed, instead of
   `No such file or directory`. With no account stored, `aas list`, `aas usage` and
   `aas exec <provider>` say how to add the first one, and `aas switch <name>` says the account was
