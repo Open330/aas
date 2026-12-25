@@ -129,10 +129,10 @@ extension Account {
         func m(_ label: String, _ used: Double, _ h: Double) -> Meter { Meter(label: label, usedPct: used, resetMs: inH(h)) }
         return [
             Account(provider: "claude", name: "work@example", email: nil, active: false, plan: "ultra", planLabel: "Ultra", headline: "", error: nil, notes: nil, meters: [m("7d", 100, 77)], cached: true, fetchedAtMs: inH(-38), uncertain: true),
-            Account(provider: "claude", name: "k-june@callabo", email: nil, active: true, plan: "ultra", planLabel: "Ultra", headline: "", error: nil, notes: nil, meters: [m("5h", 38, 1.5), m("7d", 85, 51)]),
-            Account(provider: "claude", name: "june@rtzr", email: "june@rtzr.ai", active: false, plan: "team", planLabel: "team · 5x", headline: "", error: nil, notes: nil, meters: [m("5h", 100, 1.7), m("7d", 98, 4.4)]),
+            Account(provider: "claude", name: "k-alex@example", email: nil, active: true, plan: "ultra", planLabel: "Ultra", headline: "", error: nil, notes: nil, meters: [m("5h", 38, 1.5), m("7d", 85, 51)]),
+            Account(provider: "claude", name: "alex@corp", email: "alex@corp.example", active: false, plan: "team", planLabel: "team · 5x", headline: "", error: nil, notes: nil, meters: [m("5h", 100, 1.7), m("7d", 98, 4.4)]),
             Account(provider: "codex", name: "personal.codex", email: nil, active: false, plan: "plus", planLabel: "plus", headline: "", error: nil, notes: nil, meters: [m("5h", 5, 4), m("7d", 24, 142)]),
-            Account(provider: "codex", name: "e-ed.codex", email: nil, active: true, plan: "pro", planLabel: "pro", headline: "", error: nil, notes: nil, meters: [m("5h", 7, 2), m("7d", 93, 16)]),
+            Account(provider: "codex", name: "j-do.codex", email: nil, active: true, plan: "pro", planLabel: "pro", headline: "", error: nil, notes: nil, meters: [m("5h", 7, 2), m("7d", 93, 16)]),
         ]
     }
 
