@@ -590,13 +590,7 @@ pub(crate) async fn refresh_grok(account: &str) -> RefreshOutcome {
             needs_relogin: true,
         };
     }
-    let Some(_hold) = crate::hold_signals::hold() else {
-        return RefreshOutcome {
-            ok: false,
-            message: "not renewed: aas is stopping".into(),
-            needs_relogin: false,
-        };
-    };
+    let _hold = crate::hold_signals::hold().await;
     let refreshed = match grok_refresh_grant(&stored.entry).await {
         Ok(refreshed) => refreshed,
         Err(error) => {

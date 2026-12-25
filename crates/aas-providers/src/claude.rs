@@ -859,9 +859,7 @@ pub(crate) async fn refresh(account: &str) -> RefreshOutcome {
         "refresh_token": refresh_token,
         "client_id": CLAUDE_OAUTH_CLIENT_ID,
     });
-    let Some(_hold) = crate::hold_signals::hold() else {
-        return fail("not renewed: aas is stopping".into());
-    };
+    let _hold = crate::hold_signals::hold().await;
     let res = match client
         .post("https://console.anthropic.com/v1/oauth/token")
         .header("content-type", "application/json")
@@ -929,7 +927,8 @@ pub(crate) async fn refresh(account: &str) -> RefreshOutcome {
 
     let mut synced = false;
     if read_current_credentials().as_deref() == Some(raw.as_str())
-        && write_active_credentials(&new_raw).is_ok()
+        && (write_active_credentials(&new_raw).is_ok()
+            || write_active_credentials(&new_raw).is_ok())
     {
         synced = true;
     }

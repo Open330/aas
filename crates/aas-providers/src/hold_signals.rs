@@ -26,9 +26,19 @@ fn held() -> MutexGuard<'static, Held> {
 /// Ending signals wait while any of these exists.
 pub(crate) struct HoldSignals(());
 
-/// Call just before the request that spends the old token. `None` means aas has already been asked
-/// to stop, so no further renewal may begin.
-pub(crate) fn hold() -> Option<HoldSignals> {
+/// Call just before the request that spends the old token. Once aas has been asked to stop, this
+/// waits for the renewals already running, and aas ends with the last of them.
+pub(crate) async fn hold() -> HoldSignals {
+    loop {
+        if let Some(hold) = try_hold() {
+            return hold;
+        }
+        finish_renewals().await;
+    }
+}
+
+/// `None` while a signal waits for another renewal: no further one may begin.
+fn try_hold() -> Option<HoldSignals> {
     let mut held = held();
     #[cfg(unix)]
     if held.renewals == 0 {
@@ -178,10 +188,10 @@ mod tests {
     #[test]
     fn a_signal_during_a_renewal_ends_aas_only_after_the_login_is_stored() {
         if let Some(note) = std::env::var_os(CASE) {
-            let first = hold().unwrap();
-            let second = hold().unwrap();
+            let first = try_hold().unwrap();
+            let second = try_hold().unwrap();
             unsafe { libc::raise(libc::SIGTERM) };
-            assert!(hold().is_none(), "a renewal began after the signal");
+            assert!(try_hold().is_none(), "a renewal began after the signal");
             drop(first);
             std::fs::write(&note, "stored").unwrap();
             drop(second);
@@ -205,7 +215,7 @@ mod tests {
             tokio::runtime::Runtime::new().unwrap().block_on(async {
                 // As `aas` runs: a broken pipe ends it.
                 unsafe { libc::signal(libc::SIGPIPE, libc::SIG_DFL) };
-                let renewal = hold().unwrap();
+                let renewal = try_hold().unwrap();
                 unsafe { libc::raise(libc::SIGPIPE) };
                 let mut interrupts =
                     tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())
@@ -214,7 +224,7 @@ mod tests {
                 unsafe { libc::raise(libc::SIGINT) };
                 interrupts.recv().await;
                 // With a handler already there, a renewal leaves the signal to it.
-                let _renewal = hold().unwrap();
+                let _renewal = try_hold().unwrap();
                 unsafe { libc::raise(libc::SIGINT) };
                 interrupts.recv().await;
             });
