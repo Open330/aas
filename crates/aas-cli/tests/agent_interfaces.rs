@@ -1386,6 +1386,79 @@ printf '%s|%s|%s' "${CLAUDE_CODE_OAUTH_TOKEN-unset}" "${CLAUDE_CONFIG_DIR-unset}
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn two_proxies_for_one_account_keep_their_own_settings() {
+    use std::io::{BufRead, BufReader};
+    use std::process::{Child, Stdio};
+
+    /// A running `aas proxy`, stopped when dropped.
+    struct Proxy {
+        child: Child,
+        url: String,
+        home: PathBuf,
+    }
+    impl Drop for Proxy {
+        fn drop(&mut self) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+    impl Proxy {
+        fn settings(&self) -> String {
+            std::fs::read_to_string(self.home.join("config.toml")).unwrap()
+        }
+    }
+
+    let fixture = Fixture::new();
+    fixture.import(json!([
+        {"provider":"kimi","name":"api","addedAt":"2026-01-01T00:00:00Z","profileType":"isolated",
+         "credential":"kimi-key"},
+    ]));
+    let start = || {
+        let mut child = fixture
+            .command()
+            // A pinned model list keeps the proxy from asking the real server for one.
+            .env("AAS_KIMI_MODELS", "test-model")
+            .args(["proxy", "api", "codex"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .unwrap();
+        let (mut url, mut home) = (String::new(), PathBuf::new());
+        for line in BufReader::new(child.stdout.take().unwrap()).lines() {
+            let line = line.unwrap();
+            if let Some(value) = line.strip_prefix("aas proxy: ") {
+                url = value.to_string();
+            } else if let Some(value) = line.strip_prefix("  export CODEX_HOME=") {
+                home = PathBuf::from(value.trim_matches('"'));
+            } else if line.starts_with("Press Ctrl+C") {
+                break;
+            }
+        }
+        Proxy { child, url, home }
+    };
+
+    let first = start();
+    assert!(first.settings().contains(&first.url));
+    let second = start();
+    assert!(
+        first.settings().contains(&first.url),
+        "the second proxy replaced the first one's settings"
+    );
+    assert!(second.settings().contains(&second.url));
+    assert_ne!(first.home, second.home);
+
+    // A folder keeps its sessions, so a later proxy takes the first free one again.
+    let (first_home, second_home) = (first.home.clone(), second.home.clone());
+    drop(first);
+    let third = start();
+    assert_eq!(third.home, first_home);
+    drop(second);
+    let fourth = start();
+    assert_eq!(fourth.home, second_home);
+}
+
 #[test]
 fn a_new_user_is_told_what_to_do_next() {
     let fixture = Fixture::new();

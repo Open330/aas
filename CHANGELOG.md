@@ -32,6 +32,9 @@ All notable user-facing changes are recorded here. The format follows
 
 ### Fixed
 
+- A second `aas proxy` for the same account and frontend no longer takes over the first one's
+  Codex, Grok or Pi settings. The agent of the first proxy was sent to the second one, which refused
+  it. The second proxy now has a home of its own; use the variables it prints.
 - Stopping aas while it renews a Claude or Grok login no longer loses the login. The old token stops
   working as soon as the server answers, so Ctrl+C, a closed terminal or the aas-bar time limit at
   that moment meant signing in again. On macOS and Linux aas now stores the renewed login first and
