@@ -253,6 +253,9 @@ wire contracts must not drift). Highlights / gotchas to carry over:
   unlike the key-test endpoint which uses `Bearer`. Easy to get wrong.
 - **Pi:** the complete `PI_CODING_AGENT_DIR/auth.json` is one credential snapshot; native login is
   performed through Pi's interactive `/login` command.
+- **Stopping during a renewal:** the server retires the old refresh token as it answers, so SIGINT,
+  SIGTERM and SIGHUP wait until a Claude or Grok renewal has stored its result, then take effect
+  (`hold_signals.rs`). The request's 20 s limit bounds the wait. Windows has no such protection.
 - **Expiry skew** is `+60s` for Claude, Codex, and refreshable Grok OIDC sessions.
 
 ## 8. Keychain & Platform Paths

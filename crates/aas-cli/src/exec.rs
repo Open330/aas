@@ -853,6 +853,7 @@ pub async fn cmd_exec(store: &AccountStore, name: &str, rest: &[String]) -> anyh
 
     cleanup(proxy_handle, &cross_home, exec_args.keep_context).await;
     if code != 0 {
+        aas_providers::finish_renewals().await;
         std::process::exit(code);
     }
     Ok(())
