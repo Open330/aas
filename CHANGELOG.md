@@ -39,6 +39,8 @@ All notable user-facing changes are recorded here. The format follows
   working as soon as the server answers, so Ctrl+C, a closed terminal or the aas-bar time limit at
   that moment meant signing in again. On macOS and Linux aas now stores the renewed login first and
   then stops.
+- When the login Claude Code itself uses cannot be given a renewed token, `aas refresh` says so and
+  points to `aas switch`. It used to leave the old token there without a word.
 - Getting started: `aas login` and `aas exec` name the agent CLI that is not installed, instead of
   `No such file or directory`. With no account stored, `aas list`, `aas usage` and
   `aas exec <provider>` say how to add the first one, and `aas switch <name>` says the account was
