@@ -210,6 +210,32 @@ mod tests {
     }
 
     #[test]
+    fn a_renewal_asked_for_while_stopping_never_begins() {
+        if let Some(note) = std::env::var_os(CASE) {
+            tokio::runtime::Runtime::new().unwrap().block_on(async {
+                let first = try_hold().unwrap();
+                unsafe { libc::raise(libc::SIGTERM) };
+                std::fs::write(&note, "waiting").unwrap();
+                let began = note.clone();
+                let second = tokio::spawn(async move {
+                    let _hold = hold().await;
+                    std::fs::write(&began, "began").unwrap();
+                });
+                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                drop(first);
+                let _ = second.await;
+            });
+            return;
+        }
+        let note = note_path();
+        let status = rerun("a_renewal_asked_for_while_stopping_never_begins", &note);
+        let written = std::fs::read_to_string(&note);
+        let _ = std::fs::remove_file(&note);
+        assert_eq!(written.unwrap(), "waiting");
+        assert_eq!(status.signal(), Some(libc::SIGTERM));
+    }
+
+    #[test]
     fn a_handler_installed_during_a_renewal_keeps_working() {
         if let Some(note) = std::env::var_os(CASE) {
             tokio::runtime::Runtime::new().unwrap().block_on(async {

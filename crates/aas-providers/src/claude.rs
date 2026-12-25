@@ -817,6 +817,24 @@ fn with_oauth(document: &Value, oauth: &Value) -> String {
     document.to_string()
 }
 
+/// Give the native Claude login the renewed credential, but only while it holds the one just used.
+///
+/// Tried twice, since Ctrl+C also stops the system tool that reads and writes the Keychain. Each
+/// try looks again at whose login is there: Claude does not take aas's lock, so another account may
+/// have signed in meanwhile. The first try may also have written `renewed` before it failed.
+fn sync_native(
+    used: &str,
+    renewed: &str,
+    read: impl Fn() -> std::io::Result<Option<String>>,
+    write: impl Fn(&str) -> anyhow::Result<()>,
+) -> anyhow::Result<bool> {
+    let attempt = || match read()? {
+        Some(native) if native == used || native == renewed => write(renewed).map(|()| true),
+        _ => Ok(false),
+    };
+    attempt().or_else(|_| attempt())
+}
+
 pub(crate) async fn refresh(account: &str) -> RefreshOutcome {
     let fail = |m: String| RefreshOutcome {
         ok: false,
@@ -925,20 +943,24 @@ pub(crate) async fn refresh(account: &str) -> RefreshOutcome {
         }
     }
 
-    let mut synced = false;
-    if read_current_credentials().as_deref() == Some(raw.as_str())
-        && (write_active_credentials(&new_raw).is_ok()
-            || write_active_credentials(&new_raw).is_ok())
-    {
-        synced = true;
-    }
+    let native = sync_native(
+        &raw,
+        &new_raw,
+        || Ok(native_credentials()?.into_iter().next().map(|(raw, _)| raw)),
+        write_active_credentials,
+    );
+    let native = match native {
+        Ok(true) => " [native synced]".to_string(),
+        Ok(false) => String::new(),
+        Err(error) => format!(
+            "; the native Claude login still has the old token ({error}). Run: aas switch {}",
+            aas_core::naming::shell_arg(account)
+        ),
+    };
     let iso = Timestamp::from_millisecond(expires_at)
         .map(|timestamp| format!("{timestamp:.3}"))
         .unwrap_or_default();
-    done(format!(
-        "refreshed (expires {iso}){}",
-        if synced { " [native synced]" } else { "" }
-    ))
+    done(format!("refreshed (expires {iso}){native}"))
 }
 
 pub(crate) fn login_command() -> Option<Vec<String>> {
@@ -982,6 +1004,50 @@ mod tests {
         assert!(!renewed_elsewhere(Some(&stored("old", later)), "old", now));
         assert!(!renewed_elsewhere(Some(&stored("new", now)), "old", now));
         assert!(!renewed_elsewhere(None, "old", now));
+    }
+
+    #[test]
+    fn an_interrupted_sync_is_tried_again_but_never_replaces_another_login() {
+        use std::cell::{Cell, RefCell};
+        // What is in the native place, and which calls fail, by position.
+        let run = |fail_read: Option<u32>, fail_write: Option<u32>, meanwhile: Option<&str>| {
+            let native = RefCell::new("used".to_string());
+            let (reads, writes) = (Cell::new(0), Cell::new(0));
+            let next = |count: &Cell<u32>| {
+                count.set(count.get() + 1);
+                Some(count.get())
+            };
+            let result = sync_native(
+                "used",
+                "renewed",
+                || {
+                    if next(&reads) == fail_read {
+                        return Err(std::io::Error::other("interrupted"));
+                    }
+                    Ok(Some(native.borrow().clone()))
+                },
+                |raw| {
+                    if next(&writes) == fail_write {
+                        if let Some(other) = meanwhile {
+                            *native.borrow_mut() = other.to_string();
+                        }
+                        anyhow::bail!("interrupted");
+                    }
+                    *native.borrow_mut() = raw.to_string();
+                    Ok(())
+                },
+            );
+            (result.unwrap(), native.into_inner())
+        };
+        let synced = (true, "renewed".to_string());
+        assert_eq!(run(None, None, None), synced);
+        assert_eq!(run(Some(1), None, None), synced);
+        assert_eq!(run(None, Some(1), None), synced);
+        assert_eq!(run(None, Some(1), Some("renewed")), synced);
+        assert_eq!(
+            run(None, Some(1), Some("someone else")),
+            (false, "someone else".to_string())
+        );
     }
 
     #[test]
