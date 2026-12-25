@@ -18,11 +18,33 @@ All notable user-facing changes are recorded here. The format follows
 
 ### Changed
 
+- `aas switch` first saves the login it is about to replace. The CLIs renew their login in place, so
+  the copy in use was often the only working one, and switching threw it away. It now goes to the
+  stored account it provably belongs to, unless that account already holds a newer copy. When aas
+  cannot tell whose it is, or cannot read it, nothing is switched and the message says how to go on.
+  Claude's owner, organization included, is looked up online with both the login in use and the
+  stored one, so a renewed Claude login stops the switch while offline or once either has expired.
+- `aas list --debug` says whether each credential is stored and readable. It printed the credential.
+- `aas export --all` no longer prints every credential to a terminal. Piping and `-o <file>` work as
+  before.
 - The usage table shows resets more than a day away in days (`3d 5h` instead of `77h 10m`), as
   `aas exec <provider>` already did.
 
 ### Fixed
 
+- Getting started: `aas login` and `aas exec` name the agent CLI that is not installed, instead of
+  `No such file or directory`. With no account stored, `aas list`, `aas usage` and
+  `aas exec <provider>` say how to add the first one, and `aas switch <name>` says the account was
+  not found.
+- Commands that aas suggests quote an account name a shell would split, such as `my work`. Pasted as
+  printed, `aas email my work <address>` failed.
+- Starting several Codex sessions at once no longer loses hook trust from the shared Codex
+  `config.toml`, and an edit made to the file at that moment is kept. Each session rewrote the
+  whole file from the copy it had read.
+- A login interrupted partway, for example with Ctrl+C, could leave its credential in a temporary
+  profile for good. The next isolated login removes leftovers more than a day old (macOS and
+  Linux).
+- `aas export --shell fish` keeps a backtick in a value. It came out as a backslash and a backtick.
 - `aas login` no longer replaces an account with someone else's. A browser signed in as another
   person silently overwrote the named account's credential, and every login without a name
   overwrote the same `personal.<provider>` account. Both are now refused and the stored credential

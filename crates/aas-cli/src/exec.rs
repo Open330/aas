@@ -49,8 +49,9 @@ fn check_refresh(
     if let Some(outcome) = outcome {
         if !outcome.ok {
             anyhow::bail!(
-                "Cannot run {account}: {}. Run `aas refresh {account} --no-login` to diagnose.",
-                outcome.message
+                "Cannot run {account}: {}. Run `aas refresh {} --no-login` to diagnose.",
+                outcome.message,
+                aas_core::naming::shell_arg(account)
             );
         }
     }
@@ -212,17 +213,18 @@ fn set_0600(p: &Path) {
 #[cfg(not(unix))]
 fn set_0600(_p: &Path) {}
 
-/// Why a system profile cannot run. The CLI renews its own login, and a renewed login no longer
-/// equals the stored one: `aas switch` would then overwrite its only working copy.
+/// Why a system profile cannot run. The login in its place may be this account's own, renewed
+/// since by the CLI, so say what `aas switch` does with it.
 fn not_current_message(provider: &str, account: &str, signed_in: bool) -> String {
+    let name = aas_core::naming::shell_arg(account);
     let base = format!(
-        "{provider}/{account} is a system profile but is not current in system. Run: aas switch {account}"
+        "{provider}/{account} is a system profile but is not current in system. Run: aas switch {name}"
     );
     if !signed_in {
         return base;
     }
     format!(
-        "{base}\nThat replaces the {provider} login on this machine. If that login is {account}, renewed since, keep it with: aas load {provider} {account}"
+        "{base}\nThat replaces the {provider} login on this machine. It is saved to its own account first; if aas cannot tell whose it is, nothing is switched."
     )
 }
 
@@ -420,6 +422,11 @@ fn resolve_target(store: &AccountStore, name: &str) -> anyhow::Result<aas_core::
         return Ok(account);
     }
     if let Some(provider) = normalize_provider(name) {
+        if store.list(Some(&provider))?.is_empty() {
+            anyhow::bail!(
+                "No {provider} account is stored yet. Keep the login you already use with: aas load {provider}, or sign in with: aas login {provider} <name>"
+            );
+        }
         anyhow::bail!(
             "No active account for provider '{provider}'. Name an account, or run: aas switch <account>"
         );
@@ -840,7 +847,7 @@ pub async fn cmd_exec(store: &AccountStore, name: &str, rest: &[String]) -> anyh
         }
         Err(e) => {
             cleanup(proxy_handle, &cross_home, exec_args.keep_context).await;
-            anyhow::bail!("Failed to launch {}: {e}", spec.bin);
+            return Err(crate::login::cannot_start(spec.bin, &e));
         }
     };
 
@@ -1011,6 +1018,7 @@ mod tests {
 
     #[test]
     fn only_a_home_the_caller_chose_survives_a_system_profile_launch() {
+        let _guard = crate::login::tests::ENV_LOCK.blocking_lock();
         let profile = platform::profiles_dir().join("claude-someone_claude");
         let inherited = profile.display().to_string();
 
@@ -1100,9 +1108,15 @@ mod claude_onboarding_seed_tests {
     use super::{claude_onboarding_seed, not_current_message, seed_agent_home};
 
     #[test]
-    fn a_renewed_native_login_is_not_only_told_to_switch() {
-        assert!(not_current_message("codex", "work", true).contains("aas load codex work"));
-        assert!(!not_current_message("codex", "work", false).contains("aas load"));
+    fn the_advice_says_what_happens_to_the_login_in_use() {
+        assert!(not_current_message("codex", "work", true).contains("saved to its own account"));
+        assert!(!not_current_message("codex", "work", false).contains("replaces"));
+        let quoted = aas_core::naming::shell_arg("my work");
+        let message = not_current_message("codex", "my work", true);
+        assert!(
+            message.contains(&format!("aas switch {quoted}")),
+            "{message}"
+        );
     }
 
     #[test]

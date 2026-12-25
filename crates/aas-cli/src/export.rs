@@ -30,6 +30,12 @@ fn esc_posix(v: &str) -> String {
         .replace('`', "\\`")
 }
 
+/// For fish's single quotes. Inside its double quotes a backtick cannot be escaped: `\`` stays two
+/// characters.
+fn esc_fish(v: &str) -> String {
+    v.replace('\\', "\\\\").replace('\'', "\\'")
+}
+
 fn esc_ps(v: &str) -> String {
     v.replace('`', "``").replace('"', "`\"").replace('$', "`$")
 }
@@ -37,7 +43,7 @@ fn esc_ps(v: &str) -> String {
 fn fmt_line(shell: Shell, k: &str, v: &str) -> String {
     match shell {
         Shell::Posix => format!("export {k}=\"{}\"", esc_posix(v)),
-        Shell::Fish => format!("set -gx {k} \"{}\"", esc_posix(v)),
+        Shell::Fish => format!("set -gx {k} '{}'", esc_fish(v)),
         Shell::Powershell => format!("$env:{k} = \"{}\"", esc_ps(v)),
     }
 }
@@ -186,7 +192,10 @@ pub fn cmd_export(store: &AccountStore, name: &str, shell: Shell) -> anyhow::Res
             "{}/{} runs with its profile as the home directory, which a shell export cannot do safely.",
             acct.provider, acct.name
         ));
-        ui::hint(format!("run under it:  aas exec {name}"));
+        ui::hint(format!(
+            "run under it:  aas exec {}",
+            aas_core::naming::shell_arg(name)
+        ));
         return Ok(());
     }
     let vars = profile_env_vars(&key, system, home, secret.as_deref());
@@ -215,7 +224,10 @@ pub fn cmd_export(store: &AccountStore, name: &str, shell: Shell) -> anyhow::Res
     }
     // Only nudge when run interactively (not when the output is being eval'd/piped).
     if std::io::stdout().is_terminal() {
-        ui::hint(format!("apply with:  eval \"$(aas export {name})\""));
+        ui::hint(format!(
+            "apply with:  eval \"$(aas export {})\"",
+            aas_core::naming::shell_arg(name)
+        ));
     }
     Ok(())
 }
@@ -246,13 +258,14 @@ fn export_all(out: Option<&Path>, vault: bool) -> anyhow::Result<()> {
             "refusing plaintext credential-file export on Windows because owner-only ACLs cannot be guaranteed; use --vault or pipe stdout directly"
         );
     }
-    let bundle = aas_import::export_bundle()?;
-    let n = bundle.accounts.len();
-    if vault && out.is_none() && std::io::stdout().is_terminal() {
+    if out.is_none() && std::io::stdout().is_terminal() {
         anyhow::bail!(
-            "refusing to print an encrypted vault to the terminal; use -o <file> or pipe stdout"
+            "refusing to print {} to the terminal; use -o <file> or pipe it: aas export --all | ssh other-host aas import -",
+            if vault { "an encrypted vault" } else { "every account's credentials" }
         );
     }
+    let bundle = aas_import::export_bundle()?;
+    let n = bundle.accounts.len();
     let bytes = if vault {
         aas_import::encrypt_bundle(&bundle, &vault_passphrase()?)?
     } else {
@@ -277,15 +290,7 @@ fn export_all(out: Option<&Path>, vault: bool) -> anyhow::Result<()> {
                 );
             }
         }
-        None => {
-            std::io::stdout().write_all(&bytes)?;
-            if !vault && std::io::stdout().is_terminal() {
-                ui::warn(
-                    "this bundle holds plaintext credentials — pipe it, don't leave it on screen.",
-                );
-                ui::hint("migrate:  aas export --all | ssh other-host aas import -");
-            }
-        }
+        None => std::io::stdout().write_all(&bytes)?,
     }
     Ok(())
 }
@@ -406,6 +411,14 @@ mod tests {
         assert!(stale("grok", false, r#"{"key":"k"}"#, true).is_empty());
         assert!(stale("zai", false, "k", true).is_empty());
         assert!(stale("agy", true, "{}", true).is_empty());
+    }
+
+    #[test]
+    fn fish_values_survive_its_quoting() {
+        assert_eq!(
+            fmt_line(Shell::Fish, "A_KEY", "a\\b\"c$d`e'f"),
+            r#"set -gx A_KEY 'a\\b"c$d`e\'f'"#
+        );
     }
 
     #[test]

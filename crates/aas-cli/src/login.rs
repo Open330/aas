@@ -9,6 +9,74 @@ use aas_core::store::AccountStore;
 use aas_providers::Provider;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::Duration;
+
+/// Starts the name of the temporary profile a login signs in to:
+/// `.login-stage-<account>-<pid>-<uuid>`.
+const STAGE_PREFIX: &str = ".login-stage-";
+
+/// No sign-in takes this long. The process id alone does not settle it: with a state directory
+/// shared between hosts or containers, the login may be running on another one.
+const STAGE_MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// The provider, stage name and process id in a temporary profile's directory name. A removal that
+/// was itself cut short leaves `.deleted-<directory name>.<pid>.<seq>`, which counts too.
+fn parse_stage_dir(dir_name: &str) -> Option<(&str, &str, u32)> {
+    let live_name = match dir_name.strip_prefix(".deleted-") {
+        Some(deleted) => deleted.rsplitn(3, '.').nth(2)?,
+        None => dir_name,
+    };
+    let at = live_name.find(&format!("-{STAGE_PREFIX}"))?;
+    let (provider, stage) = (&live_name[..at], &live_name[at + 1..]);
+    let mut parts = stage.rsplitn(3, '-');
+    let id = parts.next()?;
+    let pid = parts.next()?.parse().ok()?;
+    let known = aas_providers::get_adapter(provider).is_some();
+    (known && id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()))
+        .then_some((provider, stage, pid))
+}
+
+/// Remove the temporary profiles of logins that were interrupted, with the credential one may
+/// hold. Best effort: the next login tries again.
+fn remove_abandoned_stages() {
+    let Ok(entries) = std::fs::read_dir(platform::profiles_dir()) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let dir_name = entry.file_name().to_string_lossy().into_owned();
+        let Some((provider, stage, pid)) = parse_stage_dir(&dir_name) else {
+            continue;
+        };
+        let old = entry
+            .metadata()
+            .and_then(|meta| meta.modified())
+            .is_ok_and(|at| at.elapsed().is_ok_and(|age| age > STAGE_MAX_AGE));
+        if old && process_is_gone(pid) {
+            // The stage name is already in its on-disk form, which maps to itself.
+            // The directory is the only record of the stage's Keychain item: keep it until that is gone.
+            if secure_store::delete_secret(provider, stage).is_ok() {
+                let _ = secure_store::cleanup_quarantines(provider, stage);
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+fn process_is_gone(pid: u32) -> bool {
+    let Ok(pid) = libc::pid_t::try_from(pid) else {
+        return false;
+    };
+    // Signal 0 only asks whether the process exists. Zero would mean our own process group.
+    pid > 0
+        && unsafe { libc::kill(pid, 0) } != 0
+        && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+}
+
+/// Unknown here, so nothing is removed.
+#[cfg(not(unix))]
+fn process_is_gone(_pid: u32) -> bool {
+    false
+}
 
 /// Native login argv, with the provider's headless/device flag appended when requested.
 fn build_login_command(provider: Provider, device_auth: bool) -> anyhow::Result<Vec<String>> {
@@ -87,8 +155,19 @@ fn run_native(
         _ => {}
     }
     // stdio inherited by default → interactive login works.
-    let status = c.status()?;
-    Ok(status)
+    c.status().map_err(|error| cannot_start(&cmd[0], &error))
+}
+
+/// Why the agent CLI `bin` did not start. The system's own text for a missing program names
+/// neither the program nor what to do about it.
+pub(crate) fn cannot_start(bin: &str, error: &std::io::Error) -> anyhow::Error {
+    if error.kind() == std::io::ErrorKind::NotFound {
+        anyhow::anyhow!(
+            "`{bin}` was not found on PATH. aas runs the agent's own CLI: install it, then try again."
+        )
+    } else {
+        anyhow::anyhow!("could not start {bin}: {error}")
+    }
 }
 
 /// Whether `raw` is an agy token document that can sign in.
@@ -134,7 +213,7 @@ async fn run_agy_login(home: &Path) -> anyhow::Result<()> {
         .env_remove("AGY_ADC_AUTH")
         .current_dir(home)
         .spawn()
-        .map_err(|error| anyhow::anyhow!("could not start agy: {error}"))?;
+        .map_err(|error| cannot_start("agy", &error))?;
     loop {
         tokio::select! {
             status = child.wait() => {
@@ -199,8 +278,9 @@ pub(crate) async fn reject_other_identity(
         Some(email) if !email.eq_ignore_ascii_case(&recorded) => anyhow::bail!(
             "signed in as {email}, but {target} belongs to {recorded}; {target} was left as it was. \
              Sign in as {recorded}, or store this one under its own name: aas {command} {} <new-name>. \
-             To hand {target} over to {email}, run `aas email {target} {email}` first.",
-            provider.id()
+             To hand {target} over to {email}, run `aas email {} {email}` first.",
+            provider.id(),
+            aas_core::naming::shell_arg(target)
         ),
         _ => Ok(()),
     }
@@ -235,8 +315,9 @@ pub(crate) fn reject_unknown_identity(
     anyhow::bail!(
         "could not tell whose {0} credential this is, and {target} belongs to {recorded}; {target} \
          was left as it was. Store this one under its own name: aas load {0} <new-name>. To renew \
-         {target} instead, run: aas login {0} {target}{1}",
+         {target} instead, run: aas login {0} {1}{2}",
         provider.id(),
+        aas_core::naming::shell_arg(target),
         if long_lived { " --long-lived" } else { "" }
     )
 }
@@ -326,8 +407,9 @@ pub async fn run_login_flow(
     if name.is_none() && store.get(provider.id(), &target)?.is_some() {
         anyhow::bail!(
             "{target} already exists. To add another account: aas login {0} <new-name>. \
-             To sign in to it again: aas login {0} {target}",
-            provider.id()
+             To sign in to it again: aas login {0} {1}",
+            provider.id(),
+            aas_core::naming::shell_arg(&target)
         );
     }
 
@@ -407,7 +489,8 @@ pub async fn run_login_flow(
             }
         }
         anyhow::bail!(
-            "Pi has no non-interactive login command. Run `pi`, complete `/login`, then `aas load pi {target}`. Or set PI_AUTH_JSON to a complete auth.json document."
+            "Pi has no non-interactive login command. Run `pi`, complete `/login`, then `aas load pi {}`. Or set PI_AUTH_JSON to a complete auth.json document.",
+            aas_core::naming::shell_arg(&target)
         );
     }
 
@@ -438,8 +521,9 @@ pub async fn run_login_flow(
     // 6. Isolated agent profile → authenticate in a fresh sibling home. The existing profile is
     // never touched until provider.load_current has validated the new credential and atomically
     // committed it under `target`.
+    remove_abandoned_stages();
     let stage_name = format!(
-        ".login-stage-{}-{}-{}",
+        "{STAGE_PREFIX}{}-{}-{}",
         target,
         std::process::id(),
         uuid::Uuid::new_v4().simple()
@@ -465,10 +549,11 @@ pub async fn run_login_flow(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
-    static ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    /// Held by every test that sets or depends on `AAS_CONFIG_DIR`.
+    pub(crate) static ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
     #[test]
     fn codex_device_login_adds_headless_flag() {
@@ -480,6 +565,56 @@ mod tests {
     fn grok_login_does_not_invent_a_device_flag() {
         let command = build_login_command(Provider::Grok, true).unwrap();
         assert_eq!(command, ["grok", "login"]);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn only_abandoned_login_stages_are_removed() {
+        let _guard = ENV_LOCK.lock().await;
+        let root = std::env::temp_dir().join(format!("aas-login-stages-{}", uuid::Uuid::new_v4()));
+        std::env::set_var("AAS_CONFIG_DIR", &root);
+        let mut child = Command::new("true").spawn().unwrap();
+        let gone = child.id();
+        child.wait().unwrap();
+
+        let stage = |account: &str, pid: u32| {
+            format!(
+                "{STAGE_PREFIX}{account}-{pid}-{}",
+                uuid::Uuid::new_v4().simple()
+            )
+        };
+        let abandoned = stage("my-work@x", gone);
+        let recent = stage("recent", gone);
+        let running = stage("other", std::process::id());
+        let account = ".login-stage-work";
+        for name in [abandoned.as_str(), &recent, &running, account] {
+            secure_store::set_secret("codex", name, "token").unwrap();
+        }
+        let half_deleted = platform::profiles_dir().join(format!(
+            ".deleted-{}.{gone}.0",
+            aas_core::naming::safe_profile_dir_name("codex", &stage("x", gone))
+        ));
+        std::fs::create_dir_all(&half_deleted).unwrap();
+        let long_ago = std::time::SystemTime::now() - 2 * STAGE_MAX_AGE;
+        for dir in [
+            profile_home("codex", &abandoned),
+            profile_home("codex", &running),
+            profile_home("codex", account),
+            half_deleted.clone(),
+        ] {
+            let dir = std::fs::File::open(dir).unwrap();
+            dir.set_modified(long_ago).unwrap();
+        }
+        remove_abandoned_stages();
+
+        assert!(!profile_home("codex", &abandoned).exists());
+        assert!(!half_deleted.exists());
+        for name in [recent.as_str(), &running, account] {
+            assert!(secure_store::get_secret("codex", name).is_some(), "{name}");
+        }
+
+        std::env::remove_var("AAS_CONFIG_DIR");
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[cfg(unix)]

@@ -65,6 +65,185 @@ fn switching_a_profile_preserves_its_explicit_isolation() {
     );
 }
 
+/// An unsigned token carrying `claims`.
+fn jwt(claims: serde_json::Value) -> String {
+    use base64::Engine;
+    let body = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(claims.to_string());
+    format!("e30.{body}.sig")
+}
+
+/// A codex login of `email`, in the one workspace every fixture account shares.
+fn codex_login(email: &str, refresh: &str, exp: i64) -> String {
+    json!({"auth_mode":"chatgpt","tokens":{
+        "id_token": jwt(json!({"email": email})),
+        "access_token": jwt(json!({"exp": exp})),
+        "refresh_token": refresh,
+        "account_id": "synthetic-workspace",
+    }})
+    .to_string()
+}
+
+/// Two stored codex accounts, `work` and `home`, with `native` in the native store.
+fn two_accounts(native: &str) -> (Fixture, PathBuf, PathBuf, PathBuf) {
+    let f = Fixture::new();
+    std::fs::create_dir_all(f.0.join("profiles/codex-home")).unwrap();
+    std::fs::write(
+        f.0.join("accounts.json"),
+        json!({"version":1,"accounts":[
+            {"provider":"codex","name":"work","addedAt":"2026-01-01","profileType":"isolated"},
+            {"provider":"codex","name":"home","addedAt":"2026-01-01","profileType":"isolated"},
+        ]})
+        .to_string(),
+    )
+    .unwrap();
+    let work = f.0.join("profiles/codex-work/auth.json");
+    let home = f.0.join("profiles/codex-home/auth.json");
+    let live = f.0.join("native/auth.json");
+    std::fs::write(&work, codex_login("work@example.com", "w1", 4_000_000_000)).unwrap();
+    std::fs::write(&home, codex_login("home@example.com", "h1", 4_000_000_000)).unwrap();
+    std::fs::write(&live, native).unwrap();
+    (f, work, home, live)
+}
+
+#[test]
+fn switching_first_saves_the_renewed_login_to_its_own_account() {
+    let renewed = codex_login("work@example.com", "w2", 4_100_000_000);
+    let read = |path: &PathBuf| std::fs::read_to_string(path).unwrap();
+
+    let (f, work, home, live) = two_accounts(&renewed);
+    let r = f.command().args(["switch", "home"]).output().unwrap();
+    assert!(r.status.success(), "{r:?}");
+    assert_eq!(read(&work), renewed);
+    assert_eq!(read(&live), read(&home));
+
+    // Switching to the very account that was renewed must not put its older login back.
+    let (f, work, _, live) = two_accounts(&renewed);
+    let r = f.command().args(["switch", "work"]).output().unwrap();
+    assert!(r.status.success(), "{r:?}");
+    assert_eq!(read(&work), renewed);
+    assert_eq!(read(&live), renewed);
+}
+
+#[test]
+fn switching_refuses_to_replace_a_login_nobody_owns() {
+    let stranger = codex_login("other@example.com", "x1", 4_100_000_000);
+    let (f, work, home, live) = two_accounts(&stranger);
+    let read = |path: &PathBuf| std::fs::read_to_string(path).unwrap();
+    let before = (read(&work), read(&home));
+
+    let r = f.command().args(["switch", "home"]).output().unwrap();
+    assert!(!r.status.success());
+    let stderr = String::from_utf8_lossy(&r.stderr);
+    assert!(stderr.contains("aas load codex <new-name>"), "{stderr}");
+    assert_eq!((read(&work), read(&home)), before);
+    assert_eq!(read(&live), stranger);
+    assert!(!f.0.join(".active.json").exists());
+
+    // The advice it gives has to lead out.
+    let r = f
+        .command()
+        .args(["load", "codex", "other"])
+        .output()
+        .unwrap();
+    assert!(r.status.success(), "{r:?}");
+    let r = f.command().args(["switch", "home"]).output().unwrap();
+    assert!(r.status.success(), "{r:?}");
+    assert_eq!(read(&live), before.1);
+}
+
+/// The Keychain item and the file can hold different logins, and a switch replaces both. The
+/// login has expired, so nothing is asked over the network.
+#[test]
+fn switching_claude_does_not_drop_a_login_left_in_the_file() {
+    let f = Fixture::new();
+    let login = |token: &str| {
+        json!({"claudeAiOauth":{"accessToken":token,"refreshToken":token,"expiresAt":1}})
+            .to_string()
+    };
+    let bundle = f.0.join("bundle.json");
+    std::fs::write(
+        &bundle,
+        json!({"version":1,"accounts":[{"provider":"claude","name":"main","addedAt":"2026-01-01","profileType":"isolated","credential":login("stored")}]}).to_string(),
+    )
+    .unwrap();
+    let native = f.0.join("claude");
+    std::fs::create_dir(&native).unwrap();
+    let file = native.join(".credentials.json");
+    std::fs::write(&file, login("stranger")).unwrap();
+    let run = |args: &[&str]| {
+        f.command()
+            .env("CLAUDE_CONFIG_DIR", &native)
+            .env_remove("CLAUDE_CODE_OAUTH_TOKEN")
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let r = run(&["import", bundle.to_str().unwrap()]);
+    assert!(r.status.success(), "{r:?}");
+    let r = run(&["switch", "main"]);
+    assert!(!r.status.success(), "{r:?}");
+    let stderr = String::from_utf8_lossy(&r.stderr);
+    assert!(stderr.contains("It has expired"), "{stderr}");
+    assert!(!stderr.contains("stranger"), "{stderr}");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), login("stranger"));
+}
+
+#[test]
+fn an_unreadable_login_is_not_replaced() {
+    let (f, _, _, live) = two_accounts("{broken");
+    let r = f.command().args(["switch", "home"]).output().unwrap();
+    assert!(!r.status.success());
+    let stderr = String::from_utf8_lossy(&r.stderr);
+    assert!(stderr.contains("move that file aside"), "{stderr}");
+    assert_eq!(std::fs::read_to_string(&live).unwrap(), "{broken");
+}
+
+#[test]
+fn exporting_everything_refuses_a_terminal_only() {
+    let f = Fixture::new();
+    f.auth("synthetic-access-token");
+    let piped = f.command().args(["export", "--all"]).output().unwrap();
+    assert!(piped.status.success(), "{piped:?}");
+    assert!(String::from_utf8_lossy(&piped.stdout).contains("synthetic-access-token"));
+
+    // `script` gives the command a terminal; its arguments differ between BSD and util-linux.
+    let aas = env!("CARGO_BIN_EXE_aas");
+    let mut c = Command::new("script");
+    if cfg!(target_os = "macos") {
+        c.args(["-q", "/dev/null", aas, "export", "--all"]);
+    } else {
+        c.args(["-qec", &format!("'{aas}' export --all"), "/dev/null"]);
+    }
+    for (name, value) in f.command().get_envs() {
+        match value {
+            Some(value) => c.env(name, value),
+            None => c.env_remove(name),
+        };
+    }
+    let shown = c.stdin(std::process::Stdio::null()).output().unwrap();
+    let text = String::from_utf8_lossy(&shown.stdout);
+    assert!(text.contains("refusing to print"), "{shown:?}");
+    assert!(!text.contains("synthetic-access-token"), "{text}");
+}
+
+#[test]
+fn listing_with_debug_never_prints_a_credential() {
+    let f = Fixture::new();
+    f.auth("synthetic-access-token");
+    let r = f
+        .command()
+        .args(["list", "codex", "--debug"])
+        .output()
+        .unwrap();
+    assert!(r.status.success(), "{r:?}");
+    let stdout = String::from_utf8_lossy(&r.stdout);
+    assert!(
+        stdout.contains("work") && stdout.contains("hidden"),
+        "{stdout}"
+    );
+    assert!(!stdout.contains("synthetic"), "{stdout}");
+}
+
 #[test]
 fn sharing_command_removes_an_existing_link_from_the_profile() {
     let f = Fixture::new();

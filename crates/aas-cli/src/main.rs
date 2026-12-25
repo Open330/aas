@@ -100,7 +100,7 @@ impl From<SortMode> for AccountSort {
 
 #[derive(Subcommand)]
 enum Command {
-    /// List accounts per provider (or all). `-u` usage table, `-d` dump credentials.
+    /// List accounts per provider (or all). `-u` usage table, `-d` check stored credentials.
     #[command(visible_alias = "ls")]
     List {
         #[arg(value_name = "PROVIDER_OR_ACCOUNT")]
@@ -482,7 +482,10 @@ fn resolve_provider_name(
     }
     match store.get_by_name(a)? {
         Some(acct) => Ok((acct.provider, a.to_string())),
-        None => anyhow::bail!("Specify `<provider> <name>`, or an existing account name."),
+        None if normalize_provider(a).is_some() => {
+            anyhow::bail!("Name the account too: <provider> <name>. See them with: aas list {a}")
+        }
+        None => anyhow::bail!("Account not found: {a}. See the stored ones with: aas list"),
     }
 }
 
@@ -503,6 +506,15 @@ async fn live_credentials(providers: &[Provider]) -> HashMap<String, Option<Stri
 }
 
 // ---- commands ----
+
+/// Say how to add an account while none is stored at all.
+fn hint_first_account(store: &AccountStore) -> anyhow::Result<()> {
+    if store.list(None)?.is_empty() {
+        ui::hint("keep the logins you already use:  aas load");
+        ui::hint("sign in to another account:       aas login <provider> <name>");
+    }
+    Ok(())
+}
 
 async fn cmd_list(
     store: &AccountStore,
@@ -539,13 +551,15 @@ async fn cmd_list(
             .collect();
         if rows.is_empty() {
             println!("(no accounts)");
+            hint_first_account(store)?;
         } else {
             render::render_usage_table(&rows);
         }
         return Ok(());
     }
 
-    // `-d` keeps a plain text dump (raw credentials don't belong in a table).
+    // `-d` says whether a credential is stored and readable, never what it is: this output ends
+    // up in scrollback, logs and bug reports.
     if debug {
         for p in &provs {
             let mut accts: Vec<_> = store
@@ -559,8 +573,11 @@ async fn cmd_list(
             }
             println!("{}", ui::heading(&format!("{}:", p.id())));
             for a in &accts {
-                let cred =
-                    secure_store::get_secret(p.id(), &a.name).unwrap_or_else(|| "(none)".into());
+                let cred = match secure_store::get_secret_result(p.id(), &a.name) {
+                    Ok(Some(raw)) => format!("(stored, {} bytes, hidden)", raw.len()),
+                    Ok(None) => "(none)".into(),
+                    Err(error) => format!("(unreadable: {error})"),
+                };
                 println!("   {} {}", a.name, ui::dim(&format!("→ {cred}")));
             }
         }
@@ -619,7 +636,7 @@ async fn cmd_list(
             "(no accounts)"
         };
         println!("{}", ui::dim(msg));
-        return Ok(());
+        return hint_first_account(store);
     }
     render::render_list_table(&rows);
     Ok(())
@@ -1050,9 +1067,10 @@ async fn cmd_load(
             if provider.is_some() {
                 if store.get_by_name(&prov).ok().flatten().is_some() {
                     ui::error(format!("\"{prov}\" is an account, not a provider."));
-                    ui::hint(format!("activate it:   aas switch {prov}"));
-                    ui::hint(format!("run under it:  aas exec {prov}"));
-                    ui::hint(format!("shell env:     eval \"$(aas export {prov})\""));
+                    let name = aas_core::naming::shell_arg(&prov);
+                    ui::hint(format!("activate it:   aas switch {name}"));
+                    ui::hint(format!("run under it:  aas exec {name}"));
+                    ui::hint(format!("shell env:     eval \"$(aas export {name})\""));
                 } else {
                     ui::error(format!("Unknown provider: {prov}"));
                     ui::hint("providers: claude · codex · grok · zai · kimi · cursor · pi · agy");
@@ -1131,6 +1149,7 @@ async fn cmd_load(
     }
     if provider.is_none() && !loaded_any && !refused_any {
         ui::warn("No configured agents found to load.");
+        ui::hint("sign in to one with: aas login <provider> <name>");
     }
     Ok(())
 }
@@ -1201,7 +1220,8 @@ async fn cmd_login(
             .and_then(|account| account.email);
         if email.is_none() && !adapter.takes_api_key_login() {
             ui::hint(format!(
-                "the provider did not report whose account this is; record it with: aas email {final_name} <address>"
+                "the provider did not report whose account this is; record it with: aas email {} <address>",
+                aas_core::naming::shell_arg(&final_name)
             ));
         }
     }
@@ -1213,7 +1233,12 @@ async fn cmd_switch(store: &AccountStore, a: &str, b: Option<&str>) -> anyhow::R
     let Some(adapter) = get_adapter(&prov) else {
         anyhow::bail!("Unknown provider: {prov}");
     };
-    adapter.switch_to(&name).await?;
+    if let Some(owner) = adapter.switch_to(&name).await? {
+        ui::success(format!(
+            "Saved the login that was in use to {}/{owner}, which held an older copy",
+            adapter.id()
+        ));
+    }
     ui::success(format!("Switched {} → {}", adapter.id(), name));
     Ok(())
 }
@@ -1260,7 +1285,10 @@ fn cmd_email(
     } else {
         match account.email {
             Some(email) => println!("{email}"),
-            None => anyhow::bail!("No email recorded for {id}; set it: aas email {name} <address>"),
+            None => anyhow::bail!(
+                "No email recorded for {id}; set it: aas email {} <address>",
+                aas_core::naming::shell_arg(name)
+            ),
         }
     }
     Ok(())
@@ -1299,7 +1327,8 @@ fn cmd_remove(store: &AccountStore, args: &[String]) -> anyhow::Result<()> {
         Ok(true) => {
             if let Err(cleanup) = quarantine.commit() {
                 ui::warn(format!(
-                    "Removed {prov}/{name}; {cleanup}. Retry `aas remove {prov} {name}` after open files close."
+                    "Removed {prov}/{name}; {cleanup}. Retry `aas remove {prov} {}` after open files close.",
+                    aas_core::naming::shell_arg(&name)
                 ));
             } else {
                 ui::success(format!("Removed {prov}/{name}"));
@@ -1346,7 +1375,7 @@ fn cmd_set_hidden(store: &AccountStore, args: &[String], hidden: bool) -> anyhow
     if hidden {
         ui::success(format!(
             "Hid {id}: automatic picks skip it; run it with `aas e {}`",
-            account.name
+            aas_core::naming::shell_arg(&account.name)
         ));
         if store.get_active(&account.provider)?.as_deref() == Some(account.name.as_str()) {
             ui::warn(format!(

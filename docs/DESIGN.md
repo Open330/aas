@@ -141,7 +141,7 @@ Summary:
 
 | Command | Alias | Purpose |
 |---|---|---|
-| `list [provider\|account]` `-u -d --sort name\|added\|stored` | `ls` | Filterable account list; `-u` live usage bars (parallel), `-d` dump creds. Default account order is case-insensitive name within fixed provider order. |
+| `list [provider\|account]` `-u -d --sort name\|added\|stored` | `ls` | Filterable account list; `-u` live usage bars (parallel), `-d` check stored credentials. Default account order is case-insensitive name within fixed provider order. |
 | `usage [provider\|account]` `--json --fresh --sort name\|added\|stored` | `u` | Usage for all matching accounts through the shared success cache; `--fresh` requests live data while honoring backoff (a Claude long-lived token is still measured once an hour during one, or once a minute with `--fresh`), and `--json` is the stable app/widget integration contract. |
 | `load [provider] [name]` | | Snapshot the live system credential as a **system** profile (auto-scans all providers if none given; email-dedup). Rejects share flags. |
 | `login [provider] [name]` `--long-lived` +share | | Fresh native login into an **isolated** profile home; `--long-lived` = Claude `setup-token`. |

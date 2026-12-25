@@ -1009,7 +1009,7 @@ fn login_never_replaces_another_persons_account() {
         );
         (output.status.success(), text)
     };
-    let stored = |token: &str| aas("", &["list", "-d"]).1.contains(token);
+    let stored = |token: &str| aas("", &["export", "--all"]).1.contains(token);
 
     assert!(aas("alice@example.com", &["login", "codex", "work"]).0);
     let (ok, text) = aas("bob@example.com", &["login", "codex", "work"]);
@@ -1056,7 +1056,7 @@ printf '{"oauthAccount":{"emailAddress":"new@example.com"}}' > "$CLAUDE_CONFIG_D
     };
     let output = run(&["login", "claude", "fresh"]);
     assert!(output.status.success(), "{output:?}");
-    let dump = String::from_utf8(run(&["list", "-d"]).stdout).unwrap();
+    let dump = String::from_utf8(run(&["export", "--all"]).stdout).unwrap();
     assert!(dump.contains("new-sign-in"), "{dump}");
     assert!(!dump.contains("parent-session"), "{dump}");
     // The profile request failed; the email Claude recorded is used instead.
@@ -1384,4 +1384,38 @@ printf '%s|%s|%s' "${CLAUDE_CODE_OAUTH_TOKEN-unset}" "${CLAUDE_CONFIG_DIR-unset}
         shell(Some("/own/claude"), "glm main"),
         "unset|/own/claude|zai-key"
     );
+}
+
+#[test]
+fn a_new_user_is_told_what_to_do_next() {
+    let fixture = Fixture::new();
+    let empty = json!({"version":1,"accounts":[]}).to_string();
+    std::fs::write(fixture.0.join("accounts.json"), empty).unwrap();
+    let run = |args: &[&str]| {
+        let mut command = fixture.command();
+        // No agent CLI is installed here.
+        let output = command.env("PATH", &fixture.0).args(args).output().unwrap();
+        (
+            output.status.success(),
+            String::from_utf8_lossy(&output.stdout).trim().to_string(),
+            String::from_utf8_lossy(&output.stderr).into_owned(),
+        )
+    };
+    for args in [["list"], ["usage"]] {
+        let (ok, stdout, stderr) = run(&args);
+        assert!(ok, "{args:?}: {stderr}");
+        assert_eq!(stdout, "(no accounts)");
+        assert!(stderr.contains("aas load"), "{args:?}: {stderr}");
+        assert!(stderr.contains("aas login"), "{args:?}: {stderr}");
+    }
+    for (args, expected) in [
+        (&["exec", "codex"][..], "aas login codex"),
+        (&["login", "codex", "work"], "`codex` was not found on PATH"),
+        (&["switch", "work"], "Account not found: work"),
+        (&["switch", "codex"], "Name the account too"),
+    ] {
+        let (ok, _, stderr) = run(args);
+        assert!(!ok, "{args:?}");
+        assert!(stderr.contains(expected), "{args:?}: {stderr}");
+    }
 }
