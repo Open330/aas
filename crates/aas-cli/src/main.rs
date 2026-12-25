@@ -100,7 +100,7 @@ impl From<SortMode> for AccountSort {
 
 #[derive(Subcommand)]
 enum Command {
-    /// List accounts per provider (or all). `-u` usage table, `-d` dump credentials.
+    /// List accounts per provider (or all). `-u` usage table, `-d` check stored credentials.
     #[command(visible_alias = "ls")]
     List {
         #[arg(value_name = "PROVIDER_OR_ACCOUNT")]
@@ -482,7 +482,10 @@ fn resolve_provider_name(
     }
     match store.get_by_name(a)? {
         Some(acct) => Ok((acct.provider, a.to_string())),
-        None => anyhow::bail!("Specify `<provider> <name>`, or an existing account name."),
+        None if normalize_provider(a).is_some() => {
+            anyhow::bail!("Name the account too: <provider> <name>. See them with: aas list {a}")
+        }
+        None => anyhow::bail!("Account not found: {a}. See the stored ones with: aas list"),
     }
 }
 
@@ -503,6 +506,15 @@ async fn live_credentials(providers: &[Provider]) -> HashMap<String, Option<Stri
 }
 
 // ---- commands ----
+
+/// Say how to add an account while none is stored at all.
+fn hint_first_account(store: &AccountStore) -> anyhow::Result<()> {
+    if store.list(None)?.is_empty() {
+        ui::hint("keep the logins you already use:  aas load");
+        ui::hint("sign in to another account:       aas login <provider> <name>");
+    }
+    Ok(())
+}
 
 async fn cmd_list(
     store: &AccountStore,
@@ -539,6 +551,7 @@ async fn cmd_list(
             .collect();
         if rows.is_empty() {
             println!("(no accounts)");
+            hint_first_account(store)?;
         } else {
             render::render_usage_table(&rows);
         }
@@ -623,7 +636,7 @@ async fn cmd_list(
             "(no accounts)"
         };
         println!("{}", ui::dim(msg));
-        return Ok(());
+        return hint_first_account(store);
     }
     render::render_list_table(&rows);
     Ok(())
@@ -1136,6 +1149,7 @@ async fn cmd_load(
     }
     if provider.is_none() && !loaded_any && !refused_any {
         ui::warn("No configured agents found to load.");
+        ui::hint("sign in to one with: aas login <provider> <name>");
     }
     Ok(())
 }

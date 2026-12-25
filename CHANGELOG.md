@@ -32,6 +32,10 @@ All notable user-facing changes are recorded here. The format follows
 
 ### Fixed
 
+- Getting started: `aas login` and `aas exec` name the agent CLI that is not installed, instead of
+  `No such file or directory`. With no account stored, `aas list`, `aas usage` and
+  `aas exec <provider>` say how to add the first one, and `aas switch <name>` says the account was
+  not found.
 - Commands that aas suggests quote an account name a shell would split, such as `my work`. Pasted as
   printed, `aas email my work <address>` failed.
 - Starting several Codex sessions at once no longer loses hook trust from the shared Codex

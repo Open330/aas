@@ -1385,3 +1385,37 @@ printf '%s|%s|%s' "${CLAUDE_CODE_OAUTH_TOKEN-unset}" "${CLAUDE_CONFIG_DIR-unset}
         "unset|/own/claude|zai-key"
     );
 }
+
+#[test]
+fn a_new_user_is_told_what_to_do_next() {
+    let fixture = Fixture::new();
+    let empty = json!({"version":1,"accounts":[]}).to_string();
+    std::fs::write(fixture.0.join("accounts.json"), empty).unwrap();
+    let run = |args: &[&str]| {
+        let mut command = fixture.command();
+        // No agent CLI is installed here.
+        let output = command.env("PATH", &fixture.0).args(args).output().unwrap();
+        (
+            output.status.success(),
+            String::from_utf8_lossy(&output.stdout).trim().to_string(),
+            String::from_utf8_lossy(&output.stderr).into_owned(),
+        )
+    };
+    for args in [["list"], ["usage"]] {
+        let (ok, stdout, stderr) = run(&args);
+        assert!(ok, "{args:?}: {stderr}");
+        assert_eq!(stdout, "(no accounts)");
+        assert!(stderr.contains("aas load"), "{args:?}: {stderr}");
+        assert!(stderr.contains("aas login"), "{args:?}: {stderr}");
+    }
+    for (args, expected) in [
+        (&["exec", "codex"][..], "aas login codex"),
+        (&["login", "codex", "work"], "`codex` was not found on PATH"),
+        (&["switch", "work"], "Account not found: work"),
+        (&["switch", "codex"], "Name the account too"),
+    ] {
+        let (ok, _, stderr) = run(args);
+        assert!(!ok, "{args:?}");
+        assert!(stderr.contains(expected), "{args:?}: {stderr}");
+    }
+}

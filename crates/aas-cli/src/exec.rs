@@ -422,6 +422,11 @@ fn resolve_target(store: &AccountStore, name: &str) -> anyhow::Result<aas_core::
         return Ok(account);
     }
     if let Some(provider) = normalize_provider(name) {
+        if store.list(Some(&provider))?.is_empty() {
+            anyhow::bail!(
+                "No {provider} account is stored yet. Keep the login you already use with: aas load {provider}, or sign in with: aas login {provider} <name>"
+            );
+        }
         anyhow::bail!(
             "No active account for provider '{provider}'. Name an account, or run: aas switch <account>"
         );
@@ -842,7 +847,7 @@ pub async fn cmd_exec(store: &AccountStore, name: &str, rest: &[String]) -> anyh
         }
         Err(e) => {
             cleanup(proxy_handle, &cross_home, exec_args.keep_context).await;
-            anyhow::bail!("Failed to launch {}: {e}", spec.bin);
+            return Err(crate::login::cannot_start(spec.bin, &e));
         }
     };
 
