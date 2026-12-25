@@ -361,7 +361,9 @@ skips its own auth): codex → write `config.toml` (`model_provider="aas-proxy"`
 (`ANTHROPIC_BASE_URL`, per-run `ANTHROPIC_AUTH_TOKEN`, slot→model remap, drop gateway
 discovery); grok → `config.toml` per-model blocks + `GROK_HOME`; Pi → custom-provider
 `models.json`/`settings.json` + `PI_CODING_AGENT_DIR`. All frontends use the same
-per-run proxy token. Explicit scratch homes override inherited agent-home variables, and Grok's
+per-run proxy token. Explicit scratch homes override inherited agent-home variables. A
+standalone `aas proxy` locks its home (`<profiles>/.agents/<frontend>-<name>`) while it runs, and
+takes `.agents/proxy-2/…`, `proxy-3/…` while an earlier one is in use. Grok's
 `always-approve` mode is emitted only for an explicit `--bypass`. Model registry
 (`aas-proxy::models`) resolves picker `id` → real `{model, effort}`, override precedence
 `env(AAS_<PROV>_MODELS) > <config>/models.json > live Grok/Z.AI catalog > defaults`. Codex defaults

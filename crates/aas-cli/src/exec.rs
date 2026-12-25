@@ -162,8 +162,22 @@ fn agents_dir() -> PathBuf {
     platform::profiles_dir().join(".agents")
 }
 
-fn agent_scratch_home(provider: &str, name: &str) -> PathBuf {
-    agents_dir().join(safe_profile_dir_name(provider, name))
+/// The agent home for a standalone proxy, and the lock that marks it as in use.
+///
+/// The home holds the running proxy's address, so no two proxies may share one. It also keeps the
+/// agent's sessions, so it is not made anew each time: a proxy takes the first free one.
+fn claim_proxy_home(provider: &str, name: &str) -> std::io::Result<(PathBuf, std::fs::File)> {
+    let account = safe_profile_dir_name(provider, name);
+    let mut home = PathBuf::from(&account);
+    let mut number = 1;
+    loop {
+        let lock = aas_core::keyed_lock::open("proxy-home", &home.to_string_lossy())?;
+        if aas_core::keyed_lock::try_exclusive(&lock)? {
+            return Ok((agents_dir().join(home), lock));
+        }
+        number += 1;
+        home = Path::new(&format!("proxy-{number}")).join(&account);
+    }
 }
 
 fn cross_session_home(provider: &str, name: &str) -> PathBuf {
@@ -922,7 +936,7 @@ pub async fn cmd_proxy(store: &AccountStore, name: &str, frontend: &str) -> anyh
     })
     .await?;
 
-    let dir = agent_scratch_home(&frontend_norm, &acct.name);
+    let (dir, _in_use) = claim_proxy_home(&frontend_norm, &acct.name)?;
     ensure_700(&dir);
     let mut injected: HashMap<String, String> = std::env::vars().collect();
     let before = injected.clone();
