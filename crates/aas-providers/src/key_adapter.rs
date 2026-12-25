@@ -590,6 +590,13 @@ pub(crate) async fn refresh_grok(account: &str) -> RefreshOutcome {
             needs_relogin: true,
         };
     }
+    let Some(_hold) = crate::hold_signals::hold() else {
+        return RefreshOutcome {
+            ok: false,
+            message: "not renewed: aas is stopping".into(),
+            needs_relogin: false,
+        };
+    };
     let refreshed = match grok_refresh_grant(&stored.entry).await {
         Ok(refreshed) => refreshed,
         Err(error) => {
@@ -620,11 +627,7 @@ pub(crate) async fn refresh_grok(account: &str) -> RefreshOutcome {
     );
     object.insert("expires_at".into(), Value::String(expires_at.clone()));
     let new_raw = update_grok_document(&stored, updated_entry).to_string();
-    // Tried twice: the old token is spent, and Ctrl+C also reaches the system tool that writes the
-    // Keychain.
-    let stored_new =
-        set_secret("grok", account, &new_raw).or_else(|_| set_secret("grok", account, &new_raw));
-    if let Err(error) = stored_new {
+    if let Err(error) = set_secret("grok", account, &new_raw) {
         return RefreshOutcome {
             ok: false,
             message: format!("could not store refreshed credential: {error}"),

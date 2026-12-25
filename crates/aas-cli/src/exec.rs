@@ -829,6 +829,7 @@ pub async fn cmd_exec(store: &AccountStore, name: &str, rest: &[String]) -> anyh
     }
     let mut cmd = tokio::process::Command::new(program);
     cmd.env_clear().envs(&env).args(&forward);
+    aas_providers::stop_if_asked().await;
     let code = match cmd.spawn() {
         Ok(mut child) => {
             tokio::select! {

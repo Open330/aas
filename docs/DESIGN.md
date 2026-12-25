@@ -255,7 +255,8 @@ wire contracts must not drift). Highlights / gotchas to carry over:
   performed through Pi's interactive `/login` command.
 - **Stopping during a renewal:** the server retires the old refresh token as it answers, so SIGINT,
   SIGTERM and SIGHUP wait until a Claude or Grok renewal has stored its result, then take effect
-  (`hold_signals.rs`). The request's 20 s limit bounds the wait. Windows has no such protection.
+  (`hold_signals.rs`). The wait is the rest of the request (20 s at most) plus the write; once a
+  signal waits, no other renewal begins. Windows has no such protection.
 - **Expiry skew** is `+60s` for Claude, Codex, and refreshable Grok OIDC sessions.
 
 ## 8. Keychain & Platform Paths

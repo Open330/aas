@@ -21,7 +21,7 @@ mod snapshot;
 
 pub use agy::FILE_TOKEN_STORAGE_ENV as AGY_FILE_TOKEN_STORAGE_ENV;
 pub use agy::LOGIN_FILE_STORAGE_ENV as AGY_LOGIN_FILE_STORAGE_ENV;
-pub use hold_signals::finish_renewals;
+pub use hold_signals::{finish_renewals, stop_if_asked};
 pub use key_adapter::{trusted_endpoint_base, KeyEndpoint};
 pub use snapshot::{
     resolve_scope, snapshot, snapshot_sorted, snapshot_sorted_with_cache, AccountUsage,
@@ -503,16 +503,9 @@ impl Provider {
 
     async fn refresh_unlocked(&self, account: &str) -> RefreshOutcome {
         match self {
-            Provider::Claude => {
-                let _hold = hold_signals::hold();
-                claude::refresh(account).await
-            }
-            // Codex renews the login itself, and writes it to the account's own home.
+            Provider::Claude => claude::refresh(account).await,
             Provider::Codex => codex::refresh(account).await,
-            Provider::Grok => {
-                let _hold = hold_signals::hold();
-                key_adapter::refresh_grok(account).await
-            }
+            Provider::Grok => key_adapter::refresh_grok(account).await,
             Provider::Zai => key_adapter::refresh_outcome("zai"),
             Provider::Kimi => key_adapter::refresh_outcome("kimi"),
             Provider::Cursor => cursor::refresh_outcome(),

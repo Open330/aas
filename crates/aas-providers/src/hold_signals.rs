@@ -26,14 +26,18 @@ fn held() -> MutexGuard<'static, Held> {
 /// Ending signals wait while any of these exists.
 pub(crate) struct HoldSignals(());
 
-pub(crate) fn hold() -> HoldSignals {
+/// Call just before the request that spends the old token. `None` means aas has already been asked
+/// to stop, so no further renewal may begin.
+pub(crate) fn hold() -> Option<HoldSignals> {
     let mut held = held();
     #[cfg(unix)]
     if held.renewals == 0 {
         held.replaced = unix::install();
+    } else if unix::asked_to_stop() {
+        return None;
     }
     held.renewals += 1;
-    HoldSignals(())
+    Some(HoldSignals(()))
 }
 
 impl Drop for HoldSignals {
@@ -47,8 +51,15 @@ impl Drop for HoldSignals {
     }
 }
 
+/// Stop here if a signal is waiting for a renewal, instead of going on to something new.
+pub async fn stop_if_asked() {
+    #[cfg(unix)]
+    if held().renewals > 0 && unix::asked_to_stop() {
+        finish_renewals().await;
+    }
+}
+
 /// Wait for renewals still running in the background, for a caller about to end the process.
-/// Each one is bounded by its request's time limit.
 pub async fn finish_renewals() {
     while held().renewals > 0 {
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
@@ -59,7 +70,10 @@ pub async fn finish_renewals() {
 mod unix {
     use std::sync::atomic::{AtomicBool, Ordering};
 
-    pub(super) const SIGNALS: [libc::c_int; 3] = [libc::SIGINT, libc::SIGTERM, libc::SIGHUP];
+    /// SIGPIPE is here because the tool that writes the Keychain can be stopped by the same Ctrl+C
+    /// while aas is writing to it. That write then fails and is tried again.
+    pub(super) const SIGNALS: [libc::c_int; 4] =
+        [libc::SIGINT, libc::SIGTERM, libc::SIGHUP, libc::SIGPIPE];
     static ARRIVED: [AtomicBool; SIGNALS.len()] = [const { AtomicBool::new(false) }; SIGNALS.len()];
 
     /// Runs inside a signal handler: only touches atomics.
@@ -69,6 +83,13 @@ mod unix {
                 ARRIVED[index].store(true, Ordering::SeqCst);
             }
         }
+    }
+
+    pub(super) fn asked_to_stop() -> bool {
+        SIGNALS
+            .iter()
+            .zip(&ARRIVED)
+            .any(|(signal, arrived)| *signal != libc::SIGPIPE && arrived.load(Ordering::SeqCst))
     }
 
     fn note_address() -> libc::sighandler_t {
@@ -112,16 +133,20 @@ mod unix {
             let Some(previous) = previous else {
                 continue;
             };
-            // A handler installed during the renewal stays, or aas would stop hearing the signal.
-            let ours =
-                current(SIGNALS[index]).is_some_and(|action| action.sa_sigaction == note_address());
-            // SAFETY: puts back an action the system returned, then delivers what arrived.
+            let signal = SIGNALS[index];
+            // SAFETY: only puts back actions the system returned, then delivers what arrived.
             unsafe {
-                if ours {
-                    libc::sigaction(SIGNALS[index], &previous, std::ptr::null_mut());
+                let mut replaced: libc::sigaction = std::mem::zeroed();
+                // A handler installed during the renewal stays, or aas would stop hearing the
+                // signal. Swapping first leaves no moment in which one could be overwritten unseen.
+                if libc::sigaction(signal, &previous, &mut replaced) == 0
+                    && replaced.sa_sigaction != note_address()
+                {
+                    libc::sigaction(signal, &replaced, std::ptr::null_mut());
                 }
-                if ARRIVED[index].swap(false, Ordering::SeqCst) {
-                    libc::raise(SIGNALS[index]);
+                // The write a SIGPIPE was about has already failed.
+                if ARRIVED[index].swap(false, Ordering::SeqCst) && signal != libc::SIGPIPE {
+                    libc::raise(signal);
                 }
             }
         }
@@ -153,9 +178,10 @@ mod tests {
     #[test]
     fn a_signal_during_a_renewal_ends_aas_only_after_the_login_is_stored() {
         if let Some(note) = std::env::var_os(CASE) {
-            let first = hold();
-            let second = hold();
+            let first = hold().unwrap();
+            let second = hold().unwrap();
             unsafe { libc::raise(libc::SIGTERM) };
+            assert!(hold().is_none(), "a renewal began after the signal");
             drop(first);
             std::fs::write(&note, "stored").unwrap();
             drop(second);
@@ -177,7 +203,10 @@ mod tests {
     fn a_handler_installed_during_a_renewal_keeps_working() {
         if let Some(note) = std::env::var_os(CASE) {
             tokio::runtime::Runtime::new().unwrap().block_on(async {
-                let renewal = hold();
+                // As `aas` runs: a broken pipe ends it.
+                unsafe { libc::signal(libc::SIGPIPE, libc::SIG_DFL) };
+                let renewal = hold().unwrap();
+                unsafe { libc::raise(libc::SIGPIPE) };
                 let mut interrupts =
                     tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())
                         .unwrap();
@@ -185,7 +214,7 @@ mod tests {
                 unsafe { libc::raise(libc::SIGINT) };
                 interrupts.recv().await;
                 // With a handler already there, a renewal leaves the signal to it.
-                let _renewal = hold();
+                let _renewal = hold().unwrap();
                 unsafe { libc::raise(libc::SIGINT) };
                 interrupts.recv().await;
             });
