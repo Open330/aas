@@ -998,33 +998,15 @@ fn print_legacy_users(users: &[aas_core::migrate::LegacyUser]) {
 /// Say so when a stored login may not reach Claude Code, which reads its own Keychain item first.
 fn warn_unreadable_claude_item(provider: &str, name: &str) {
     if secure_store::claude_own_item_is_unreadable(provider, name) {
-        warn_of_older_claude_item(provider, name);
+        ui::warn(aas_providers::older_claude_item_warning(name));
     }
 }
 
 /// The same for the logins renewed since the last call, whichever part of aas renewed them.
 fn warn_of_unreached_items() {
     for name in aas_providers::take_renewals_claude_misses() {
-        warn_of_older_claude_item("claude", &name);
+        ui::warn(aas_providers::older_claude_item_warning(&name));
     }
-}
-
-fn warn_of_older_claude_item(provider: &str, name: &str) {
-    ui::warn(format!(
-        "Claude Code's own login for {name} in the Keychain could not be opened to update it. It \
-         may be older than the one stored here, and sessions that can open it use it. If it is, \
-         delete it in a terminal on that Mac: {}",
-        delete_claude_item_command(provider, name)
-    ));
-}
-
-fn delete_claude_item_command(provider: &str, name: &str) -> String {
-    format!(
-        "security delete-generic-password -s \"{}\"",
-        aas_core::keychain::claude_keychain_service(Some(&aas_core::naming::profile_home(
-            provider, name
-        )))
-    )
 }
 
 fn cmd_import(src: &str) -> anyhow::Result<()> {
@@ -1386,7 +1368,7 @@ fn cmd_remove(store: &AccountStore, args: &[String]) -> anyhow::Result<()> {
                 ui::warn(format!(
                     "Claude Code's own login for this profile may still be in the Keychain ({error}). \
                      In a terminal on that Mac, delete it with: {}",
-                    delete_claude_item_command(&prov, &name)
+                    aas_providers::delete_claude_item_command(&name)
                 ));
             }
         }

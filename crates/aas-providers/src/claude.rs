@@ -944,7 +944,7 @@ pub(crate) async fn refresh(account: &str) -> RefreshOutcome {
     });
     let _hold = crate::hold_signals::hold().await;
     let res = match client
-        .post("https://console.anthropic.com/v1/oauth/token")
+        .post(token_url())
         .header("content-type", "application/json")
         .json(&body)
         .send()
@@ -1030,7 +1030,45 @@ pub(crate) async fn refresh(account: &str) -> RefreshOutcome {
     let iso = Timestamp::from_millisecond(expires_at)
         .map(|timestamp| format!("{timestamp:.3}"))
         .unwrap_or_default();
+    // aas ends as `_hold` goes, so nobody else gets to say it.
+    if crate::hold_signals::asked_to_stop() {
+        use std::io::Write;
+        for name in take_renewals_claude_misses() {
+            // Not `eprintln!`: the terminal may be the thing that was closed.
+            let _ = writeln!(std::io::stderr(), "! {}", older_claude_item_warning(&name));
+        }
+    }
     done(format!("refreshed (expires {iso}){native}"))
+}
+
+/// Debug builds let a test answer on this computer instead; a release has no way to redirect logins.
+fn token_url() -> String {
+    #[cfg(debug_assertions)]
+    if let Some(url) = std::env::var("AAS_TEST_CLAUDE_TOKEN_URL")
+        .ok()
+        .filter(|url| url.starts_with("http://127.0.0.1:"))
+    {
+        return url;
+    }
+    "https://console.anthropic.com/v1/oauth/token".into()
+}
+
+/// What to say when a login stored for `name` may not have reached Claude Code's own Keychain item.
+pub fn older_claude_item_warning(name: &str) -> String {
+    format!(
+        "Claude Code's own login for {name} in the Keychain could not be opened to update it. It \
+         may be older than the one stored here, and sessions that can open it use it. If it is, \
+         delete it in a terminal on that Mac: {}",
+        delete_claude_item_command(name)
+    )
+}
+
+pub fn delete_claude_item_command(name: &str) -> String {
+    let home = aas_core::naming::profile_home(PROVIDER, name);
+    format!(
+        "security delete-generic-password -s \"{}\"",
+        aas_core::keychain::claude_keychain_service(Some(&home))
+    )
 }
 
 /// Accounts whose renewed login did not reach Claude Code's own Keychain item.

@@ -21,7 +21,9 @@ mod snapshot;
 
 pub use agy::FILE_TOKEN_STORAGE_ENV as AGY_FILE_TOKEN_STORAGE_ENV;
 pub use agy::LOGIN_FILE_STORAGE_ENV as AGY_LOGIN_FILE_STORAGE_ENV;
-pub use claude::take_renewals_claude_misses;
+pub use claude::{
+    delete_claude_item_command, older_claude_item_warning, take_renewals_claude_misses,
+};
 pub use hold_signals::{finish_renewals, stop_if_asked};
 pub use key_adapter::{trusted_endpoint_base, KeyEndpoint};
 pub use snapshot::{

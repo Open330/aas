@@ -78,7 +78,7 @@ impl Drop for HoldSignals {
 /// also just after the renewal, since the event ends aas from another thread a moment later.
 pub async fn stop_if_asked() {
     #[cfg(unix)]
-    if held().renewals > 0 && unix::asked_to_stop() {
+    if asked_to_stop() {
         finish_renewals().await;
     }
     #[cfg(windows)]
@@ -86,6 +86,14 @@ pub async fn stop_if_asked() {
         finish_renewals().await;
         windows::let_it_end().await;
     }
+}
+
+/// Whether aas ends once the renewals now running are over.
+pub(crate) fn asked_to_stop() -> bool {
+    #[cfg(unix)]
+    return held().renewals > 0 && unix::asked_to_stop();
+    #[cfg(windows)]
+    return windows::asked_to_stop();
 }
 
 /// Wait for renewals still running in the background, for a caller about to end the process.
