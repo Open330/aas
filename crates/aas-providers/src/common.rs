@@ -113,11 +113,11 @@ pub(crate) fn set_active(provider: &str, name: &str) -> anyhow::Result<()> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::sync::{Arc, Barrier, Mutex};
 
-    static ENV_LOCK: Mutex<()> = Mutex::new(());
+    pub(crate) static ENV_LOCK: Mutex<()> = Mutex::new(());
 
     #[test]
     fn concurrent_colliding_names_cannot_overwrite_the_winner() {

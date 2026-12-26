@@ -25,27 +25,14 @@ mod codex_daemon;
 /// The stored credential is refreshed if it has expired (under the provider's lifecycle lock, so
 /// other aas processes do not refresh it at the same time) and then read back, which also picks up
 /// a token another process rotated since this session started.
-///
-/// What it renewed is added to `renewed`: the agent has the terminal then, so
-/// [`warn_after_session`] speaks once it is done.
-fn store_refresher(
-    provider: String,
-    accounts: Vec<String>,
-    renewed: Renewed,
-) -> CredentialRefresher {
+fn store_refresher(provider: String, accounts: Vec<String>) -> CredentialRefresher {
     std::sync::Arc::new(move |index| {
         let provider = provider.clone();
-        let renewed = renewed.clone();
         let account = accounts.get(index).cloned();
         Box::pin(async move {
             let account = account?;
             if let Some(adapter) = get_adapter(&provider) {
-                let outcome = adapter.refresh_if_expired(&account).await;
-                if outcome.is_some_and(|outcome| outcome.ok) {
-                    if let Ok(mut renewed) = renewed.lock() {
-                        renewed.insert(account.clone());
-                    }
-                }
+                let _ = adapter.refresh_if_expired(&account).await;
             }
             secure_store::get_secret(&provider, &account).map(|raw| Credential {
                 raw: Some(raw),
@@ -55,33 +42,10 @@ fn store_refresher(
     })
 }
 
-type Renewed = std::sync::Arc<std::sync::Mutex<std::collections::BTreeSet<String>>>;
-
-fn warn_after_session(provider: &str, renewed: &Renewed) {
-    if let Ok(renewed) = renewed.lock() {
-        for account in renewed.iter() {
-            crate::warn_unreadable_claude_item(provider, account);
-        }
-    }
-}
-
-/// Renew an expired login before it is used.
-async fn renew_expired(provider: &str, account: &str) -> anyhow::Result<()> {
-    if let Some(adapter) = get_adapter(provider) {
-        let outcome = adapter.refresh_if_expired(account).await;
-        if let Some(warning) = check_refresh(outcome, provider, account)? {
-            crate::ui::warn(warning);
-        }
-    }
-    Ok(())
-}
-
-/// What to tell the user about a renewal that worked; an error if it did not.
 fn check_refresh(
     outcome: Option<aas_providers::RefreshOutcome>,
-    provider: &str,
     account: &str,
-) -> anyhow::Result<Option<String>> {
+) -> anyhow::Result<()> {
     if let Some(outcome) = outcome {
         if !outcome.ok {
             anyhow::bail!(
@@ -90,9 +54,8 @@ fn check_refresh(
                 aas_core::naming::shell_arg(account)
             );
         }
-        return Ok(crate::unreadable_claude_item(provider, account));
     }
-    Ok(None)
+    Ok(())
 }
 
 struct AgentSpec {
@@ -678,7 +641,9 @@ pub async fn cmd_exec(store: &AccountStore, name: &str, rest: &[String]) -> anyh
         if !seen.insert(candidate.name.clone()) {
             anyhow::bail!("Duplicate fallback account: {name}");
         }
-        renew_expired(&candidate.provider, &candidate.name).await?;
+        if let Some(p) = get_adapter(&candidate.provider) {
+            check_refresh(p.refresh_if_expired(&candidate.name).await, &candidate.name)?;
+        }
         let raw = secure_store::get_secret(&candidate.provider, &candidate.name)
             .ok_or_else(|| anyhow::anyhow!("No stored credential for fallback account: {name}"))?;
         fallback_credentials.push(Credential {
@@ -688,7 +653,6 @@ pub async fn cmd_exec(store: &AccountStore, name: &str, rest: &[String]) -> anyh
         fallback_names.push(candidate.name.clone());
     }
     let use_proxy = is_cross || !fallback_credentials.is_empty();
-    let renewed = Renewed::default();
     // agy cannot be pointed at another endpoint, nor its credential served to another agent.
     if use_proxy
         && (normalize_provider_key(&agent_provider) == "agy"
@@ -710,7 +674,9 @@ pub async fn cmd_exec(store: &AccountStore, name: &str, rest: &[String]) -> anyh
     };
 
     // Auto-refresh an expired credential before launch.
-    renew_expired(&profile_provider, &account_name).await?;
+    if let Some(p) = get_adapter(&profile_provider) {
+        check_refresh(p.refresh_if_expired(&account_name).await, &account_name)?;
+    }
 
     let mut env: HashMap<String, String> = std::env::vars().collect();
     scrub_inherited_credentials(&mut env);
@@ -840,7 +806,6 @@ pub async fn cmd_exec(store: &AccountStore, name: &str, rest: &[String]) -> anyh
                 std::iter::once(account_name.clone())
                     .chain(fallback_names)
                     .collect(),
-                renewed.clone(),
             )),
         })
         .await?;
@@ -879,6 +844,7 @@ pub async fn cmd_exec(store: &AccountStore, name: &str, rest: &[String]) -> anyh
     let mut cmd = tokio::process::Command::new(program);
     cmd.env_clear().envs(&env).args(&forward);
     aas_providers::stop_if_asked().await;
+    crate::warn_of_unreached_items();
     let code = match cmd.spawn() {
         Ok(mut child) => {
             tokio::select! {
@@ -902,9 +868,11 @@ pub async fn cmd_exec(store: &AccountStore, name: &str, rest: &[String]) -> anyh
     };
 
     cleanup(proxy_handle, &cross_home, exec_args.keep_context).await;
-    warn_after_session(&profile_provider, &renewed);
+    // The agent had the terminal, so what the session renewed is reported only now; `main` does it
+    // for the other case.
     if code != 0 {
         aas_providers::finish_renewals().await;
+        crate::warn_of_unreached_items();
         std::process::exit(code);
     }
     Ok(())
@@ -947,12 +915,13 @@ pub async fn cmd_proxy(store: &AccountStore, name: &str, frontend: &str) -> anyh
         anyhow::bail!("Frontend must be one of claude, codex, grok, pi (got {frontend}).");
     }
 
-    renew_expired(&backend_provider, &acct.name).await?;
+    if let Some(p) = get_adapter(&backend_provider) {
+        check_refresh(p.refresh_if_expired(&acct.name).await, &acct.name)?;
+    }
     let Some(backend_cred) = secure_store::get_secret(&backend_provider, &acct.name) else {
         anyhow::bail!("No stored credential for {backend_provider}/{}", acct.name);
     };
 
-    let renewed = Renewed::default();
     let handle = start_proxy(ProxyStartOptions {
         fallback_credentials: Vec::new(),
         source_provider: frontend_norm.clone(),
@@ -967,7 +936,6 @@ pub async fn cmd_proxy(store: &AccountStore, name: &str, frontend: &str) -> anyh
         credential_refresher: Some(store_refresher(
             backend_provider.clone(),
             vec![acct.name.clone()],
-            renewed.clone(),
         )),
     })
     .await?;
@@ -997,10 +965,10 @@ pub async fn cmd_proxy(store: &AccountStore, name: &str, frontend: &str) -> anyh
     for k in keys {
         println!("  export {k}=\"{}\"", injected[k]);
     }
+    crate::warn_of_unreached_items();
     println!("Press Ctrl+C to stop.");
     let _ = tokio::signal::ctrl_c().await;
     handle.stop().await;
-    warn_after_session(&backend_provider, &renewed);
     Ok(())
 }
 
@@ -1085,46 +1053,6 @@ mod tests {
             caller_system_home(Some("/opt/claude-home".to_string())),
             Some("/opt/claude-home".to_string())
         );
-    }
-
-    /// The session would go on with the login in Claude Code's own item, which was not updated.
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn a_renewal_that_cannot_reach_claudes_own_item_is_reported() {
-        use std::os::unix::fs::PermissionsExt;
-        let _guard = crate::login::tests::ENV_LOCK.blocking_lock();
-        let dir = std::env::temp_dir().join(format!("aas-locked-item-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
-        // Stands in for a locked Keychain; the real one is not touched.
-        let security = dir.join("security");
-        std::fs::write(&security, "#!/bin/sh\nexit 36\n").unwrap();
-        std::fs::set_permissions(&security, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let path = std::env::var("PATH").unwrap();
-        std::env::set_var("PATH", format!("{}:{path}", dir.display()));
-        std::env::set_var("AAS_CONFIG_DIR", &dir);
-        std::env::set_var("AAS_NO_KEYCHAIN", "1");
-
-        let outcome = |ok| {
-            Some(aas_providers::RefreshOutcome {
-                ok,
-                message: "result".into(),
-                needs_relogin: false,
-            })
-        };
-        let renewed = check_refresh(outcome(true), "claude", "work");
-        let not_expired = check_refresh(None, "claude", "work");
-        let other = check_refresh(outcome(true), "codex", "work");
-        let failed = check_refresh(outcome(false), "claude", "work");
-
-        std::env::remove_var("AAS_NO_KEYCHAIN");
-        std::env::remove_var("AAS_CONFIG_DIR");
-        std::env::set_var("PATH", path);
-        let _ = std::fs::remove_dir_all(&dir);
-        let warning = renewed.unwrap().expect("a warning");
-        assert!(warning.contains("delete-generic-password"), "{warning}");
-        assert_eq!(not_expired.unwrap(), None);
-        assert_eq!(other.unwrap(), None);
-        assert!(failed.is_err());
     }
 
     #[test]

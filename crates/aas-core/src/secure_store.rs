@@ -306,11 +306,16 @@ impl StoredSecret<'_> {
     }
 }
 
-/// Undo a store that was not committed: Claude Code's own items were not changed and are left alone.
+/// Undo a store that was not committed. What `commit` would have changed is left alone.
 pub fn restore_secret(provider: &str, name: &str, previous: Option<&str>) -> io::Result<()> {
     match previous {
         Some(raw) => set_secret_inner(provider, name, raw),
-        None => clear_secret_value(provider, name),
+        None => {
+            if is_mac_claude(provider) {
+                keychain_delete(&claude_profile_service(provider, name))?;
+            }
+            remove_file_if_exists(&profile_credential_path(provider, name))
+        }
     }
 }
 
@@ -679,16 +684,6 @@ pub fn get_secret_result(provider: &str, name: &str) -> io::Result<Option<String
 
 pub fn get_secret(provider: &str, name: &str) -> Option<String> {
     get_secret_result(provider, name).ok().flatten()
-}
-
-/// Remove only the native credential value while preserving the rest of the profile home. This is
-/// used by transaction rollback; account removal uses `quarantine_secret` for the full tree.
-pub fn clear_secret_value(provider: &str, name: &str) -> io::Result<()> {
-    if is_mac_claude(provider) {
-        keychain_delete(&claude_profile_service(provider, name))?;
-        delete_legacy(provider, name);
-    }
-    remove_file_if_exists(&profile_credential_path(provider, name))
 }
 
 /// Reversible removal handle. The live profile is atomically moved out of its public location;
