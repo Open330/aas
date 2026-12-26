@@ -11,6 +11,9 @@ All notable user-facing changes are recorded here. The format follows
   `aas refresh` then opened a new sign-in although a working login was there, and `aas usage` and
   `aas exec` only reported a revoked token. If that login has the account's email, they now give the
   command that stores it (`aas load claude <name>`), and no sign-in is opened.
+- On Windows, Ctrl+C while aas renews a Claude or Grok login no longer loses the login: aas stores
+  the renewed one first and then stops, as on macOS and Linux. Closing the window waits too, but
+  Windows ends aas after a few seconds.
 - The installers say so when the GitHub CLI is installed but not signed in, which stopped the install
   with only `release attestation verification failed`. Both messages now give the next command, and
   the README says that `gh` must be signed in.
