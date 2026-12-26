@@ -265,6 +265,138 @@ esac
         assert!(!mac.run(&["list"]).contains("work"));
     }
 
+    /// Only a debug build can be sent to a server of ours.
+    #[cfg(debug_assertions)]
+    mod missed_by_a_renewal {
+        use super::*;
+        use std::io::{Read, Write};
+        use std::net::{TcpListener, TcpStream};
+        use std::os::unix::process::ExitStatusExt;
+        use std::process::Stdio;
+
+        /// Accounts with an expired login, and a Keychain locked since.
+        fn locked(names: &[&str]) -> Mac {
+            let mac = Mac::new();
+            for name in names {
+                let mut old = login("old");
+                old["expiresAt"] = json!(1);
+                let old = json!({ "claudeAiOauth": old }).to_string();
+                mac.import(name, &old);
+                std::fs::write(mac.item(name), old).unwrap();
+            }
+            std::fs::write(mac.bin.join("items/locked"), "").unwrap();
+            mac
+        }
+        fn command(mac: &Mac, server: &TcpListener, args: &[&str]) -> Command {
+            let mut command = mac.command(args);
+            let url = format!("http://{}/token", server.local_addr().unwrap());
+            command
+                .env("AAS_TEST_CLAUDE_TOKEN_URL", url)
+                .env_remove("ALL_PROXY")
+                .env_remove("all_proxy")
+                .env_remove("HTTP_PROXY")
+                .env_remove("http_proxy")
+                .env_remove("NO_PROXY")
+                .env_remove("no_proxy")
+                // Nothing else, such as a usage check, may reach the network.
+                .env("HTTPS_PROXY", "http://127.0.0.1:9")
+                .env("https_proxy", "http://127.0.0.1:9")
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            command
+        }
+        /// Wait for a renewal to ask for its new login.
+        fn asked(server: &TcpListener) -> TcpStream {
+            let limit = std::time::Duration::from_secs(30);
+            let began = std::time::Instant::now();
+            server.set_nonblocking(true).unwrap();
+            let mut stream = loop {
+                match server.accept() {
+                    Ok((stream, _)) => break stream,
+                    Err(error) => assert!(began.elapsed() < limit, "no renewal: {error}"),
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            };
+            stream.set_nonblocking(false).unwrap();
+            stream.set_read_timeout(Some(limit)).unwrap();
+            let mut request = Vec::new();
+            while !String::from_utf8_lossy(&request).contains("r-old") {
+                let mut part = [0; 1024];
+                let read = stream.read(&mut part).unwrap();
+                assert!(read > 0, "the request ended early");
+                request.extend_from_slice(&part[..read]);
+            }
+            stream
+        }
+        fn answer(mut stream: TcpStream) {
+            let body = json!({"access_token":"new","refresh_token":"r-new","expires_in":3600});
+            let body = body.to_string();
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\
+                 Connection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+        }
+        fn service(mac: &Mac, name: &str) -> String {
+            let item = mac.item(name);
+            item.file_name().unwrap().to_str().unwrap().to_owned()
+        }
+
+        #[test]
+        fn is_named_before_the_agent_starts() {
+            use std::os::unix::fs::PermissionsExt;
+            // Named, and picked among several.
+            for (names, target) in [(&["work"][..], "work"), (&["work", "home"], "claude")] {
+                let mac = locked(names);
+                let agent = mac.bin.join("claude");
+                std::fs::write(&agent, "#!/bin/sh\necho the agent runs >&2\n").unwrap();
+                std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o700)).unwrap();
+                let active = json!({"claude":"work"}).to_string();
+                std::fs::write(mac.fixture.0.join(".active.json"), active).unwrap();
+                let server = TcpListener::bind("127.0.0.1:0").unwrap();
+                let child = command(&mac, &server, &["exec", target]).spawn().unwrap();
+                for _ in names {
+                    answer(asked(&server));
+                }
+                let output = child.wait_with_output().unwrap();
+                let text = String::from_utf8_lossy(&output.stderr);
+                let agent = text
+                    .find("the agent runs")
+                    .unwrap_or_else(|| panic!("{text}"));
+                for name in names {
+                    let service = service(&mac, name);
+                    assert_eq!(text.matches(&service).count(), 1, "{text}");
+                    assert!(text.find(&service).unwrap() < agent, "{text}");
+                    assert!(mac.fixture.credential(name).contains("r-new"));
+                }
+            }
+        }
+
+        #[test]
+        fn is_named_although_a_signal_ends_aas() {
+            let mac = locked(&["work"]);
+            let server = TcpListener::bind("127.0.0.1:0").unwrap();
+            let child = command(&mac, &server, &["refresh", "work"])
+                .spawn()
+                .unwrap();
+            let request = asked(&server);
+            // Like Ctrl+C, but never ignored from the start, as SIGINT is under `cargo test &`.
+            // SAFETY: the child has not been waited for, so its id is still its own.
+            assert_eq!(unsafe { libc::kill(child.id() as i32, libc::SIGTERM) }, 0);
+            // Let it arrive before the answer does.
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            answer(request);
+            let output = child.wait_with_output().unwrap();
+            assert_eq!(output.status.signal(), Some(libc::SIGTERM), "{output:?}");
+            let text = String::from_utf8_lossy(&output.stderr);
+            assert_eq!(text.matches(&service(&mac, "work")).count(), 1, "{text}");
+            assert!(mac.fixture.credential("work").contains("r-new"));
+        }
+    }
+
     /// The item may hold a login that a session renewed and that is stored nowhere else.
     #[test]
     fn survives_an_import_that_fails() {

@@ -944,7 +944,7 @@ pub(crate) async fn refresh(account: &str) -> RefreshOutcome {
     });
     let _hold = crate::hold_signals::hold().await;
     let res = match client
-        .post("https://console.anthropic.com/v1/oauth/token")
+        .post(token_url())
         .header("content-type", "application/json")
         .json(&body)
         .send()
@@ -1033,13 +1033,57 @@ pub(crate) async fn refresh(account: &str) -> RefreshOutcome {
     done(format!("refreshed (expires {iso}){native}"))
 }
 
+/// Debug builds let a test answer on this computer instead; a release has no way to redirect logins.
+fn token_url() -> String {
+    #[cfg(debug_assertions)]
+    if let Some(url) = std::env::var("AAS_TEST_CLAUDE_TOKEN_URL")
+        .ok()
+        .filter(|url| {
+            reqwest::Url::parse(url)
+                .is_ok_and(|url| url.scheme() == "http" && url.host_str() == Some("127.0.0.1"))
+        })
+    {
+        return url;
+    }
+    "https://console.anthropic.com/v1/oauth/token".into()
+}
+
+/// For an aas about to end by a signal, where nobody else gets to say it.
+pub(crate) fn warn_of_misses_before_stopping() {
+    use std::io::Write;
+    for name in take_renewals_claude_misses() {
+        // Not `eprintln!`: the terminal may be the thing that was closed.
+        let _ = writeln!(std::io::stderr(), "! {}", older_claude_item_warning(&name));
+    }
+}
+
+/// What to say when a login stored for `name` may not have reached Claude Code's own Keychain item.
+pub fn older_claude_item_warning(name: &str) -> String {
+    format!(
+        "Claude Code's own login for {name} in the Keychain could not be opened to update it. It \
+         may be older than the one stored here, and sessions that can open it use it. If it is, \
+         delete it in a terminal on that Mac: {}",
+        delete_claude_item_command(name)
+    )
+}
+
+pub fn delete_claude_item_command(name: &str) -> String {
+    let home = aas_core::naming::profile_home(PROVIDER, name);
+    format!(
+        "security delete-generic-password -s \"{}\"",
+        aas_core::keychain::claude_keychain_service(Some(&home))
+    )
+}
+
 /// Accounts whose renewed login did not reach Claude Code's own Keychain item.
 static MISSED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 
 /// Looked up at once: by the time anyone can be told, the Keychain may be open again and the item
 /// still old.
 fn note_renewal(account: &str) {
-    if aas_core::secure_store::claude_own_item_is_unreadable(PROVIDER, account) {
+    let unreadable = || aas_core::secure_store::claude_own_item_is_unreadable(PROVIDER, account);
+    // Asked twice: Ctrl+C also stops the system tool that looks.
+    if unreadable() && unreadable() {
         MISSED
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
