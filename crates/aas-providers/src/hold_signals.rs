@@ -4,9 +4,9 @@
 //! stored loses the login. Ctrl+C, a closed terminal and aas-bar's time limit all end aas by
 //! signal: one that arrives during a renewal takes effect right after it.
 //!
-//! On Windows the same goes for Ctrl+C and Ctrl+Break. Closing the console, signing out and shutting
-//! down wait too, but Windows itself ends aas after a few seconds. Nothing can delay
-//! `TerminateProcess` (Task Manager).
+//! On Windows the same goes for Ctrl+C and Ctrl+Break. Closing the console waits too, but Windows
+//! itself ends aas after a few seconds. Signing out, shutting down and `TerminateProcess` (Task
+//! Manager) are not covered: Windows does not tell a program that uses its shell library, as aas does.
 
 use std::sync::{Mutex, MutexGuard};
 
@@ -74,7 +74,8 @@ impl Drop for HoldSignals {
     }
 }
 
-/// Stop here if a signal is waiting for a renewal, instead of going on to something new.
+/// Stop here if a signal is waiting for a renewal, instead of going on to something new. On Windows
+/// also just after the renewal, since the event ends aas from another thread a moment later.
 pub async fn stop_if_asked() {
     #[cfg(unix)]
     if held().renewals > 0 && unix::asked_to_stop() {
@@ -274,7 +275,7 @@ mod windows_tests {
     /// Run the test `name` again as its own process; returns its exit code and the note it left.
     fn rerun(name: &str, event: &str) -> (Option<i32>, String) {
         let note = std::env::temp_dir().join(format!("aas-hold-{}", uuid::Uuid::new_v4()));
-        let status = std::process::Command::new(std::env::current_exe().unwrap())
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
             .args([&format!("hold_signals::windows_tests::{name}"), "--exact"])
             .env(CASE, &note)
             .env("AAS_TEST_EVENT", event)
@@ -282,8 +283,19 @@ mod windows_tests {
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
-            .status()
+            .spawn()
             .unwrap();
+        let began = std::time::Instant::now();
+        let status = loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                break status;
+            }
+            if began.elapsed() > Duration::from_secs(30) {
+                let _ = child.kill();
+                panic!("{name} never ended");
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
         let written = std::fs::read_to_string(&note).unwrap_or_default();
         let _ = std::fs::remove_file(&note);
         (status.code(), written)
@@ -355,7 +367,8 @@ mod windows_tests {
                 let mut listener = tokio::signal::windows::ctrl_c().unwrap();
                 let renewal = try_hold().unwrap();
                 send();
-                tokio::time::sleep(Duration::from_millis(500)).await;
+                let early = tokio::time::timeout(Duration::from_millis(500), listener.recv()).await;
+                assert!(early.is_err(), "Ctrl+C got through during the renewal");
                 drop(renewal);
                 listener.recv().await;
                 // aas lives on, so the next renewal must not wait for ever.

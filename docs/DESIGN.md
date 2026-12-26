@@ -257,8 +257,8 @@ wire contracts must not drift). Highlights / gotchas to carry over:
   SIGTERM and SIGHUP wait until a Claude or Grok renewal has stored its result, then take effect
   (`hold_signals.rs`). The wait is the rest of the request (20 s at most) plus the write; once a
   signal waits, no other renewal begins. On Windows, Ctrl+C and Ctrl+Break wait in the same way;
-  closing the console, signing out or shutting down waits only as long as Windows allows (a few
-  seconds).
+  closing the console waits only as long as Windows allows (a few seconds), and signing out or
+  shutting down is not covered.
 - **Expiry skew** is `+60s` for Claude, Codex, and refreshable Grok OIDC sessions.
 
 ## 8. Keychain & Platform Paths
