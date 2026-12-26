@@ -3,6 +3,10 @@
 //! The server retires the old refresh token as it answers, so an aas that ends before the answer is
 //! stored loses the login. Ctrl+C, a closed terminal and aas-bar's time limit all end aas by
 //! signal: one that arrives during a renewal takes effect right after it.
+//!
+//! On Windows the same goes for Ctrl+C and Ctrl+Break. Closing the console, signing out and shutting
+//! down wait too, but Windows itself ends aas after a few seconds. Nothing can delay
+//! `TerminateProcess` (Task Manager).
 
 use std::sync::{Mutex, MutexGuard};
 
@@ -34,6 +38,8 @@ pub(crate) async fn hold() -> HoldSignals {
             return hold;
         }
         finish_renewals().await;
+        #[cfg(windows)]
+        windows::let_it_end().await;
     }
 }
 
@@ -45,6 +51,13 @@ fn try_hold() -> Option<HoldSignals> {
         held.replaced = unix::install();
     } else if unix::asked_to_stop() {
         return None;
+    }
+    #[cfg(windows)]
+    {
+        windows::install();
+        if windows::asked_to_stop() {
+            return None;
+        }
     }
     held.renewals += 1;
     Some(HoldSignals(()))
@@ -66,6 +79,11 @@ pub async fn stop_if_asked() {
     #[cfg(unix)]
     if held().renewals > 0 && unix::asked_to_stop() {
         finish_renewals().await;
+    }
+    #[cfg(windows)]
+    if windows::asked_to_stop() {
+        finish_renewals().await;
+        windows::let_it_end().await;
     }
 }
 
@@ -160,6 +178,195 @@ mod unix {
                 }
             }
         }
+    }
+}
+
+#[cfg(windows)]
+mod windows {
+    use std::sync::{Mutex, Once};
+    use std::time::{Duration, Instant};
+    use windows_sys::core::BOOL;
+    use windows_sys::Win32::System::Console::SetConsoleCtrlHandler;
+
+    /// Longer than a renewal takes: its request gives up after 20 seconds.
+    const LONGEST: Duration = Duration::from_secs(30);
+    const STEP: Duration = Duration::from_millis(10);
+    /// How long after passing an event on aas may still be about to end.
+    const ENDING: Duration = Duration::from_secs(1);
+
+    /// Console events waiting for a renewal, and when the last one was passed on.
+    struct Events {
+        waiting: usize,
+        passed_on: Option<Instant>,
+    }
+
+    static EVENTS: Mutex<Events> = Mutex::new(Events {
+        waiting: 0,
+        passed_on: None,
+    });
+
+    fn events() -> std::sync::MutexGuard<'static, Events> {
+        EVENTS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Windows calls this on a thread of its own, so it can simply wait here. It never claims the
+    /// event: whatever would have happened without it (aas ends, or `aas exec` hears Ctrl+C) happens
+    /// once the renewals are over.
+    unsafe extern "system" fn wait_for_renewals(_event: u32) -> BOOL {
+        {
+            // Under the same lock as `try_hold`, so no renewal begins unseen in between.
+            let held = super::held();
+            if held.renewals == 0 {
+                return 0;
+            }
+            events().waiting += 1;
+        }
+        let began = Instant::now();
+        while super::held().renewals > 0 && began.elapsed() < LONGEST {
+            std::thread::sleep(STEP);
+        }
+        let mut events = events();
+        events.waiting -= 1;
+        events.passed_on = Some(Instant::now());
+        0
+    }
+
+    /// Stays for good. Windows holds a lock while a handler runs, so taking this one away as a
+    /// renewal ends could wait for the very handler that waits for the renewal.
+    pub(super) fn install() {
+        static INSTALLED: Once = Once::new();
+        INSTALLED.call_once(|| {
+            // SAFETY: the handler lives as long as the program. Without a console this does nothing.
+            // Not yet: this commit shows the tests failing without the handler.
+            unsafe { SetConsoleCtrlHandler(Some(wait_for_renewals), 0) };
+        });
+    }
+
+    pub(super) fn asked_to_stop() -> bool {
+        let events = events();
+        events.waiting > 0 || events.passed_on.is_some_and(|at| at.elapsed() < ENDING)
+    }
+
+    /// Returns only if aas turns out to live on, because something else took the event.
+    pub(super) async fn let_it_end() {
+        while asked_to_stop() {
+            tokio::time::sleep(STEP).await;
+        }
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+    use ::windows_sys::Win32::System::Console::{
+        GenerateConsoleCtrlEvent, SetConsoleCtrlHandler, CTRL_BREAK_EVENT, CTRL_C_EVENT,
+    };
+    use std::os::windows::process::CommandExt;
+    use std::time::Duration;
+
+    const CASE: &str = "AAS_TEST_HOLD_SIGNALS";
+    /// A console of its own, so the event reaches nothing but the process under test.
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    /// `STATUS_CONTROL_C_EXIT`, how Windows ends a program at Ctrl+C.
+    const ENDED_BY_CONSOLE: i32 = 0xC000_013A_u32 as i32;
+
+    /// Run the test `name` again as its own process; returns its exit code and the note it left.
+    fn rerun(name: &str, event: &str) -> (Option<i32>, String) {
+        let note = std::env::temp_dir().join(format!("aas-hold-{}", uuid::Uuid::new_v4()));
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([&format!("hold_signals::windows_tests::{name}"), "--exact"])
+            .env(CASE, &note)
+            .env("AAS_TEST_EVENT", event)
+            .creation_flags(CREATE_NO_WINDOW)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        let written = std::fs::read_to_string(&note).unwrap_or_default();
+        let _ = std::fs::remove_file(&note);
+        (status.code(), written)
+    }
+
+    fn send() {
+        let event = match std::env::var("AAS_TEST_EVENT").as_deref() {
+            Ok("break") => CTRL_BREAK_EVENT,
+            _ => CTRL_C_EVENT,
+        };
+        // SAFETY: plain system calls. The first undoes an inherited "ignore Ctrl+C".
+        unsafe {
+            SetConsoleCtrlHandler(None, 0);
+            assert_ne!(GenerateConsoleCtrlEvent(event, 0), 0);
+        }
+    }
+
+    #[test]
+    fn an_event_during_a_renewal_ends_aas_only_after_the_login_is_stored() {
+        if let Some(note) = std::env::var_os(CASE) {
+            let first = try_hold().unwrap();
+            let second = try_hold().unwrap();
+            send();
+            std::thread::sleep(Duration::from_millis(500));
+            assert!(try_hold().is_none(), "a renewal began after the event");
+            drop(first);
+            std::thread::sleep(Duration::from_millis(200));
+            std::fs::write(&note, "stored").unwrap();
+            drop(second);
+            std::thread::sleep(Duration::from_secs(5));
+            std::fs::write(&note, "still running").unwrap();
+            return;
+        }
+        for event in ["c", "break"] {
+            let ended = rerun(
+                "an_event_during_a_renewal_ends_aas_only_after_the_login_is_stored",
+                event,
+            );
+            assert_eq!(ended, (Some(ENDED_BY_CONSOLE), "stored".into()), "{event}");
+        }
+    }
+
+    #[test]
+    fn a_renewal_asked_for_while_stopping_never_begins() {
+        if let Some(note) = std::env::var_os(CASE) {
+            tokio::runtime::Runtime::new().unwrap().block_on(async {
+                let first = try_hold().unwrap();
+                send();
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                std::fs::write(&note, "waiting").unwrap();
+                let second = tokio::spawn(async move {
+                    let _hold = hold().await;
+                    std::fs::write(&note, "began").unwrap();
+                });
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                drop(first);
+                let _ = second.await;
+            });
+            return;
+        }
+        let ended = rerun("a_renewal_asked_for_while_stopping_never_begins", "c");
+        assert_eq!(ended, (Some(ENDED_BY_CONSOLE), "waiting".into()));
+    }
+
+    #[test]
+    fn a_listener_still_hears_ctrl_c_and_renewals_go_on() {
+        if let Some(note) = std::env::var_os(CASE) {
+            tokio::runtime::Runtime::new().unwrap().block_on(async {
+                let mut listener = tokio::signal::windows::ctrl_c().unwrap();
+                let renewal = try_hold().unwrap();
+                send();
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                drop(renewal);
+                listener.recv().await;
+                // aas lives on, so the next renewal must not wait for ever.
+                let _next = hold().await;
+            });
+            std::fs::write(&note, "heard").unwrap();
+            return;
+        }
+        let ended = rerun("a_listener_still_hears_ctrl_c_and_renewals_go_on", "c");
+        assert_eq!(ended, (Some(0), "heard".into()));
     }
 }
 
