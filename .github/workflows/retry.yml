@@ -11,7 +11,7 @@ permissions: {}
 
 jobs:
   retry:
-    if: github.event.workflow_run.conclusion != 'success' && github.event.workflow_run.run_attempt < 4
+    if: github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.run_attempt < 4
     runs-on: ubuntu-latest
     permissions:
       actions: write
@@ -26,12 +26,13 @@ jobs:
         run: |
           set -euo pipefail
           jobs="$(gh api --paginate "repos/$GH_REPO/actions/runs/$RUN/attempts/$ATTEMPT/jobs" \
-            --jq '.jobs[] | select(.conclusion != "success" and .conclusion != "skipped") | .id')"
+            --jq '.jobs[] | select(.conclusion != "success" and .conclusion != "skipped") | "\(.id):\(.conclusion)"')"
           if [ -z "$jobs" ]; then echo "no job to run again"; exit 0; fi
           for job in $jobs; do
-            messages="$(gh api "repos/$GH_REPO/check-runs/$job/annotations" --jq '.[].message')"
-            case "$messages" in
-              *"was not acquired by Runner"*) ;;
+            # A job that ran can write any message, but it does not end as cancelled.
+            messages="$(gh api "repos/$GH_REPO/check-runs/${job%:*}/annotations" --jq '.[].message')"
+            case "${job#*:} $messages" in
+              cancelled*"was not acquired by Runner"*) ;;
               *) echo "job $job ended for another reason"; exit 0 ;;
             esac
           done
