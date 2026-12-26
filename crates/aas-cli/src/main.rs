@@ -994,6 +994,27 @@ fn print_legacy_users(users: &[aas_core::migrate::LegacyUser]) {
     }
 }
 
+/// Say so when a stored login may not reach Claude Code, which reads its own Keychain item first.
+fn warn_unreadable_claude_item(provider: &str, name: &str) {
+    if secure_store::claude_own_item_is_unreadable(provider, name) {
+        ui::warn(format!(
+            "Claude Code keeps a login for {name} in the Keychain, which aas could not open to \
+             update. Sessions that can open it will use that older login. In a terminal on that Mac, \
+             delete it with: {}",
+            delete_claude_item_command(provider, name)
+        ));
+    }
+}
+
+fn delete_claude_item_command(provider: &str, name: &str) -> String {
+    format!(
+        "security delete-generic-password -s \"{}\"",
+        aas_core::keychain::claude_keychain_service(Some(&aas_core::naming::profile_home(
+            provider, name
+        )))
+    )
+}
+
 fn cmd_import(src: &str) -> anyhow::Result<()> {
     // Restore a bundle produced by `aas export --all` (a file, or `-` for stdin).
     let data = if src == "-" {
@@ -1022,6 +1043,11 @@ fn cmd_import(src: &str) -> anyhow::Result<()> {
         "Imported {} accounts, {} credentials",
         report.accounts, report.credentials
     ));
+    for account in &bundle.accounts {
+        if account.credential.is_some() && !report.conflicts.contains(&account.record.name) {
+            warn_unreadable_claude_item(&account.record.provider, &account.record.name);
+        }
+    }
     if !report.conflicts.is_empty() {
         ui::warn(format!(
             "skipped (name already used): {}",
@@ -1140,6 +1166,7 @@ async fn cmd_load(
             Ok(()) => {
                 store.set_profile_type(adapter.id(), &final_name, ProfileType::System)?;
                 ui::success(format!("Loaded {}/{}", adapter.id(), final_name));
+                warn_unreadable_claude_item(adapter.id(), &final_name);
                 loaded_any = true;
             }
             Err(e) => {
@@ -1216,6 +1243,7 @@ async fn cmd_login(
             store.set_share(adapter.id(), &final_name, share_sel.value)?;
         }
         ui::success(format!("Logged in: {}/{}", adapter.id(), final_name));
+        warn_unreadable_claude_item(adapter.id(), &final_name);
         // API keys carry no identity, so an empty email is expected there.
         let email = store
             .get(adapter.id(), &final_name)?
@@ -1338,11 +1366,8 @@ fn cmd_remove(store: &AccountStore, args: &[String]) -> anyhow::Result<()> {
             if let Err(error) = secure_store::delete_claude_own_item(&prov, &name) {
                 ui::warn(format!(
                     "Claude Code's own login for this profile may still be in the Keychain ({error}). \
-                     In a terminal on that Mac, delete it with: security delete-generic-password -s \
-                     \"{}\"",
-                    aas_core::keychain::claude_keychain_service(Some(
-                        &aas_core::naming::profile_home(&prov, &name)
-                    ))
+                     In a terminal on that Mac, delete it with: {}",
+                    delete_claude_item_command(&prov, &name)
                 ));
             }
         }

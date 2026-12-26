@@ -195,11 +195,27 @@ esac
         assert_eq!(item["mcpOAuth"]["server"], "kept");
 
         // A session renewed it since. Storing what aas already has must not bring the old one back.
-        std::fs::write(mac.item("work"), document("renewed")).unwrap();
+        let mut renewed = login("renewed");
+        renewed["expiresAt"] = json!(5_000_000_000_000_i64);
+        let item = json!({"claudeAiOauth":renewed}).to_string();
+        std::fs::write(mac.item("work"), item).unwrap();
         mac.import("work", &document("second"));
-        assert_eq!(read(&mac.item("work"))["claudeAiOauth"], login("renewed"));
+        assert_eq!(read(&mac.item("work"))["claudeAiOauth"], renewed);
+
+        // An item that kept an older login, as earlier versions left it, is put right.
+        let mut older = login("older");
+        older["expiresAt"] = json!(3_000_000_000_000_i64);
+        let item = json!({"claudeAiOauth":older,"mcpOAuth":"x".repeat(1900)}).to_string();
+        std::fs::write(mac.item("work"), item).unwrap();
+        mac.import("work", &document("second"));
+        // Too long for the Keychain tool: all of it is in the file, which Claude reads next.
+        assert!(!mac.item("work").exists());
+        let stored: Value = serde_json::from_str(&mac.fixture.credential("work")).unwrap();
+        assert_eq!(stored["claudeAiOauth"], login("second"));
+        assert_eq!(stored["mcpOAuth"], "x".repeat(1900));
 
         // A long-lived token has no place in Claude's item, so the replaced login goes.
+        std::fs::write(mac.item("work"), document("second")).unwrap();
         let long_lived = json!({"type":"claude-code-oauth-token","token":"t"}).to_string();
         mac.import("work", &long_lived);
         assert!(!mac.item("work").exists());
@@ -210,23 +226,34 @@ esac
         let mac = Mac::new();
         mac.import("work", &document("first"));
         std::fs::write(mac.item("work"), document("renewed")).unwrap();
+        // Left by an earlier version when an account of that name was removed.
+        std::fs::write(mac.item("home"), document("removed")).unwrap();
         mac.run(&["rename", "work", "home"]);
         assert!(!mac.item("work").exists());
         assert_eq!(read(&mac.item("home"))["claudeAiOauth"], login("renewed"));
 
-        mac.run(&["remove", "home"]);
-        assert!(!mac.item("home").exists());
+        std::fs::remove_file(mac.item("home")).unwrap();
+        std::fs::write(mac.item("again"), document("removed")).unwrap();
+        mac.run(&["rename", "home", "again"]);
+        assert!(!mac.item("again").exists(), "a removed account's login");
+
+        std::fs::write(mac.item("again"), document("first")).unwrap();
+        mac.run(&["remove", "again"]);
+        assert!(!mac.item("again").exists());
     }
 
     #[test]
-    fn that_cannot_be_deleted_is_named() {
+    fn that_cannot_be_opened_is_named() {
         let mac = Mac::new();
         mac.import("work", &document("first"));
         std::fs::write(mac.item("work"), document("first")).unwrap();
         std::fs::write(mac.bin.join("items/locked"), "").unwrap();
-        let output = mac.run(&["remove", "work"]);
         let service = mac.item("work");
         let service = service.file_name().unwrap().to_str().unwrap();
+        let bundle = mac.fixture.0.join("bundle.json");
+        let output = mac.run(&["import", bundle.to_str().unwrap()]);
+        assert!(output.contains(service), "{output}");
+        let output = mac.run(&["remove", "work"]);
         assert!(output.contains(service), "{output}");
         assert!(!mac.run(&["list"]).contains("work"));
     }
@@ -248,6 +275,8 @@ esac
         mac.command(&["login", "claude", "work"])
             // The profile lookup must not reach the network.
             .env("HTTPS_PROXY", "http://127.0.0.1:9")
+            .env_remove("NO_PROXY")
+            .env_remove("no_proxy")
             .output()
             .unwrap();
         assert!(mac.fixture.credential("work").contains("fresh"));
