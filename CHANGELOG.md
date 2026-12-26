@@ -5,6 +5,8 @@ All notable user-facing changes are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.2.13] - 2026-12-26
+
 ### Added
 
 - `aas migrate` and `aas shim status` list zsh and bash startup-file lines that still name the old
@@ -763,7 +765,8 @@ All notable user-facing changes are recorded here. The format follows
 - Hardened account storage, provider adapters, proxy authentication, retries, installers, and
   portable app packaging.
 
-[Unreleased]: https://github.com/Open330/aas/compare/v0.2.12...HEAD
+[Unreleased]: https://github.com/Open330/aas/compare/v0.2.13...HEAD
+[0.2.13]: https://github.com/Open330/aas/compare/v0.2.12...v0.2.13
 [0.2.12]: https://github.com/Open330/aas/compare/v0.2.11...v0.2.12
 [0.2.11]: https://github.com/Open330/aas/compare/v0.2.10...v0.2.11
 [0.2.10]: https://github.com/Open330/aas/compare/v0.2.9...v0.2.10
