@@ -67,6 +67,70 @@ fn legacy_profile_service(provider: &str, name: &str) -> Option<String> {
     Some(claude_keychain_service(Some(&home)))
 }
 
+/// The Keychain item Claude Code keeps for a profile whose aas copy is in the file store.
+///
+/// `AAS_NO_KEYCHAIN` does not reach Claude Code: it still writes this item whenever the Keychain is
+/// unlocked, and reads it ahead of the file.
+fn claude_own_service(provider: &str, name: &str) -> Option<String> {
+    (cfg!(target_os = "macos") && keychain_disabled() && provider.to_lowercase().contains("claude"))
+        .then(|| claude_profile_service(provider, name))
+}
+
+/// Put the sign-in just stored in Claude Code's own item too, if there is one. Left alone, the next
+/// session would go on with the replaced login. The rest of the item, such as MCP server logins, is
+/// Claude Code's and stays. Best effort: a locked item cannot be read by a session here either.
+fn update_claude_own_item(provider: &str, name: &str, value: &str) {
+    let Some(service) = claude_own_service(provider, name) else {
+        return;
+    };
+    let Ok(Some(item)) = keychain_read_result(&service) else {
+        return;
+    };
+    let parse = |raw: &str| serde_json::from_str::<serde_json::Value>(raw).unwrap_or_default();
+    let (mut document, stored) = (parse(&item), parse(value));
+    // A long-lived token has none: it reaches Claude Code through the environment.
+    let updated = stored
+        .get("claudeAiOauth")
+        .filter(|_| document.is_object())
+        .map(|oauth| {
+            document["claudeAiOauth"] = oauth.clone();
+            document.to_string()
+        });
+    let written = updated.is_some_and(|raw| {
+        raw == item
+            || (credential_fits_security_cli(&raw) && keychain_write(&service, &raw).is_ok())
+    });
+    if !written {
+        // Claude Code reads the profile file when it has no item.
+        let _ = keychain_delete(&service);
+    }
+}
+
+/// Delete Claude Code's own item for a profile whose aas copy is in the file store.
+pub fn delete_claude_own_item(provider: &str, name: &str) -> io::Result<()> {
+    match claude_own_service(provider, name) {
+        Some(service) => keychain_delete(&service),
+        None => Ok(()),
+    }
+}
+
+/// Take Claude Code's own item along to a renamed profile's new path. Best effort: without it the
+/// next session reads the profile file.
+fn move_claude_own_item(provider: &str, from: &str, to: &str) {
+    let (Some(old), Some(new)) = (
+        claude_own_service(provider, from),
+        claude_own_service(provider, to),
+    ) else {
+        return;
+    };
+    if let Ok(Some(raw)) = keychain_read_result(&old) {
+        // Kept when it cannot be copied, since it can be newer than the file.
+        if credential_fits_security_cli(&raw) && keychain_write(&new, &raw).is_ok() {
+            let _ = keychain_delete(&old);
+        }
+    }
+}
+
 /// `claudeAiOauth.expiresAt` (epoch ms) of a stored Claude credential.
 fn claude_expiry(raw: &str) -> Option<i64> {
     let value: serde_json::Value = serde_json::from_str(raw).ok()?;
@@ -182,8 +246,16 @@ fn delete_legacy(provider: &str, name: &str) {
 // ---- public API ----
 
 pub fn set_secret(provider: &str, name: &str, value: &str) -> io::Result<()> {
+    // A session may have renewed Claude Code's own item since the file was written, so storing the
+    // same value again must not put it back.
+    let unchanged = claude_own_service(provider, name).is_some()
+        && std::fs::read_to_string(profile_credential_path(provider, name))
+            .is_ok_and(|current| current == value);
     set_secret_inner(provider, name, value)?;
     mirror_to_legacy(provider, name, value);
+    if !unchanged {
+        update_claude_own_item(provider, name, value);
+    }
     Ok(())
 }
 
@@ -496,6 +568,7 @@ fn move_secret_unchecked(provider: &str, old_name: &str, new_name: &str) -> io::
             return Err(error);
         }
     }
+    move_claude_own_item(provider, old_name, new_name);
     Ok(())
 }
 
@@ -682,6 +755,8 @@ pub fn cleanup_quarantines(provider: &str, name: &str) -> io::Result<usize> {
 }
 
 pub fn delete_secret(provider: &str, name: &str) -> io::Result<()> {
+    // First, since the profile directory is the only record of the item's name.
+    delete_claude_own_item(provider, name)?;
     quarantine_secret(provider, name)?.commit()
 }
 

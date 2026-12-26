@@ -1335,6 +1335,16 @@ fn cmd_remove(store: &AccountStore, args: &[String]) -> anyhow::Result<()> {
             } else {
                 ui::success(format!("Removed {prov}/{name}"));
             }
+            if let Err(error) = secure_store::delete_claude_own_item(&prov, &name) {
+                ui::warn(format!(
+                    "Claude Code's own login for this profile may still be in the Keychain ({error}). \
+                     In a terminal on that Mac, delete it with: security delete-generic-password -s \
+                     \"{}\"",
+                    aas_core::keychain::claude_keychain_service(Some(
+                        &aas_core::naming::profile_home(&prov, &name)
+                    ))
+                ));
+            }
         }
         Ok(false) => {
             let rollback = quarantine.rollback().err();
