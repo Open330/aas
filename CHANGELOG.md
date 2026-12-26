@@ -7,6 +7,10 @@ All notable user-facing changes are recorded here. The format follows
 
 ### Fixed
 
+- When Claude has renewed its own login outside aas, the copy aas stored can no longer be renewed.
+  `aas refresh` then opened a new sign-in although a working login was there, and `aas usage` and
+  `aas exec` only reported a revoked token. If that login has the account's email, they now give the
+  command that stores it (`aas load claude <name>`), and no sign-in is opened.
 - The installers say so when the GitHub CLI is installed but not signed in, which stopped the install
   with only `release attestation verification failed`. Both messages now give the next command, and
   the README says that `gh` must be signed in.

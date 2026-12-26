@@ -225,6 +225,19 @@ fn permits_stale_fallback(error: &str) -> bool {
     .any(|marker| lower.contains(marker))
 }
 
+/// A refresh failure that already names the way out is not followed by the rejection's own advice to
+/// sign in again; its status stays, so that no old reading is shown for a refused login.
+fn after_failed_refresh(refresh_failure: &str, provider_error: &str) -> String {
+    let advises = refresh_failure.contains(": aas load ");
+    match ["HTTP 401", "HTTP 403"]
+        .into_iter()
+        .find(|status| advises && provider_error.contains(status))
+    {
+        Some(status) => format!("{refresh_failure} ({status})"),
+        None => format!("{refresh_failure}; {provider_error}"),
+    }
+}
+
 fn usage_failure(key: &str, usage: Usage, requested_at_ms: i64) -> FetchedUsage {
     let error = usage.error.clone().unwrap_or_default();
     usage_cache::get(key)
@@ -403,7 +416,7 @@ async fn fetch_account(provider: Provider, account: &str, mode: UsageCacheMode) 
 
     if let Some(refresh_failure) = refresh_failure {
         if let Some(provider_error) = usage.error.take() {
-            usage.error = Some(format!("{refresh_failure}; {provider_error}"));
+            usage.error = Some(after_failed_refresh(&refresh_failure, &provider_error));
         } else {
             usage.notes.push(refresh_failure);
         }
@@ -683,6 +696,22 @@ mod tests {
         ));
         assert!(permits_stale_fallback("network error"));
         assert!(permits_stale_fallback("rate limited (HTTP 429)"));
+    }
+
+    #[test]
+    fn a_failed_refresh_gives_one_way_out() {
+        let rejected = "token expired or invalid (HTTP 401). Re-login: aas login claude work";
+        let own = after_failed_refresh("dead. To use it: aas load claude work", rejected);
+        assert_eq!(own, "dead. To use it: aas load claude work (HTTP 401)");
+        assert!(!permits_stale_fallback(&own));
+        assert_eq!(
+            after_failed_refresh("dead; re-login required", rejected),
+            format!("dead; re-login required; {rejected}")
+        );
+        assert!(
+            after_failed_refresh("To use it: aas load claude work", "network error")
+                .ends_with("; network error")
+        );
     }
 
     #[test]
