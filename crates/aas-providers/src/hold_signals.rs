@@ -239,8 +239,7 @@ mod windows {
         static INSTALLED: Once = Once::new();
         INSTALLED.call_once(|| {
             // SAFETY: the handler lives as long as the program. Without a console this does nothing.
-            // Not yet: this commit shows the tests failing without the handler.
-            unsafe { SetConsoleCtrlHandler(Some(wait_for_renewals), 0) };
+            unsafe { SetConsoleCtrlHandler(Some(wait_for_renewals), 1) };
         });
     }
 
