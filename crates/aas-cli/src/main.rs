@@ -998,9 +998,9 @@ fn print_legacy_users(users: &[aas_core::migrate::LegacyUser]) {
 fn warn_unreadable_claude_item(provider: &str, name: &str) {
     if secure_store::claude_own_item_is_unreadable(provider, name) {
         ui::warn(format!(
-            "Claude Code keeps a login for {name} in the Keychain, which aas could not open to \
-             update. Sessions that can open it will use that older login. In a terminal on that Mac, \
-             delete it with: {}",
+            "Claude Code's own login for {name} in the Keychain could not be opened to update it. It \
+             may be older than the one stored here, and sessions that can open it use it. If it is, \
+             delete it in a terminal on that Mac: {}",
             delete_claude_item_command(provider, name)
         ));
     }
@@ -1044,8 +1044,15 @@ fn cmd_import(src: &str) -> anyhow::Result<()> {
         report.accounts, report.credentials
     ));
     for account in &bundle.accounts {
-        if account.credential.is_some() && !report.conflicts.contains(&account.record.name) {
-            warn_unreadable_claude_item(&account.record.provider, &account.record.name);
+        let (provider, name) = (&account.record.provider, &account.record.name);
+        let id = format!("{provider}/{name}");
+        let skipped = report.conflicts.iter().chain(&report.failed).any(|entry| {
+            entry
+                .strip_prefix(&id)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with(':'))
+        });
+        if account.credential.is_some() && !skipped {
+            warn_unreadable_claude_item(provider, name);
         }
     }
     if !report.conflicts.is_empty() {
@@ -1490,6 +1497,7 @@ async fn cmd_refresh(
     aas_providers::stop_if_asked().await;
     if r.ok {
         ui::success(format!("{name}: {}", r.message));
+        warn_unreadable_claude_item(&prov, &name);
         return Ok(());
     }
     ui::error(format!("{name}: {}", r.message));
@@ -1499,6 +1507,7 @@ async fn cmd_refresh(
         let relogged =
             login::run_login_flow(adapter, Some(&name), false, false, system_home, None).await?;
         if relogged.is_some() {
+            warn_unreadable_claude_item(&prov, &name);
             return Ok(());
         }
         anyhow::bail!("refresh failed and re-login was not completed");
