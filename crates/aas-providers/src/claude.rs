@@ -1086,8 +1086,15 @@ mod tests {
         assert!(!may_be_renewed_copy("not json", "used", &stored));
 
         let message = own_login_message("my work");
-        assert!(message.contains("aas load claude 'my work'"), "{message}");
-        assert!(message.ends_with("aas login claude 'my work'"), "{message}");
+        let account = aas_core::naming::shell_arg("my work");
+        assert!(
+            message.contains(&format!(": aas load claude {account}. ")),
+            "{message}"
+        );
+        assert!(
+            message.ends_with(&format!(": aas login claude {account}")),
+            "{message}"
+        );
     }
 
     #[test]
