@@ -88,17 +88,10 @@ pub(crate) fn store_account_secret(
                 }
             }
         }
-        match previous_secret {
-            Some(previous) => {
-                if let Err(rollback) = secure_store::set_secret(provider, name, &previous) {
-                    rollback_errors.push(format!("credential={rollback}"));
-                }
-            }
-            None => {
-                if let Err(rollback) = secure_store::clear_secret_value(provider, name) {
-                    rollback_errors.push(format!("credential={rollback}"));
-                }
-            }
+        if let Err(rollback) =
+            secure_store::restore_secret(provider, name, previous_secret.as_deref())
+        {
+            rollback_errors.push(format!("credential={rollback}"));
         }
         anyhow::bail!(
             "failed to store credential for {provider}/{name}: {error}; rollback: {}",

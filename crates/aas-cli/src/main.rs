@@ -996,14 +996,20 @@ fn print_legacy_users(users: &[aas_core::migrate::LegacyUser]) {
 
 /// Say so when a stored login may not reach Claude Code, which reads its own Keychain item first.
 fn warn_unreadable_claude_item(provider: &str, name: &str) {
-    if secure_store::claude_own_item_is_unreadable(provider, name) {
-        ui::warn(format!(
+    if let Some(warning) = unreadable_claude_item(provider, name) {
+        ui::warn(warning);
+    }
+}
+
+fn unreadable_claude_item(provider: &str, name: &str) -> Option<String> {
+    secure_store::claude_own_item_is_unreadable(provider, name).then(|| {
+        format!(
             "Claude Code's own login for {name} in the Keychain could not be opened to update it. It \
              may be older than the one stored here, and sessions that can open it use it. If it is, \
              delete it in a terminal on that Mac: {}",
             delete_claude_item_command(provider, name)
-        ));
-    }
+        )
+    })
 }
 
 fn delete_claude_item_command(provider: &str, name: &str) -> String {
