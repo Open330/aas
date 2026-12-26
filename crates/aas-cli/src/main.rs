@@ -414,6 +414,7 @@ async fn main() {
         },
     };
     aas_providers::finish_renewals().await;
+    warn_of_unreached_items();
     aas_providers::stop_if_asked().await;
     if let Err(e) = result {
         ui::error(e);
@@ -997,13 +998,24 @@ fn print_legacy_users(users: &[aas_core::migrate::LegacyUser]) {
 /// Say so when a stored login may not reach Claude Code, which reads its own Keychain item first.
 fn warn_unreadable_claude_item(provider: &str, name: &str) {
     if secure_store::claude_own_item_is_unreadable(provider, name) {
-        ui::warn(format!(
-            "Claude Code's own login for {name} in the Keychain could not be opened to update it. It \
-             may be older than the one stored here, and sessions that can open it use it. If it is, \
-             delete it in a terminal on that Mac: {}",
-            delete_claude_item_command(provider, name)
-        ));
+        warn_of_older_claude_item(provider, name);
     }
+}
+
+/// The same for the logins renewed since the last call, whichever part of aas renewed them.
+fn warn_of_unreached_items() {
+    for name in aas_providers::take_renewals_claude_misses() {
+        warn_of_older_claude_item("claude", &name);
+    }
+}
+
+fn warn_of_older_claude_item(provider: &str, name: &str) {
+    ui::warn(format!(
+        "Claude Code's own login for {name} in the Keychain could not be opened to update it. It \
+         may be older than the one stored here, and sessions that can open it use it. If it is, \
+         delete it in a terminal on that Mac: {}",
+        delete_claude_item_command(provider, name)
+    ));
 }
 
 fn delete_claude_item_command(provider: &str, name: &str) -> String {
@@ -1497,7 +1509,6 @@ async fn cmd_refresh(
     aas_providers::stop_if_asked().await;
     if r.ok {
         ui::success(format!("{name}: {}", r.message));
-        warn_unreadable_claude_item(&prov, &name);
         return Ok(());
     }
     ui::error(format!("{name}: {}", r.message));

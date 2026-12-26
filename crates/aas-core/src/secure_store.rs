@@ -260,18 +260,63 @@ fn delete_legacy(provider: &str, name: &str) {
 // ---- public API ----
 
 pub fn set_secret(provider: &str, name: &str, value: &str) -> io::Result<()> {
-    let known = claude_own_service(provider, name)
-        .and_then(|_| std::fs::read_to_string(profile_credential_path(provider, name)).ok())
-        .is_some_and(|file| {
-            claude_sign_in(&file).is_some_and(|it| claude_sign_in(value) == Some(it))
-        });
+    let known = holds_sign_in(provider, name, value);
     set_secret_inner(provider, name, value)?;
-    mirror_to_legacy(provider, name, value);
-    // Storing a login aas already had must not put back one that a session has renewed since.
-    update_claude_own_item(provider, name, value, |item| {
-        !(known && claude_expiry(item) > claude_expiry(value))
-    });
+    StoredSecret {
+        provider,
+        name,
+        value,
+        known,
+    }
+    .commit();
     Ok(())
+}
+
+/// Whether the file store of a profile with a Claude Code item of its own has this sign-in already.
+fn holds_sign_in(provider: &str, name: &str, value: &str) -> bool {
+    claude_own_service(provider, name)
+        .and_then(|_| std::fs::read_to_string(profile_credential_path(provider, name)).ok())
+        .and_then(|file| claude_sign_in(&file))
+        .is_some_and(|held| claude_sign_in(value) == Some(held))
+}
+
+/// A credential aas has stored but Claude Code's own items do not have yet. They may hold a login
+/// that a session renewed and nothing else has, so they change only once nothing can fail any more.
+#[must_use = "Claude Code's own items follow on `commit`"]
+pub struct StoredSecret<'a> {
+    provider: &'a str,
+    name: &'a str,
+    value: &'a str,
+    known: bool,
+}
+
+impl StoredSecret<'_> {
+    pub fn commit(self) {
+        let Self {
+            provider,
+            name,
+            value,
+            known,
+        } = self;
+        mirror_to_legacy(provider, name, value);
+        // Storing a login aas already had must not put back one that a session has renewed since.
+        update_claude_own_item(provider, name, value, |item| {
+            !(known && claude_expiry(item) > claude_expiry(value))
+        });
+    }
+}
+
+/// Undo a store that was not committed. What `commit` would have changed is left alone.
+pub fn restore_secret(provider: &str, name: &str, previous: Option<&str>) -> io::Result<()> {
+    match previous {
+        Some(raw) => set_secret_inner(provider, name, raw),
+        None => {
+            if is_mac_claude(provider) {
+                keychain_delete(&claude_profile_service(provider, name))?;
+            }
+            remove_file_if_exists(&profile_credential_path(provider, name))
+        }
+    }
 }
 
 /// Store the renewed form of `used`. Claude Code's own item follows only while it holds the login
@@ -340,13 +385,23 @@ pub fn set_secret_file(provider: &str, name: &str, value: &str) -> io::Result<()
 
 /// Import-only fallback. A profile file is safe only when Keychain explicitly reports that no
 /// item exists; a locked/unavailable Keychain may contain a stale value that would win later.
-pub fn set_secret_with_safe_fallback(provider: &str, name: &str, value: &str) -> io::Result<()> {
-    match set_secret(provider, name, value) {
-        Ok(()) => Ok(()),
+pub fn set_secret_with_safe_fallback<'a>(
+    provider: &'a str,
+    name: &'a str,
+    value: &'a str,
+) -> io::Result<StoredSecret<'a>> {
+    let stored = StoredSecret {
+        provider,
+        name,
+        value,
+        known: holds_sign_in(provider, name, value),
+    };
+    match set_secret_inner(provider, name, value) {
+        Ok(()) => Ok(stored),
         Err(primary) if is_mac_claude(provider) => {
             let service = claude_profile_service(provider, name);
             match keychain_read_result(&service) {
-                Ok(None) => set_secret_file(provider, name, value),
+                Ok(None) => set_secret_file(provider, name, value).map(|()| stored),
                 Ok(Some(_)) => Err(io::Error::other(format!(
                     "{primary}; refusing file fallback because an existing Keychain credential would take precedence"
                 ))),
@@ -629,16 +684,6 @@ pub fn get_secret_result(provider: &str, name: &str) -> io::Result<Option<String
 
 pub fn get_secret(provider: &str, name: &str) -> Option<String> {
     get_secret_result(provider, name).ok().flatten()
-}
-
-/// Remove only the native credential value while preserving the rest of the profile home. This is
-/// used by transaction rollback; account removal uses `quarantine_secret` for the full tree.
-pub fn clear_secret_value(provider: &str, name: &str) -> io::Result<()> {
-    if is_mac_claude(provider) {
-        keychain_delete(&claude_profile_service(provider, name))?;
-        delete_legacy(provider, name);
-    }
-    remove_file_if_exists(&profile_credential_path(provider, name))
 }
 
 /// Reversible removal handle. The live profile is atomically moved out of its public location;

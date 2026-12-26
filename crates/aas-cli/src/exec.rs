@@ -844,6 +844,7 @@ pub async fn cmd_exec(store: &AccountStore, name: &str, rest: &[String]) -> anyh
     let mut cmd = tokio::process::Command::new(program);
     cmd.env_clear().envs(&env).args(&forward);
     aas_providers::stop_if_asked().await;
+    crate::warn_of_unreached_items();
     let code = match cmd.spawn() {
         Ok(mut child) => {
             tokio::select! {
@@ -867,8 +868,11 @@ pub async fn cmd_exec(store: &AccountStore, name: &str, rest: &[String]) -> anyh
     };
 
     cleanup(proxy_handle, &cross_home, exec_args.keep_context).await;
+    // The agent had the terminal, so what the session renewed is reported only now; `main` does it
+    // for the other case.
     if code != 0 {
         aas_providers::finish_renewals().await;
+        crate::warn_of_unreached_items();
         std::process::exit(code);
     }
     Ok(())
@@ -961,6 +965,7 @@ pub async fn cmd_proxy(store: &AccountStore, name: &str, frontend: &str) -> anyh
     for k in keys {
         println!("  export {k}=\"{}\"", injected[k]);
     }
+    crate::warn_of_unreached_items();
     println!("Press Ctrl+C to stop.");
     let _ = tokio::signal::ctrl_c().await;
     handle.stop().await;

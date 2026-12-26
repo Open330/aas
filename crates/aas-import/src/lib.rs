@@ -105,13 +105,6 @@ pub struct RestoreReport {
     pub failed: Vec<String>,
 }
 
-fn restore_secret(provider: &str, name: &str, previous: Option<&str>) -> std::io::Result<()> {
-    match previous {
-        Some(raw) => secure_store::set_secret(provider, name, raw),
-        None => secure_store::clear_secret_value(provider, name),
-    }
-}
-
 fn restore_account(
     store: &AccountStore,
     provider: &str,
@@ -171,29 +164,34 @@ pub fn import_bundle(bundle: &Bundle) -> RestoreReport {
                 }
             };
 
+        let mut stored = None;
         if let Some(credential) = &ba.credential {
-            if let Err(error) = secure_store::set_secret_with_safe_fallback(
+            match secure_store::set_secret_with_safe_fallback(
                 &ba.record.provider,
                 &ba.record.name,
                 credential,
             ) {
-                let rollback = restore_secret(
-                    &ba.record.provider,
-                    &ba.record.name,
-                    previous_secret.as_deref(),
-                )
-                .err();
-                report.failed.push(format!(
-                    "{id}: could not store credential: {error}; rollback={rollback:?}"
-                ));
-                continue;
+                Ok(secret) => stored = Some(secret),
+                Err(error) => {
+                    let rollback = secure_store::restore_secret(
+                        &ba.record.provider,
+                        &ba.record.name,
+                        previous_secret.as_deref(),
+                    )
+                    .err();
+                    report.failed.push(format!(
+                        "{id}: could not store credential: {error}; rollback={rollback:?}"
+                    ));
+                    continue;
+                }
             }
         }
 
         match store.add(ba.record.clone()) {
             Ok(_) => {
                 report.accounts += 1;
-                if ba.credential.is_some() {
+                if let Some(secret) = stored {
+                    secret.commit();
                     report.credentials += 1;
                     aas_core::usage_cache::invalidate(&id);
                 } else {
@@ -208,8 +206,8 @@ pub fn import_bundle(bundle: &Bundle) -> RestoreReport {
                     previous_account,
                 )
                 .err();
-                let secret_rollback = if ba.credential.is_some() {
-                    restore_secret(
+                let secret_rollback = if stored.is_some() {
+                    secure_store::restore_secret(
                         &ba.record.provider,
                         &ba.record.name,
                         previous_secret.as_deref(),

@@ -16,7 +16,9 @@ use aas_core::secure_store::{get_secret, set_renewed_secret, write_restricted_fi
 use aas_core::usage::{Meter, Usage};
 use jiff::Timestamp;
 use serde_json::{json, Value};
+use std::collections::BTreeSet;
 use std::path::PathBuf;
+use std::sync::Mutex;
 
 const PROVIDER: &str = "claude";
 /// Claude Code's public OAuth client id (used for the refresh_token grant).
@@ -1009,6 +1011,8 @@ pub(crate) async fn refresh(account: &str) -> RefreshOutcome {
         }
     }
 
+    note_renewal(account);
+
     let native = sync_native(
         &raw,
         &new_raw,
@@ -1029,6 +1033,30 @@ pub(crate) async fn refresh(account: &str) -> RefreshOutcome {
     done(format!("refreshed (expires {iso}){native}"))
 }
 
+/// Accounts whose renewed login did not reach Claude Code's own Keychain item.
+static MISSED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+
+/// Looked up at once: by the time anyone can be told, the Keychain may be open again and the item
+/// still old.
+fn note_renewal(account: &str) {
+    if aas_core::secure_store::claude_own_item_is_unreadable(PROVIDER, account) {
+        MISSED
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(account.to_owned());
+    }
+}
+
+/// The accounts renewed since the last call whose own Keychain item could not be opened, so that
+/// Claude Code may go on with the login that was replaced.
+pub fn take_renewals_claude_misses() -> BTreeSet<String> {
+    std::mem::take(
+        &mut *MISSED
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()),
+    )
+}
+
 pub(crate) fn login_command() -> Option<Vec<String>> {
     Some(vec!["claude".into(), "auth".into(), "login".into()])
 }
@@ -1043,6 +1071,40 @@ pub(crate) async fn load_long_lived_token(account: &str, token: &str) -> anyhow:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_renewal_claudes_own_item_misses_is_remembered_once() {
+        use std::os::unix::fs::PermissionsExt;
+        let _guard = crate::common::tests::ENV_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let dir = std::env::temp_dir().join(format!("aas-missed-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // Stands in for the Keychain, locked (36) or without the item (44).
+        let security = dir.join("security");
+        let answer = |code: i32| {
+            std::fs::write(&security, format!("#!/bin/sh\nexit {code}\n")).unwrap();
+            std::fs::set_permissions(&security, std::fs::Permissions::from_mode(0o700)).unwrap();
+        };
+        let path = std::env::var("PATH").unwrap();
+        std::env::set_var("PATH", format!("{}:{path}", dir.display()));
+        std::env::set_var("AAS_CONFIG_DIR", &dir);
+        std::env::set_var("AAS_NO_KEYCHAIN", "1");
+        answer(44);
+        note_renewal("open");
+        answer(36);
+        note_renewal("locked");
+        // Opened again before anyone was told: the item is still the old one.
+        answer(44);
+        let (missed, again) = (take_renewals_claude_misses(), take_renewals_claude_misses());
+        std::env::remove_var("AAS_NO_KEYCHAIN");
+        std::env::remove_var("AAS_CONFIG_DIR");
+        std::env::set_var("PATH", path);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(missed.into_iter().collect::<Vec<_>>(), ["locked"]);
+        assert!(again.is_empty());
+    }
 
     #[test]
     fn a_429_without_retry_after_keeps_the_wait_already_in_force() {

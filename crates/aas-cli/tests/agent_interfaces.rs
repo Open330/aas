@@ -159,6 +159,10 @@ esac
             command
         }
         fn import(&self, name: &str, credential: &str) {
+            let output = self.try_import(name, credential);
+            assert!(output.status.success(), "{output:?}");
+        }
+        fn try_import(&self, name: &str, credential: &str) -> std::process::Output {
             let bundle = self.fixture.0.join("bundle.json");
             let account = json!({"provider":"claude","name":name,"addedAt":"2026-01-01",
                 "profileType":"isolated","credential":credential});
@@ -167,7 +171,10 @@ esac
                 json!({"version":1,"accounts":[account]}).to_string(),
             )
             .unwrap();
-            self.run(&["import", bundle.to_str().unwrap()]);
+            self.command(&["import", bundle.to_str().unwrap()])
+                .stdin(std::process::Stdio::null())
+                .output()
+                .unwrap()
         }
     }
 
@@ -256,6 +263,27 @@ esac
         let output = mac.run(&["remove", "work"]);
         assert!(output.contains(service), "{output}");
         assert!(!mac.run(&["list"]).contains("work"));
+    }
+
+    /// The item may hold a login that a session renewed and that is stored nowhere else.
+    #[test]
+    fn survives_an_import_that_fails() {
+        let mac = Mac::new();
+        mac.import("work", &document("first"));
+        std::fs::write(mac.item("work"), document("renewed")).unwrap();
+        std::fs::write(mac.item("new"), document("only here")).unwrap();
+        // The account list is copied here before it changes, so now it cannot be saved.
+        let backup = mac.fixture.0.join("accounts.json.bak");
+        let _ = std::fs::remove_file(&backup);
+        std::fs::create_dir_all(backup.join("in the way")).unwrap();
+        for name in ["work", "new"] {
+            let output = mac.try_import(name, &document("imported"));
+            let error = String::from_utf8_lossy(&output.stderr).into_owned();
+            assert!(error.contains("account rollback"), "{output:?}");
+        }
+        assert_eq!(mac.fixture.credential("work"), document("first"));
+        assert_eq!(read(&mac.item("work"))["claudeAiOauth"], login("renewed"));
+        assert_eq!(read(&mac.item("new"))["claudeAiOauth"], login("only here"));
     }
 
     /// The temporary profile a login runs in has an item of its own.
