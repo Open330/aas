@@ -5,6 +5,12 @@ All notable user-facing changes are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- The installers say so when the GitHub CLI is installed but not signed in, which stopped the install
+  with only `release attestation verification failed`. Both messages now give the next command, and
+  the README says that `gh` must be signed in.
+
 ## [0.2.13] - 2026-12-26
 
 ### Added

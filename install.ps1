@@ -50,13 +50,20 @@ try {
 
   if ($env:AAS_SKIP_ATTESTATION -ne "1") {
     if (-not (Get-Command gh -ErrorAction SilentlyContinue)) {
-      throw "GitHub CLI (gh) is required for release attestation verification; install gh or explicitly set AAS_SKIP_ATTESTATION=1"
+      throw "GitHub CLI (gh) is required to verify who published the release. Install it from https://cli.github.com and sign in with: gh auth login; or check the SHA-256 checksum only by first running: `$env:AAS_SKIP_ATTESTATION = '1'"
     }
     & gh attestation verify $zip `
       --repo $repo `
       --signer-workflow $signerWorkflow `
       --deny-self-hosted-runners | Out-Null
-    if ($LASTEXITCODE -ne 0) { throw "release attestation verification failed" }
+    if ($LASTEXITCODE -ne 0) {
+      # cmd hides the output: Windows PowerShell can turn redirected stderr into an error.
+      & cmd /c "gh auth status >nul 2>&1"
+      if ($LASTEXITCODE -ne 0) {
+        throw "gh is not signed in, so the release could not be verified. Sign in with: gh auth login; or check the SHA-256 checksum only by first running: `$env:AAS_SKIP_ATTESTATION = '1'"
+      }
+      throw "release attestation verification failed"
+    }
   }
 
   Expand-Archive -Path $zip -DestinationPath $tmp -Force
