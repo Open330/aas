@@ -136,7 +136,7 @@ esac
                 .fixture
                 .0
                 .join("profiles")
-                .join(format!("claude@{name}"));
+                .join(format!("claude-{name}"));
             self.bin
                 .join("items")
                 .join(aas_core::keychain::claude_keychain_service(Some(&home)))
