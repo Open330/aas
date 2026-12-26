@@ -1030,14 +1030,6 @@ pub(crate) async fn refresh(account: &str) -> RefreshOutcome {
     let iso = Timestamp::from_millisecond(expires_at)
         .map(|timestamp| format!("{timestamp:.3}"))
         .unwrap_or_default();
-    // aas ends as `_hold` goes, so nobody else gets to say it.
-    if crate::hold_signals::asked_to_stop() {
-        use std::io::Write;
-        for name in take_renewals_claude_misses() {
-            // Not `eprintln!`: the terminal may be the thing that was closed.
-            let _ = writeln!(std::io::stderr(), "! {}", older_claude_item_warning(&name));
-        }
-    }
     done(format!("refreshed (expires {iso}){native}"))
 }
 
@@ -1046,11 +1038,23 @@ fn token_url() -> String {
     #[cfg(debug_assertions)]
     if let Some(url) = std::env::var("AAS_TEST_CLAUDE_TOKEN_URL")
         .ok()
-        .filter(|url| url.starts_with("http://127.0.0.1:"))
+        .filter(|url| {
+            reqwest::Url::parse(url)
+                .is_ok_and(|url| url.scheme() == "http" && url.host_str() == Some("127.0.0.1"))
+        })
     {
         return url;
     }
     "https://console.anthropic.com/v1/oauth/token".into()
+}
+
+/// For an aas about to end by a signal, where nobody else gets to say it.
+pub(crate) fn warn_of_misses_before_stopping() {
+    use std::io::Write;
+    for name in take_renewals_claude_misses() {
+        // Not `eprintln!`: the terminal may be the thing that was closed.
+        let _ = writeln!(std::io::stderr(), "! {}", older_claude_item_warning(&name));
+    }
 }
 
 /// What to say when a login stored for `name` may not have reached Claude Code's own Keychain item.
@@ -1077,7 +1081,9 @@ static MISSED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 /// Looked up at once: by the time anyone can be told, the Keychain may be open again and the item
 /// still old.
 fn note_renewal(account: &str) {
-    if aas_core::secure_store::claude_own_item_is_unreadable(PROVIDER, account) {
+    let unreadable = || aas_core::secure_store::claude_own_item_is_unreadable(PROVIDER, account);
+    // Asked twice: Ctrl+C also stops the system tool that looks.
+    if unreadable() && unreadable() {
         MISSED
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())

@@ -65,6 +65,10 @@ fn try_hold() -> Option<HoldSignals> {
 
 impl Drop for HoldSignals {
     fn drop(&mut self) {
+        // aas may end below, whether this renewal worked or not.
+        if asked_to_stop() {
+            crate::claude::warn_of_misses_before_stopping();
+        }
         let mut held = held();
         held.renewals -= 1;
         #[cfg(unix)]

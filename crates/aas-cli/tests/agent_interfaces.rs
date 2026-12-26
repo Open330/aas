@@ -308,7 +308,18 @@ esac
         }
         /// Wait for a renewal to ask for its new login.
         fn asked(server: &TcpListener) -> TcpStream {
-            let (mut stream, _) = server.accept().unwrap();
+            let limit = std::time::Duration::from_secs(30);
+            let began = std::time::Instant::now();
+            server.set_nonblocking(true).unwrap();
+            let mut stream = loop {
+                match server.accept() {
+                    Ok((stream, _)) => break stream,
+                    Err(error) => assert!(began.elapsed() < limit, "no renewal: {error}"),
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            };
+            stream.set_nonblocking(false).unwrap();
+            stream.set_read_timeout(Some(limit)).unwrap();
             let mut request = Vec::new();
             while !String::from_utf8_lossy(&request).contains("r-old") {
                 let mut part = [0; 1024];
@@ -365,20 +376,21 @@ esac
         }
 
         #[test]
-        fn is_named_although_ctrl_c_ends_aas() {
+        fn is_named_although_a_signal_ends_aas() {
             let mac = locked(&["work"]);
             let server = TcpListener::bind("127.0.0.1:0").unwrap();
             let child = command(&mac, &server, &["refresh", "work"])
                 .spawn()
                 .unwrap();
             let request = asked(&server);
+            // Like Ctrl+C, but never ignored from the start, as SIGINT is under `cargo test &`.
             // SAFETY: the child has not been waited for, so its id is still its own.
-            assert_eq!(unsafe { libc::kill(child.id() as i32, libc::SIGINT) }, 0);
+            assert_eq!(unsafe { libc::kill(child.id() as i32, libc::SIGTERM) }, 0);
             // Let it arrive before the answer does.
             std::thread::sleep(std::time::Duration::from_millis(200));
             answer(request);
             let output = child.wait_with_output().unwrap();
-            assert_eq!(output.status.signal(), Some(libc::SIGINT), "{output:?}");
+            assert_eq!(output.status.signal(), Some(libc::SIGTERM), "{output:?}");
             let text = String::from_utf8_lossy(&output.stderr);
             assert_eq!(text.matches(&service(&mac, "work")).count(), 1, "{text}");
             assert!(mac.fixture.credential("work").contains("r-new"));
