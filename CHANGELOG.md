@@ -7,6 +7,10 @@ All notable user-facing changes are recorded here. The format follows
 
 ### Fixed
 
+- When Claude has renewed its own login outside aas, the copy aas stored can no longer be renewed.
+  `aas refresh` then opened a new sign-in although a working login was there, and `aas usage` and
+  `aas exec` only reported a revoked token. If that login has the account's email, they now give the
+  command that stores it (`aas load claude <name>`), and no sign-in is opened.
 - On Windows, Ctrl+C while aas renews a Claude or Grok login no longer loses the login: aas stores
   the renewed one first and then stops, as on macOS and Linux. Closing the window waits too, but
   Windows ends aas after a few seconds.

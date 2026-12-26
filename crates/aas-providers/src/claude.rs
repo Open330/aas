@@ -809,6 +809,69 @@ fn renewed_elsewhere(current: Option<&str>, used: &str, now: i64) -> bool {
     renewed && !is_expired_at(current, now)
 }
 
+/// Whether Claude's own login can be a renewed copy of the one just refused: a different refresh
+/// token that no stored account holds.
+fn may_be_renewed_copy(native: &str, used: &str, stored: &[String]) -> bool {
+    let refresh_token = |raw: &str| {
+        serde_json::from_str::<Value>(raw)
+            .ok()
+            .and_then(|document| {
+                document["claudeAiOauth"]["refreshToken"]
+                    .as_str()
+                    .filter(|token| !token.is_empty())
+                    .map(String::from)
+            })
+    };
+    refresh_token(native).is_some_and(|token| {
+        token != used
+            && !stored
+                .iter()
+                .any(|raw| refresh_token(raw).as_ref() == Some(&token))
+    })
+}
+
+/// Whether Claude's own login should be offered in place of a new sign-in. A session outside aas
+/// renews only that login, which leaves the stored copy with a dead refresh token.
+///
+/// aas does not take it over by itself: the refused copy can no longer say which organization it
+/// was for, and one email can have several.
+async fn own_login_matches(account: &str, used: &str) -> bool {
+    // `aas load` would store this token instead of the login.
+    if std::env::var("CLAUDE_CODE_OAUTH_TOKEN").is_ok_and(|token| !token.is_empty()) {
+        return false;
+    }
+    let Some(native) = read_current_credentials() else {
+        return false;
+    };
+    let Ok(accounts) = aas_core::store::AccountStore::open_default().list(Some(PROVIDER)) else {
+        return false;
+    };
+    let stored: Vec<String> = accounts
+        .iter()
+        .filter_map(|other| get_secret(PROVIDER, &other.name))
+        .collect();
+    let Some(email) = accounts
+        .into_iter()
+        .find(|other| other.name == account)
+        .and_then(|own| own.email)
+    else {
+        return false;
+    };
+    may_be_renewed_copy(&native, used, &stored)
+        && current_email()
+            .await
+            .is_some_and(|native| native.eq_ignore_ascii_case(&email))
+}
+
+fn own_login_message(account: &str) -> String {
+    let account = aas_core::naming::shell_arg(account);
+    format!(
+        "refresh token invalid/revoked, as happens when Claude renews its own login. That login has \
+         the same email. To use it: aas load claude {account}. To sign in again instead: aas login \
+         claude {account}"
+    )
+}
+
 /// The credential document with its sign-in replaced. Everything else in it, such as MCP server
 /// logins, belongs to Claude Code and is kept.
 fn with_oauth(document: &Value, oauth: &Value) -> String {
@@ -895,6 +958,9 @@ pub(crate) async fn refresh(account: &str) -> RefreshOutcome {
             let current = get_secret(PROVIDER, account);
             if renewed_elsewhere(current.as_deref(), &refresh_token, now_ms()) {
                 return done("already refreshed by a running session".into());
+            }
+            if own_login_matches(account, &refresh_token).await {
+                return fail(own_login_message(account));
             }
             return RefreshOutcome {
                 ok: false,
@@ -1004,6 +1070,31 @@ mod tests {
         assert!(!renewed_elsewhere(Some(&stored("old", later)), "old", now));
         assert!(!renewed_elsewhere(Some(&stored("new", now)), "old", now));
         assert!(!renewed_elsewhere(None, "old", now));
+    }
+
+    #[test]
+    fn claudes_own_login_is_offered_only_when_it_can_be_a_renewed_copy() {
+        let login = |refresh: &str| {
+            json!({ "claudeAiOauth": { "accessToken": "a", "refreshToken": refresh } }).to_string()
+        };
+        let stored = [login("used"), login("other")];
+        assert!(may_be_renewed_copy(&login("renewed"), "used", &stored));
+        // Just as dead, another account's, or no login that could be renewed.
+        assert!(!may_be_renewed_copy(&login("used"), "used", &stored));
+        assert!(!may_be_renewed_copy(&login("other"), "used", &stored));
+        assert!(!may_be_renewed_copy(&login(""), "used", &stored));
+        assert!(!may_be_renewed_copy("not json", "used", &stored));
+
+        let message = own_login_message("my work");
+        let account = aas_core::naming::shell_arg("my work");
+        assert!(
+            message.contains(&format!(": aas load claude {account}. ")),
+            "{message}"
+        );
+        assert!(
+            message.ends_with(&format!(": aas login claude {account}")),
+            "{message}"
+        );
     }
 
     #[test]
