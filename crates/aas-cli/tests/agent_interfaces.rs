@@ -92,6 +92,202 @@ impl Drop for Fixture {
     }
 }
 
+/// `AAS_NO_KEYCHAIN` moves aas's copy to a file, but Claude Code still keeps its own Keychain item for
+/// the profile and reads that first.
+#[cfg(target_os = "macos")]
+mod claude_keychain_item {
+    use super::*;
+    use std::path::Path;
+
+    /// One file per Keychain item, named after its service. `locked` makes every call fail.
+    const SECURITY: &str = r#"#!/bin/sh
+dir=$(dirname "$0")/items
+[ -e "$dir/locked" ] && exit 36
+if [ "$1" = -q ]; then
+  read -r line
+  service=$(printf '%s' "$line" | sed 's/^add-generic-password -s "\([^"]*\)".*/\1/')
+  printf '%s' "$line" | sed 's/.* -X //' | xxd -r -p > "$dir/$service"
+  exit
+fi
+[ -e "$dir/$3" ] || exit 44
+case $1 in
+  find-generic-password) cat "$dir/$3" ;;
+  delete-generic-password) rm "$dir/$3" ;;
+esac
+"#;
+
+    struct Mac {
+        fixture: Fixture,
+        bin: PathBuf,
+    }
+    impl Mac {
+        fn new() -> Self {
+            use std::os::unix::fs::PermissionsExt;
+            let fixture = Fixture::new();
+            let bin = fixture.0.join("bin");
+            std::fs::create_dir_all(bin.join("items")).unwrap();
+            let security = bin.join("security");
+            std::fs::write(&security, SECURITY).unwrap();
+            std::fs::set_permissions(&security, std::fs::Permissions::from_mode(0o700)).unwrap();
+            Self { fixture, bin }
+        }
+        fn item(&self, name: &str) -> PathBuf {
+            let home = self
+                .fixture
+                .0
+                .join("profiles")
+                .join(format!("claude-{name}"));
+            self.bin
+                .join("items")
+                .join(aas_core::keychain::claude_keychain_service(Some(&home)))
+        }
+        fn run(&self, args: &[&str]) -> String {
+            let output = self
+                .command(args)
+                .stdin(std::process::Stdio::null())
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            String::from_utf8(output.stderr).unwrap() + &String::from_utf8(output.stdout).unwrap()
+        }
+        fn command(&self, args: &[&str]) -> Command {
+            let mut command = self.fixture.command();
+            let path = std::env::var("PATH").unwrap();
+            command
+                .env("PATH", format!("{}:{path}", self.bin.display()))
+                .args(args);
+            command
+        }
+        fn import(&self, name: &str, credential: &str) {
+            let bundle = self.fixture.0.join("bundle.json");
+            let account = json!({"provider":"claude","name":name,"addedAt":"2026-01-01",
+                "profileType":"isolated","credential":credential});
+            std::fs::write(
+                &bundle,
+                json!({"version":1,"accounts":[account]}).to_string(),
+            )
+            .unwrap();
+            self.run(&["import", bundle.to_str().unwrap()]);
+        }
+    }
+
+    fn login(token: &str) -> Value {
+        json!({"accessToken":token,"refreshToken":format!("r-{token}"),"expiresAt":4_000_000_000_000_i64})
+    }
+    fn document(token: &str) -> String {
+        json!({ "claudeAiOauth": login(token) }).to_string()
+    }
+    fn read(path: &Path) -> Value {
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn follows_a_new_login_and_keeps_the_rest() {
+        let mac = Mac::new();
+        mac.import("work", &document("first"));
+        assert!(!mac.item("work").exists(), "aas must not create one");
+
+        let old = json!({"claudeAiOauth":login("first"),"mcpOAuth":{"server":"kept"}});
+        std::fs::write(mac.item("work"), old.to_string()).unwrap();
+        mac.import("work", &document("second"));
+        let item = read(&mac.item("work"));
+        assert_eq!(item["claudeAiOauth"], login("second"));
+        assert_eq!(item["mcpOAuth"]["server"], "kept");
+
+        // A session renewed it since. Storing what aas already has must not bring the old one back.
+        let mut renewed = login("renewed");
+        renewed["expiresAt"] = json!(5_000_000_000_000_i64);
+        let item = json!({"claudeAiOauth":renewed}).to_string();
+        std::fs::write(mac.item("work"), item).unwrap();
+        mac.import("work", &document("second"));
+        assert_eq!(read(&mac.item("work"))["claudeAiOauth"], renewed);
+
+        // An item that kept an older login, as earlier versions left it, is put right.
+        let mut older = login("older");
+        older["expiresAt"] = json!(3_000_000_000_000_i64);
+        let item = json!({"claudeAiOauth":older,"mcpOAuth":"x".repeat(1900)}).to_string();
+        std::fs::write(mac.item("work"), item).unwrap();
+        mac.import("work", &document("second"));
+        // Too long for the Keychain tool: all of it is in the file, which Claude reads next.
+        assert!(!mac.item("work").exists());
+        let stored: Value = serde_json::from_str(&mac.fixture.credential("work")).unwrap();
+        assert_eq!(stored["claudeAiOauth"], login("second"));
+        assert_eq!(stored["mcpOAuth"], "x".repeat(1900));
+
+        // A long-lived token has no place in Claude's item, so the replaced login goes.
+        std::fs::write(mac.item("work"), document("second")).unwrap();
+        let long_lived = json!({"type":"claude-code-oauth-token","token":"t"}).to_string();
+        mac.import("work", &long_lived);
+        assert!(!mac.item("work").exists());
+    }
+
+    #[test]
+    fn moves_with_a_rename_and_goes_with_the_account() {
+        let mac = Mac::new();
+        mac.import("work", &document("first"));
+        std::fs::write(mac.item("work"), document("renewed")).unwrap();
+        // Left by an earlier version when an account of that name was removed.
+        std::fs::write(mac.item("home"), document("removed")).unwrap();
+        mac.run(&["rename", "work", "home"]);
+        assert!(!mac.item("work").exists());
+        assert_eq!(read(&mac.item("home"))["claudeAiOauth"], login("renewed"));
+
+        std::fs::remove_file(mac.item("home")).unwrap();
+        std::fs::write(mac.item("again"), document("removed")).unwrap();
+        mac.run(&["rename", "home", "again"]);
+        assert!(!mac.item("again").exists(), "a removed account's login");
+
+        std::fs::write(mac.item("again"), document("first")).unwrap();
+        mac.run(&["remove", "again"]);
+        assert!(!mac.item("again").exists());
+    }
+
+    #[test]
+    fn that_cannot_be_opened_is_named() {
+        let mac = Mac::new();
+        mac.import("work", &document("first"));
+        std::fs::write(mac.item("work"), document("first")).unwrap();
+        std::fs::write(mac.bin.join("items/locked"), "").unwrap();
+        let service = mac.item("work");
+        let service = service.file_name().unwrap().to_str().unwrap();
+        let bundle = mac.fixture.0.join("bundle.json");
+        let output = mac.run(&["import", bundle.to_str().unwrap()]);
+        assert!(output.contains(service), "{output}");
+        let output = mac.run(&["remove", "work"]);
+        assert!(output.contains(service), "{output}");
+        assert!(!mac.run(&["list"]).contains("work"));
+    }
+
+    /// The temporary profile a login runs in has an item of its own.
+    #[test]
+    fn of_a_finished_login_is_not_left_behind() {
+        use std::os::unix::fs::PermissionsExt;
+        let mac = Mac::new();
+        let claude = mac.bin.join("claude");
+        let script = format!(
+            "#!/bin/sh\nhash=$(printf '%s' \"$CLAUDE_CONFIG_DIR\" | shasum -a 256 | cut -c1-8)\n\
+             printf '%s' '{}' > \"{}/items/Claude Code-credentials-$hash\"\n",
+            document("fresh"),
+            mac.bin.display()
+        );
+        std::fs::write(&claude, script).unwrap();
+        std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o700)).unwrap();
+        mac.command(&["login", "claude", "work"])
+            // The profile lookup must not reach the network.
+            .env("HTTPS_PROXY", "http://127.0.0.1:9")
+            .env_remove("NO_PROXY")
+            .env_remove("no_proxy")
+            .output()
+            .unwrap();
+        assert!(mac.fixture.credential("work").contains("fresh"));
+        let items: Vec<_> = std::fs::read_dir(mac.bin.join("items"))
+            .unwrap()
+            .map(|item| item.unwrap().file_name())
+            .collect();
+        assert!(items.is_empty(), "{items:?}");
+    }
+}
+
 /// What another machine left behind: a 429 read as 100% whose Retry-After runs to the reset.
 #[test]
 fn a_reading_held_by_a_429_is_dated_and_marked_uncertain() {

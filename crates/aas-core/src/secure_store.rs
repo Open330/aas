@@ -67,6 +67,84 @@ fn legacy_profile_service(provider: &str, name: &str) -> Option<String> {
     Some(claude_keychain_service(Some(&home)))
 }
 
+/// The Keychain item Claude Code keeps for a profile whose aas copy is in the file store.
+///
+/// `AAS_NO_KEYCHAIN` does not reach Claude Code: it still writes this item whenever the Keychain is
+/// unlocked, and reads it ahead of the file.
+fn claude_own_service(provider: &str, name: &str) -> Option<String> {
+    (cfg!(target_os = "macos") && keychain_disabled() && provider.to_lowercase().contains("claude"))
+        .then(|| claude_profile_service(provider, name))
+}
+
+/// Put the sign-in just stored in Claude Code's own item too, if there is one and `replaces` agrees.
+/// Left alone, the next session would go on with the replaced login. The rest of the item, such as
+/// MCP server logins, is Claude Code's and stays.
+fn update_claude_own_item(
+    provider: &str,
+    name: &str,
+    value: &str,
+    replaces: impl Fn(&str) -> bool,
+) {
+    let Some(service) = claude_own_service(provider, name) else {
+        return;
+    };
+    let Ok(Some(item)) = keychain_read_result(&service) else {
+        return;
+    };
+    if !replaces(&item) {
+        return;
+    }
+    let mut document = match serde_json::from_str(&item) {
+        Ok(serde_json::Value::Object(document)) => document,
+        _ => Default::default(),
+    };
+    let sign_in = claude_sign_in(value);
+    let has_login = sign_in.is_some();
+    match sign_in {
+        Some(sign_in) => document.insert("claudeAiOauth".into(), sign_in),
+        // A long-lived token reaches Claude Code through the environment instead.
+        None => document.remove("claudeAiOauth"),
+    };
+    if !document.is_empty() {
+        let updated = serde_json::Value::Object(document).to_string();
+        if updated == item
+            || (credential_fits_security_cli(&updated)
+                && keychain_write(&service, &updated).is_ok())
+        {
+            return;
+        }
+        // Claude Code reads the profile file when it has no item, so the rest goes there.
+        if has_login && write_secret_file(provider, name, &updated).is_err() {
+            return;
+        }
+    }
+    let _ = keychain_delete(&service);
+}
+
+/// Whether Claude Code's own item could not be looked at, as in an SSH session while the Keychain is
+/// locked. A login stored meanwhile does not reach the sessions that can read the item.
+pub fn claude_own_item_is_unreadable(provider: &str, name: &str) -> bool {
+    claude_own_service(provider, name)
+        .is_some_and(|service| keychain_read_result(&service).is_err())
+}
+
+/// Delete Claude Code's own item for a profile whose aas copy is in the file store.
+pub fn delete_claude_own_item(provider: &str, name: &str) -> io::Result<()> {
+    match claude_own_service(provider, name) {
+        Some(service) => keychain_delete(&service),
+        None => Ok(()),
+    }
+}
+
+/// The `claudeAiOauth` part of a Claude credential document.
+fn claude_sign_in(raw: &str) -> Option<serde_json::Value> {
+    let mut document: serde_json::Value = serde_json::from_str(raw).ok()?;
+    document
+        .get_mut("claudeAiOauth")
+        .map(serde_json::Value::take)
+        .filter(serde_json::Value::is_object)
+}
+
 /// `claudeAiOauth.expiresAt` (epoch ms) of a stored Claude credential.
 fn claude_expiry(raw: &str) -> Option<i64> {
     let value: serde_json::Value = serde_json::from_str(raw).ok()?;
@@ -182,8 +260,32 @@ fn delete_legacy(provider: &str, name: &str) {
 // ---- public API ----
 
 pub fn set_secret(provider: &str, name: &str, value: &str) -> io::Result<()> {
+    let known = claude_own_service(provider, name)
+        .and_then(|_| std::fs::read_to_string(profile_credential_path(provider, name)).ok())
+        .is_some_and(|file| {
+            claude_sign_in(&file).is_some_and(|it| claude_sign_in(value) == Some(it))
+        });
     set_secret_inner(provider, name, value)?;
     mirror_to_legacy(provider, name, value);
+    // Storing a login aas already had must not put back one that a session has renewed since.
+    update_claude_own_item(provider, name, value, |item| {
+        !(known && claude_expiry(item) > claude_expiry(value))
+    });
+    Ok(())
+}
+
+/// Store the renewed form of `used`. Claude Code's own item follows only while it holds the login
+/// that was renewed: someone may have signed in to another one inside a session.
+pub fn set_renewed_secret(provider: &str, name: &str, used: &str, value: &str) -> io::Result<()> {
+    set_secret_inner(provider, name, value)?;
+    mirror_to_legacy(provider, name, value);
+    let refresh_token = |raw: &str| {
+        claude_sign_in(raw).and_then(|sign_in| Some(sign_in.get("refreshToken")?.clone()))
+    };
+    update_claude_own_item(provider, name, value, |item| {
+        let current = refresh_token(item);
+        current.is_some() && current == refresh_token(used)
+    });
     Ok(())
 }
 
@@ -465,7 +567,13 @@ fn move_secret_unchecked(provider: &str, old_name: &str, new_name: &str) -> io::
         return Err(already_exists(provider, new_name));
     }
 
-    let raw = if is_mac_claude(provider) {
+    let own_item = claude_own_service(provider, new_name);
+    let raw = if let Some(leftover) = &own_item {
+        // No account has the new name, so an item there was left by a removed one.
+        keychain_delete(leftover)?;
+        sync_claude_items(provider, old_name);
+        keychain_read_result(&claude_profile_service(provider, old_name))?
+    } else if is_mac_claude(provider) {
         if keychain_read_result(&claude_profile_service(provider, new_name))?.is_some() {
             return Err(already_exists(provider, new_name));
         }
@@ -682,6 +790,12 @@ pub fn cleanup_quarantines(provider: &str, name: &str) -> io::Result<usize> {
 }
 
 pub fn delete_secret(provider: &str, name: &str) -> io::Result<()> {
+    // First, since the profile directory is the only record of the item's name. It is kept when the
+    // item cannot be deleted, but without the login in it.
+    if let Err(error) = delete_claude_own_item(provider, name) {
+        remove_file_if_exists(&profile_credential_path(provider, name))?;
+        return Err(error);
+    }
     quarantine_secret(provider, name)?.commit()
 }
 
@@ -731,6 +845,55 @@ mod tests {
         assert_eq!(is_mac_claude("claude"), cfg!(target_os = "macos"));
 
         std::env::remove_var("AAS_NO_KEYCHAIN");
+    }
+
+    /// Someone can sign in to another account inside a session; renewing the stored login must not
+    /// replace that one.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_renewal_reaches_claudes_own_item_only_while_it_holds_the_renewed_login() {
+        use std::os::unix::fs::PermissionsExt;
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        let dir = std::env::temp_dir().join(format!("aas-own-item-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // A stand-in for the one item there is; the real Keychain is not touched.
+        let item = dir.join("item");
+        let security = dir.join("security");
+        std::fs::write(
+            &security,
+            format!(
+                "#!/bin/sh\nif [ \"$1\" = -q ]; then read -r line; printf '%s' \"$line\" | \
+                 sed 's/.* -X //' | xxd -r -p > '{0}'; else cat '{0}'; fi\n",
+                item.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&security, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let path = std::env::var("PATH").unwrap();
+        std::env::set_var("PATH", format!("{}:{path}", dir.display()));
+        std::env::set_var("AAS_CONFIG_DIR", dir.join("aas"));
+        std::env::set_var("AAS_NO_KEYCHAIN", "1");
+
+        let login = |token: &str| {
+            serde_json::json!({"claudeAiOauth":{"accessToken":token,"refreshToken":token}})
+                .to_string()
+        };
+        let after_renewal = |held: &str| {
+            std::fs::write(&item, login(held)).unwrap();
+            AccountStore::open_default()
+                .add(crate::model::AccountRecord::new("claude", "work"))
+                .unwrap();
+            set_renewed_secret("claude", "work", &login("used"), &login("renewed")).unwrap();
+            std::fs::read_to_string(&item).unwrap()
+        };
+        let (same, other) = (after_renewal("used"), after_renewal("other"));
+
+        std::env::remove_var("AAS_NO_KEYCHAIN");
+        std::env::remove_var("AAS_CONFIG_DIR");
+        std::env::set_var("PATH", path);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(claude_sign_in(&same), claude_sign_in(&login("renewed")));
+        assert_eq!(claude_sign_in(&other), claude_sign_in(&login("other")));
     }
 
     #[test]

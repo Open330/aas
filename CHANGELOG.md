@@ -7,6 +7,11 @@ All notable user-facing changes are recorded here. The format follows
 
 ### Fixed
 
+- On macOS with `AAS_NO_KEYCHAIN=1`, Claude Code still keeps its own Keychain item for each profile
+  and reads it before the file aas writes. Signing in to an account again, or giving its name to
+  another login, therefore left sessions on the old login, and `aas remove` and `aas login` left a
+  usable login in the Keychain. aas now updates, moves and deletes that item with the account, and
+  says how to delete it when the Keychain is locked. It creates none for a profile without one.
 - When Claude has renewed its own login outside aas, the copy aas stored can no longer be renewed.
   `aas refresh` then opened a new sign-in although a working login was there, and `aas usage` and
   `aas exec` only reported a revoked token. If that login has the account's email, they now give the

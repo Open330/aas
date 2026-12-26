@@ -12,7 +12,7 @@ use aas_core::keychain::{
     read_credential_result, write_credential,
 };
 use aas_core::platform::{claude_credentials_path, claude_scoped_config_dir};
-use aas_core::secure_store::{get_secret, set_secret, write_restricted_file};
+use aas_core::secure_store::{get_secret, set_renewed_secret, write_restricted_file};
 use aas_core::usage::{Meter, Usage};
 use jiff::Timestamp;
 use serde_json::{json, Value};
@@ -998,13 +998,13 @@ pub(crate) async fn refresh(account: &str) -> RefreshOutcome {
     let oauth = Value::Object(oauth_obj);
     let mut new_raw = with_oauth(&parsed, &oauth);
     // Tried twice: Ctrl+C also stops the system tool that writes the Keychain.
-    if set_secret(PROVIDER, account, &new_raw).is_err()
-        && set_secret(PROVIDER, account, &new_raw).is_err()
+    if set_renewed_secret(PROVIDER, account, &raw, &new_raw).is_err()
+        && set_renewed_secret(PROVIDER, account, &raw, &new_raw).is_err()
     {
         // A document too long for the Keychain takes a path with more ways to fail. The old refresh
         // token is already spent, so keep at least the sign-in.
         new_raw = json!({ "claudeAiOauth": oauth }).to_string();
-        if let Err(e) = set_secret(PROVIDER, account, &new_raw) {
+        if let Err(e) = set_renewed_secret(PROVIDER, account, &raw, &new_raw) {
             return fail(format!("failed to store refreshed credential: {e}"));
         }
     }

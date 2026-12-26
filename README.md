@@ -268,7 +268,9 @@ On macOS, `AAS_NO_KEYCHAIN=1` stores Claude credentials in the profile's owner-o
 `.credentials.json` rather than the login Keychain. A non-interactive SSH session cannot reach that
 Keychain, so on a Mac you administer over SSH a credential written while it was unlocked reads back
 as *missing* once it relocks. Set it in `~/.zshenv` (not `~/.zshrc`, which `ssh host '<cmd>'` never
-reads). The trade is Keychain encryption for a 0600 file in a 0700 directory.
+reads). The trade is Keychain encryption for a 0600 file in a 0700 directory. Claude Code itself still
+keeps a Keychain item per profile whenever the Keychain is unlocked; aas updates and deletes that item
+with the account but never creates one.
 
 Vault passphrases are read from the terminal without echo. For non-interactive automation, set
 `AAS_VAULT_PASSPHRASE` only for the lifetime of the command. Imports merge by provider/account:
