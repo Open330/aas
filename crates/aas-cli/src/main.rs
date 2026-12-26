@@ -414,6 +414,7 @@ async fn main() {
         },
     };
     aas_providers::finish_renewals().await;
+    aas_providers::stop_if_asked().await;
     if let Err(e) = result {
         ui::error(e);
         std::process::exit(1);
@@ -1451,6 +1452,7 @@ async fn cmd_refresh(
         anyhow::bail!("Account not found: {prov}/{name}");
     }
     let r = adapter.refresh(&name).await;
+    aas_providers::stop_if_asked().await;
     if r.ok {
         ui::success(format!("{name}: {}", r.message));
         return Ok(());
