@@ -95,11 +95,15 @@ fi
 # authenticate the publisher. GitHub's signed provenance binds the archive digest to this exact
 # repository and release workflow. An explicit opt-out is available for constrained/offline hosts.
 if [ "${AAS_SKIP_ATTESTATION:-0}" != "1" ]; then
-  have gh || die "GitHub CLI (gh) is required for release attestation verification; install gh or explicitly set AAS_SKIP_ATTESTATION=1"
+  skip_hint="or check the SHA-256 checksum only: curl -fsSL https://raw.githubusercontent.com/open330/aas/main/install.sh | AAS_SKIP_ATTESTATION=1 sh"
+  have gh || die "GitHub CLI (gh) is required to verify who published the release. Install it from https://cli.github.com and sign in with: gh auth login; $skip_hint"
   gh attestation verify "$tmp/$asset" \
     --repo "$REPO" \
     --signer-workflow "$SIGNER_WORKFLOW" \
-    --deny-self-hosted-runners >/dev/null || die "release attestation verification failed"
+    --deny-self-hosted-runners >/dev/null || {
+    gh auth status >/dev/null 2>&1 || die "gh is not signed in, so the release could not be verified. Sign in with: gh auth login; $skip_hint"
+    die "release attestation verification failed"
+  }
 fi
 
 tar -xzf "$tmp/$asset" -C "$tmp" || die "extract failed"

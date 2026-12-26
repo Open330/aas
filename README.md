@@ -39,7 +39,7 @@ Paste this into your coding agent (Claude Code, Codex, …) to install and set u
 Install the aas CLI (Agent Account Switcher) from https://github.com/Open330/aas
 
 1. Install. If Homebrew is available:  brew install open330/tap/aas
-   Otherwise, macOS/Linux (needs the GitHub CLI `gh` to verify the release):
+   Otherwise, macOS/Linux (needs the GitHub CLI `gh`, signed in, to verify the release):
      curl -fsSL https://raw.githubusercontent.com/open330/aas/main/install.sh | sh
    Windows PowerShell:  irm https://raw.githubusercontent.com/open330/aas/main/install.ps1 | iex
 2. Verify it works:     aas --version
@@ -58,7 +58,7 @@ brew install open330/tap/aas
 ```
 
 macOS / Linux (the installed `aas` binary is static; the secure installer also requires the
-[GitHub CLI](https://cli.github.com/) to verify release provenance):
+[GitHub CLI](https://cli.github.com/), signed in with `gh auth login`, to verify release provenance):
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/open330/aas/main/install.sh | sh
