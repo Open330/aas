@@ -29,6 +29,16 @@ pub struct Entry {
 }
 
 impl Entry {
+    /// Whether a window measured here has been reset since. A reset that was already past when it
+    /// was measured does not count: reading it again would not bring a newer window.
+    pub fn window_ended(&self, now_ms: i64) -> bool {
+        self.usage.meters.iter().any(|meter| {
+            meter
+                .reset_ms
+                .is_some_and(|reset| self.fetched_at_ms < reset && reset <= now_ms)
+        })
+    }
+
     pub fn is_fresh(&self, now_ms: i64, max_age_ms: i64) -> bool {
         let age = now_ms.saturating_sub(self.fetched_at_ms);
         age >= 0 && age <= max_age_ms
@@ -194,6 +204,24 @@ mod tests {
         assert!(!entry.is_fresh(61_000, &first));
         assert!(!entry.is_fresh(999, &first));
         assert!(!entry.is_fresh(1000, &next));
+    }
+
+    #[test]
+    fn a_window_ends_only_after_the_reading() {
+        let entry = |reset_ms| Entry {
+            fetched_at_ms: 1_000,
+            usage: Usage {
+                meters: vec![
+                    crate::usage::Meter::new("5h", 90.0, reset_ms),
+                    crate::usage::Meter::new("7d", 10.0, Some(9_000)),
+                ],
+                ..Default::default()
+            },
+        };
+        assert!(!entry(Some(1_500)).window_ended(1_499));
+        assert!(entry(Some(1_500)).window_ended(1_500));
+        assert!(!entry(Some(1_000)).window_ended(1_500));
+        assert!(!entry(None).window_ended(1_500));
     }
 
     #[test]
