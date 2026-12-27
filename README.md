@@ -87,7 +87,10 @@ cargo install --path crates/aas-cli --locked   # -> ~/.cargo/bin/aas
 ## Quick start
 
 ```bash
-# Add accounts (each stored as its own isolated profile)
+# Start with the logins your agent CLIs already use, so that you can switch back to them
+aas load
+
+# Add more accounts (each stored as its own isolated profile)
 aas login claude work
 aas login codex personal              # opens a browser
 aas login codex server --headless     # CLI-only box: device-code flow (no browser)
@@ -107,7 +110,8 @@ aas email server me@example.com
 aas list
 aas usage
 
-# Make a stored account the active one (writes the provider's native login)
+# Make a stored account the active one (writes the provider's native login).
+# `aas login` alone does not: until you switch, `codex` keeps the login it had
 aas switch codex personal
 
 # Run the native agent under a profile, without changing your default login

@@ -376,6 +376,16 @@ impl Provider {
                     let unchecked = (*self == Provider::Claude && reason == native_owner::NO_OWNER)
                         .then(|| unchecked_owner(owner.as_ref(), &candidates))
                         .flatten();
+                    if reason == native_owner::NO_OWNER && unchecked.is_none() {
+                        if let Some((email, load)) = self.new_login(raw, owner.as_ref()).await? {
+                            anyhow::bail!(
+                                "switching would replace the current {} login ({email}), which is \
+                                 not stored in aas yet. Nothing was changed. Store it first, then \
+                                 switch again: {load}",
+                                self.id()
+                            )
+                        }
+                    }
                     anyhow::bail!(
                         "switching would replace the current {} login, and aas could not tell \
                          whose it is: {}. Nothing was changed. {}",
@@ -400,6 +410,96 @@ impl Provider {
         Ok((!names.is_empty()).then(|| names.join(", ")))
     }
 
+    /// The email of a native login that is certainly none of the stored accounts', and the command
+    /// that stores it. `None` if one of them may be its owner or `aas load` would not store it.
+    async fn new_login(
+        &self,
+        raw: &str,
+        owner: Option<&native_owner::Owner>,
+    ) -> anyhow::Result<Option<(String, String)>> {
+        if !self.is_loadable(raw).await {
+            return Ok(None);
+        }
+        let email = match (self, owner) {
+            (Provider::Claude, owner) => owner.map(|owner| owner.email.clone()),
+            _ => self.current_email().await,
+        };
+        let Some(email) = email else {
+            return Ok(None);
+        };
+        let nobodys = aas_core::store::AccountStore::open_default()
+            .list(Some(self.id()))?
+            .iter()
+            .all(|account| {
+                let recorded = account.email.as_deref();
+                recorded.is_some_and(|recorded| !recorded.eq_ignore_ascii_case(&email))
+            });
+        Ok(nobodys.then(|| {
+            let load = self.load_command(Some(&email));
+            (email, load)
+        }))
+    }
+
+    /// The command that stores the current native login under a name no account has.
+    fn load_command(&self, email: Option<&str>) -> String {
+        let store = aas_core::store::AccountStore::open_default();
+        let name = aas_core::naming::derive_account_name(email, self.id());
+        let free = matches!(store.get_by_name(&name), Ok(None))
+            && store.validate_account_identity(self.id(), &name).is_ok();
+        let name = if free {
+            aas_core::naming::shell_arg(&name)
+        } else {
+            "<new-name>".into()
+        };
+        format!("aas load {} {name}", self.id())
+    }
+
+    /// After the first account of a provider was added: the command that stores the login its CLI
+    /// was already using, which `aas switch` would otherwise refuse to replace. Best effort.
+    pub async fn load_before_first_switch(&self, added: &str) -> Option<String> {
+        let accounts = aas_core::store::AccountStore::open_default()
+            .list(Some(self.id()))
+            .ok()?;
+        let [account] = accounts.as_slice() else {
+            return None;
+        };
+        if account.name != added {
+            return None;
+        }
+        let stored = self.stored_logins().ok()?;
+        let native = self.native_logins().ok()?;
+        let (raw, _) = native.iter().find(|(raw, _)| {
+            native_owner::decide(*self, raw, None, &stored)
+                == native_owner::Verdict::Unknown(native_owner::NO_OWNER)
+        })?;
+        if !self.is_loadable(raw).await {
+            return None;
+        }
+        let email = self.current_email().await;
+        // Claude's credential does not say that it is another login of the same person.
+        let same = |email: &String| {
+            let added = account.email.as_deref();
+            added.is_some_and(|added| added.eq_ignore_ascii_case(email))
+        };
+        if email.as_ref().is_some_and(same) {
+            return None;
+        }
+        Some(self.load_command(email.as_deref()))
+    }
+
+    /// Whether `aas load` would store this very login, not one from another place.
+    async fn is_loadable(&self, raw: &str) -> bool {
+        self.loadable_credential().await.is_some_and(|live| {
+            matches!(
+                (
+                    serde_json::from_str::<serde_json::Value>(&live),
+                    serde_json::from_str::<serde_json::Value>(raw),
+                ),
+                (Ok(live), Ok(raw)) if live == raw
+            )
+        })
+    }
+
     /// What to do about a login whose owner is unknown. `aas load` helps only when it would store
     /// this very login rather than one from the environment or from another place.
     async fn way_out(&self, raw: &str, path: Option<&std::path::Path>) -> String {
@@ -411,15 +511,7 @@ impl Provider {
         {
             return format!("{name} is set and hides that login from aas; unset it and try again.");
         }
-        let loadable = self.current_credential().await.is_some_and(|live| {
-            matches!(
-                (
-                    serde_json::from_str::<serde_json::Value>(&live),
-                    serde_json::from_str::<serde_json::Value>(raw),
-                ),
-                (Ok(live), Ok(raw)) if live == raw
-            )
-        });
+        let loadable = self.is_loadable(raw).await;
         match path {
             Some(path) if !loadable => format!(
                 "It is in {}; move that file aside to go ahead.",
