@@ -95,39 +95,53 @@ fi
 # authenticate the publisher. GitHub's signed provenance binds the archive digest to this exact
 # repository and release workflow. An explicit opt-out is available for constrained/offline hosts.
 if [ "${AAS_SKIP_ATTESTATION:-0}" != "1" ]; then
-  installer="curl -fsSL https://raw.githubusercontent.com/open330/aas/main/install.sh"
+  fetch="curl -fsSL"
+  have curl || fetch="wget -qO-"
+  installer="$fetch https://raw.githubusercontent.com/open330/aas/main/install.sh"
   # What happened, the safest way on, and what the other way gives up, together on one screen.
   stop_unverified() { # reason, then the commands that make the check possible
     log ""
-    log "aas was not installed: $1"
+    log "aas was not installed or changed: $1"
     log "The download is intact, but whether it really comes from the aas project was not checked."
     log ""
     log "Safest: let GitHub's signature prove it. $2"
     log "    $3"
     log "    $installer | sh"
     log ""
-    log "Without that proof: this checks only that the download is intact. It would not notice"
-    log "a release that someone else had replaced."
+    log "To install without that proof (less safe): only an incomplete or damaged download would be"
+    log "noticed, not a release that someone else had replaced."
     log "    $installer | AAS_SKIP_ATTESTATION=1 sh"
+    if [ -n "${AAS_VERSION:-}${AAS_BIN_DIR:-}${AAS_DOWNLOAD_BASE:-}" ]; then
+      log ""
+      log "Set AAS_VERSION, AAS_BIN_DIR and AAS_DOWNLOAD_BASE again if you used them."
+    fi
     exit 1
   }
   if ! have gh; then
     if have brew; then
-      stop_unverified "the GitHub CLI (gh) is missing." "Install gh, sign in, and run this again:" \
+      stop_unverified "the GitHub CLI (gh) is missing." "Install gh, sign in, then run this again:" \
         "brew install gh && gh auth login"
     fi
     stop_unverified "the GitHub CLI (gh) is missing." \
-      "Install gh from https://cli.github.com, sign in, and run this again:" "gh auth login"
+      "Install gh from https://cli.github.com, sign in, then run this again:" "gh auth login"
   fi
+  gh attestation --help >/dev/null 2>&1 ||
+    stop_unverified "this GitHub CLI (gh) is too old to check it." \
+      "Update gh from https://cli.github.com, sign in, then run this again:" "gh auth login"
+  verified=0
   gh attestation verify "$tmp/$asset" \
     --repo "$REPO" \
     --signer-workflow "$SIGNER_WORKFLOW" \
-    --deny-self-hosted-runners >/dev/null || {
-    gh auth status >/dev/null 2>&1 ||
-      stop_unverified "the GitHub CLI (gh) is not signed in." "Sign in and run this again:" "gh auth login"
-    # Signed in, so this may be a release that is not ours: do not offer to skip the check.
-    die "aas was not installed: GitHub's signature for this release could not be confirmed. Try again later; if it keeps failing, report it at https://github.com/$REPO/issues"
-  }
+    --deny-self-hosted-runners >/dev/null || verified=$?
+  case "$verified" in
+    0) ;;
+    # gh returns 4 only when it has no login. `gh auth status` also fails without a network.
+    4) stop_unverified "the GitHub CLI (gh) is not signed in." "Sign in, then run this again:" "gh auth login" ;;
+    # This may be a release that is not ours: do not offer to skip the check.
+    *) die "aas was not installed or changed: GitHub's signature for this release could not be confirmed.
+If gh says \"Bad credentials\" above, run: gh auth login
+Otherwise try again later; if it keeps failing, report it at https://github.com/$REPO/issues" ;;
+  esac
 fi
 
 tar -xzf "$tmp/$asset" -C "$tmp" || die "extract failed"

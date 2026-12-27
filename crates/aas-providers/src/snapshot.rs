@@ -580,7 +580,7 @@ mod tests {
                     ..Default::default()
                 },
             },
-            backoff_message(now_ms() + 60_000),
+            backoff_message(now_ms() + 80_000),
         );
         assert!(fetched.cached);
         assert_eq!(fetched.fetched_at_ms, Some(42));

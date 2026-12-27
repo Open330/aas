@@ -23,10 +23,10 @@ All notable user-facing changes are recorded here. The format follows
   Windows ends aas after a few seconds.
 - The Windows installer adds its folder to the user PATH without changing the rest of it. It replaced
   entries such as `%USERPROFILE%\bin` with the folder they meant at that moment.
-- When the installers stop because the GitHub CLI is missing or not signed in, they say why, give the
-  commands of the safest way on, and say what checking only the checksum gives up. A missing sign-in
-  used to show only `release attestation verification failed`. If the signature itself cannot be
-  confirmed, they do not offer to skip the check.
+- When the installers stop because the GitHub CLI is missing, too old or not signed in, they say
+  why, give the commands of the safest way on, and say what checking only the checksum gives up. A
+  missing sign-in used to show only `release attestation verification failed`. If the signature
+  itself cannot be confirmed, they do not offer to skip the check.
 
 ## [0.2.13] - 2026-12-26
 
