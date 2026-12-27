@@ -216,7 +216,7 @@ fn permits_stale_fallback(error: &str) -> bool {
         "http 401",
         "http 403",
         "no stored credential",
-        "re-login required",
+        "sign in again",
         "access token expired",
         // agy, signed out: "Please sign in to view account usage."
         "please sign in",
@@ -225,15 +225,21 @@ fn permits_stale_fallback(error: &str) -> bool {
     .any(|marker| lower.contains(marker))
 }
 
-/// A refresh failure that already names the way out is not followed by the rejection's own advice to
-/// sign in again; its status stays, so that no old reading is shown for a refused login.
+/// The command that helps comes last, where it is easy to copy. A refresh failure that already names
+/// it needs only the status of the rejection, so that no old reading is shown for a refused login.
 fn after_failed_refresh(refresh_failure: &str, provider_error: &str) -> String {
-    let advises = refresh_failure.contains(": aas load ");
+    let advises = crate::advises(refresh_failure);
     match ["HTTP 401", "HTTP 403"]
         .into_iter()
         .find(|status| advises && provider_error.contains(status))
     {
-        Some(status) => format!("{refresh_failure} ({status})"),
+        Some(status) => format!("{status}; {refresh_failure}"),
+        None if advises => {
+            format!(
+                "{}; {refresh_failure}",
+                provider_error.trim_end_matches('.')
+            )
+        }
         None => format!("{refresh_failure}; {provider_error}"),
     }
 }
@@ -373,17 +379,7 @@ async fn fetch_account(provider: Provider, account: &str, mode: UsageCacheMode) 
     };
     let refresh_failure = refresh_outcome
         .filter(|outcome| !outcome.ok)
-        .map(|outcome| {
-            format!(
-                "credential refresh failed: {}{}",
-                outcome.message,
-                if outcome.needs_relogin {
-                    "; re-login required"
-                } else {
-                    ""
-                }
-            )
-        });
+        .map(|outcome| format!("credential refresh failed: {}", outcome.message));
 
     let raw = aas_core::secure_store::get_secret(provider.id(), account);
     let fingerprint = usage_cache::credential_fingerprint(raw.as_deref());
@@ -689,7 +685,7 @@ mod tests {
     fn auth_failures_never_fall_back_to_stale_usage() {
         assert!(!permits_stale_fallback("token invalid (HTTP 401)"));
         assert!(!permits_stale_fallback(
-            "credential refresh failed; re-login required"
+            "credential refresh failed: revoked. Sign in again: aas login claude work"
         ));
         assert!(!permits_stale_fallback(
             "Please sign in to view account usage."
@@ -700,17 +696,17 @@ mod tests {
 
     #[test]
     fn a_failed_refresh_gives_one_way_out() {
-        let rejected = "token expired or invalid (HTTP 401). Re-login: aas login claude work";
+        let rejected = "token expired or invalid (HTTP 401). Sign in again: aas login claude work";
         let own = after_failed_refresh("dead. To use it: aas load claude work", rejected);
-        assert_eq!(own, "dead. To use it: aas load claude work (HTTP 401)");
+        assert_eq!(own, "HTTP 401; dead. To use it: aas load claude work");
         assert!(!permits_stale_fallback(&own));
         assert_eq!(
-            after_failed_refresh("dead; re-login required", rejected),
-            format!("dead; re-login required; {rejected}")
+            after_failed_refresh("refresh failed (HTTP 500: )", rejected),
+            format!("refresh failed (HTTP 500: ); {rejected}")
         );
         assert!(
-            after_failed_refresh("To use it: aas load claude work", "network error")
-                .ends_with("; network error")
+            after_failed_refresh("To use it: aas load claude work", "network error.")
+                .ends_with(": aas load claude work")
         );
     }
 

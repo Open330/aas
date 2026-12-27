@@ -53,6 +53,35 @@ pub struct RefreshOutcome {
     pub needs_relogin: bool,
 }
 
+/// The aas commands a message tells the user to run: after a colon up to the end of the sentence, or
+/// in backquotes.
+pub fn advised_commands(message: &str) -> Vec<&str> {
+    let mut found = Vec::new();
+    let mut rest = message;
+    while let Some(at) = rest.find("aas ") {
+        let (before, command) = rest.split_at(at);
+        let end = if before.ends_with('`') {
+            command.find('`')
+        } else if before.ends_with(": ") {
+            command.find(". ").or(Some(command.len()))
+        } else {
+            None
+        };
+        if let Some(end) = end {
+            found.push(&command[..end]);
+        }
+        rest = &command[end.unwrap_or(4)..];
+    }
+    found
+}
+
+/// Whether a failure already gives the command that gets the user past it.
+pub fn advises(message: &str) -> bool {
+    advised_commands(message)
+        .iter()
+        .any(|command| command.starts_with("aas login ") || command.starts_with("aas load "))
+}
+
 /// Resolve a provider name (with asx aliases: `claude-code`→claude, `xai`→grok) to a
 /// [`Provider`]. `openai` and unknown names return `None`.
 pub fn get_adapter(name: &str) -> Option<Provider> {
@@ -505,6 +534,18 @@ impl Provider {
     }
 
     async fn refresh_unlocked(&self, account: &str) -> RefreshOutcome {
+        let mut outcome = self.renew(account).await;
+        if outcome.needs_relogin && !advises(&outcome.message) {
+            outcome.message.push_str(&format!(
+                ". Sign in again: aas login {} {}",
+                self.id(),
+                aas_core::naming::shell_arg(account)
+            ));
+        }
+        outcome
+    }
+
+    async fn renew(&self, account: &str) -> RefreshOutcome {
         match self {
             Provider::Claude => claude::refresh(account).await,
             Provider::Codex => codex::refresh(account).await,

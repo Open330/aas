@@ -4,7 +4,7 @@
 //! rateLimitTier,expiresAt(ms)}}` or long-lived `{type:"claude-code-oauth-token",token}`.
 //! Live credential lives in the macOS Keychain (or `~/.claude/.credentials.json` off mac).
 
-use crate::common::{http_client, now_ms, set_active, store_account_secret};
+use crate::common::{http_client, now_ms, set_active, store_account_secret, usage_base};
 use crate::native_owner::Owner;
 use crate::RefreshOutcome;
 use aas_core::keychain::{
@@ -220,7 +220,10 @@ async fn usage_meters_via_probe(token: &str) -> (u16, Vec<Meter>, Option<String>
         "messages": [{ "role": "user", "content": "." }],
     });
     let response = client
-        .post("https://api.anthropic.com/v1/messages")
+        .post(format!(
+            "{}/v1/messages",
+            usage_base("https://api.anthropic.com")
+        ))
         .header("Authorization", format!("Bearer {token}"))
         .header("anthropic-version", "2023-06-01")
         .header("anthropic-beta", "oauth-2025-04-20")
@@ -456,7 +459,7 @@ fn read_scoped_account_email() -> Option<String> {
 /// `(status, json, retry-after)`. status 0 == network error. Mirrors asx `fetchAnthropicJson`.
 async fn fetch_anthropic_json(path: &str, token: &str) -> (u16, Option<Value>, Option<String>) {
     let client = http_client();
-    let url = format!("https://api.anthropic.com{path}");
+    let url = format!("{}{path}", usage_base("https://api.anthropic.com"));
     match client
         .get(&url)
         .header("Authorization", format!("Bearer {token}"))
@@ -541,7 +544,7 @@ fn profile_email(d: &Value) -> Option<String> {
 fn rejected_message(status: u16, account: &str, long_lived: bool) -> String {
     let flag = if long_lived { " --long-lived" } else { "" };
     format!(
-        "token expired or invalid (HTTP {status}). Re-login: aas login claude {}{flag}",
+        "token expired or invalid (HTTP {status}). Sign in again: aas login claude {}{flag}",
         aas_core::naming::shell_arg(account)
     )
 }
@@ -1280,7 +1283,7 @@ mod tests {
     #[test]
     fn a_rejected_token_says_how_to_renew_that_very_account() {
         assert!(rejected_message(401, "work", true)
-            .ends_with("(HTTP 401). Re-login: aas login claude work --long-lived"));
+            .ends_with("(HTTP 401). Sign in again: aas login claude work --long-lived"));
         assert!(rejected_message(403, "work", false).ends_with("aas login claude work"));
         assert!(!rejected_message(401, "my work", true).contains("claude my work"));
     }

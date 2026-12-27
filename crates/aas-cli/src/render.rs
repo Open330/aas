@@ -264,6 +264,19 @@ fn usage_reset_cells(u: &Usage, uncertain: bool) -> (String, String) {
     (usage_lines.join("\n"), reset_lines.join("\n"))
 }
 
+/// Commands from the errors that the table had to break over several lines, to copy from below it.
+fn broken_commands(table: &str, rows: &[UsageRow]) -> Vec<String> {
+    rows.iter()
+        .flat_map(|row| {
+            let error = row.usage.error.as_deref().unwrap_or_default();
+            aas_providers::advised_commands(error)
+                .into_iter()
+                .filter(|command| !table.contains(command))
+                .map(|command| format!("{}:  {command}", row.name))
+        })
+        .collect()
+}
+
 pub fn render_usage_table(rows: &[UsageRow]) {
     let mut table = new_table();
     table.set_header(vec!["", "Provider", "Account", "Plan", "Usage", "Reset"]);
@@ -281,7 +294,15 @@ pub fn render_usage_table(rows: &[UsageRow]) {
     }
 
     tighten(&mut table);
+    let table = table.to_string();
     println!("{table}");
+    let broken = broken_commands(&table, rows);
+    if !broken.is_empty() {
+        println!("To fix these accounts:");
+        for line in broken {
+            println!("  {line}");
+        }
+    }
 }
 
 #[cfg(test)]
@@ -340,6 +361,24 @@ mod tests {
             }),
             "long-lived token"
         );
+    }
+
+    #[test]
+    fn a_command_the_table_broke_is_repeated_whole() {
+        let command = "aas login claude work --long-lived";
+        let row = UsageRow {
+            provider: "claude".into(),
+            name: "work".into(),
+            email: None,
+            active: false,
+            current_in_system: false,
+            usage: Usage::error("t", format!("refused (HTTP 401). Sign in again: {command}")),
+            uncertain: false,
+        };
+        let rows = [row];
+        assert!(broken_commands(&format!("| {command} |"), &rows).is_empty());
+        let broken = broken_commands("| aas login claude |\n| work --long-lived |", &rows);
+        assert_eq!(broken, [format!("work:  {command}")]);
     }
 
     #[test]

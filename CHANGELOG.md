@@ -18,6 +18,10 @@ All notable user-facing changes are recorded here. The format follows
   `aas refresh` then opened a new sign-in although a working login was there, and `aas usage` and
   `aas exec` only reported a revoked token. If that login has the account's email, they now give the
   command that stores it (`aas load claude <name>`), and no sign-in is opened.
+- `aas usage`, `aas refresh` and `aas exec` end a report about a refused or expired login with the
+  command that signs in again. For Codex a refused login gave no command, and an expired one that
+  could not be renewed led to a renewal that failed without a next step. `aas usage` repeats below
+  the table any command that the table had to break over several lines.
 - On Windows, Ctrl+C while aas renews a Claude or Grok login no longer loses the login: aas stores
   the renewed one first and then stops, as on macOS and Linux. Closing the window waits too, but
   Windows ends aas after a few seconds.

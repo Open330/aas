@@ -1,0 +1,221 @@
+//! Follows the commands `aas usage` gives for logins that no longer work. Every CLI, login and server
+//! is a local fixture.
+#![cfg(all(unix, debug_assertions))]
+
+use serde_json::{json, Value};
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::os::unix::fs::PermissionsExt;
+use std::path::PathBuf;
+use std::process::{Command, Output, Stdio};
+
+const FAR: i64 = 4_000_000_000;
+
+fn jwt(expires: i64) -> String {
+    use base64::Engine;
+    let claims = json!({ "exp": expires, "new": expires == FAR }).to_string();
+    let body = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(claims);
+    format!("e30.{body}.sig")
+}
+fn codex(expires: i64, refresh: &str) -> String {
+    json!({"tokens":{"access_token":jwt(expires),"refresh_token":refresh}}).to_string()
+}
+fn claude(token: &str, expires: i64) -> String {
+    json!({"claudeAiOauth":{"accessToken":token,"refreshToken":format!("r-{token}"),
+        "expiresAt":expires * 1000}})
+    .to_string()
+}
+
+/// Takes only the logins made here: refuses every other one, and every renewal.
+fn serve(mut stream: TcpStream) {
+    let mut request = Vec::new();
+    let mut part = [0; 4096];
+    while !request.windows(4).any(|end| end == b"\r\n\r\n") {
+        match stream.read(&mut part) {
+            Ok(read) if read > 0 => request.extend_from_slice(&part[..read]),
+            _ => return,
+        }
+    }
+    let request = String::from_utf8_lossy(&request).to_lowercase();
+    let known = ["bearer new".to_string(), format!("bearer {}", jwt(FAR))]
+        .iter()
+        .any(|token| request.contains(&token.to_lowercase()));
+    let (status, body) = if request.starts_with("post /token") {
+        ("400 Bad Request", json!({"error":"invalid_grant"}))
+    } else if known {
+        (
+            "200 OK",
+            json!({"five_hour":{"utilization":5},
+                "rate_limit":{"primary_window":{"used_percent":5,"window_minutes":300}}}),
+        )
+    } else {
+        ("401 Unauthorized", json!({"error":"refused"}))
+    };
+    let body = body.to_string();
+    let _ = write!(
+        stream,
+        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\
+         anthropic-ratelimit-unified-5h-utilization: 0.05\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+}
+
+struct Fixture {
+    dir: PathBuf,
+    url: String,
+}
+impl Fixture {
+    fn new() -> Self {
+        let dir = std::env::temp_dir().join(format!("aas-refused-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(dir.join("bin")).unwrap();
+        std::fs::create_dir_all(dir.join("home")).unwrap();
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", server.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for stream in server.incoming().flatten() {
+                std::thread::spawn(move || serve(stream));
+            }
+        });
+        let f = Self { dir, url };
+        // The Keychain has nothing.
+        f.program("security", "exit 44");
+        // `doctor` renews a login whose refresh token still works.
+        f.program(
+            "codex",
+            &format!(
+                "case \"$1 $2\" in\n\
+                 doctor*) grep -q r-alive \"$CODEX_HOME/auth.json\" || exit 0 ;;\n\
+                 'login status') exit 0 ;;\n\
+                 esac\nprintf '%s' '{}' > \"$CODEX_HOME/auth.json\"",
+                codex(FAR, "r-new")
+            ),
+        );
+        f.program(
+            "claude",
+            &format!(
+                "[ \"$1\" = setup-token ] && exit 0\n\
+                 printf '%s' '{}' > \"$CLAUDE_CONFIG_DIR/.credentials.json\"",
+                claude("new", FAR)
+            ),
+        );
+        f
+    }
+    fn program(&self, name: &str, body: &str) {
+        let path = self.dir.join("bin").join(name);
+        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    fn aas(&self, args: &[&str]) -> Output {
+        Command::new(env!("CARGO_BIN_EXE_aas"))
+            .args(args)
+            .env_clear()
+            .env(
+                "PATH",
+                format!("{}:/usr/bin:/bin", self.dir.join("bin").display()),
+            )
+            .env("HOME", self.dir.join("home"))
+            .env("TMPDIR", &self.dir)
+            .env("AAS_CONFIG_DIR", self.dir.join("aas"))
+            .env("AAS_NO_KEYCHAIN", "1")
+            .env("AAS_TEST_CLAUDE_TOKEN_URL", format!("{}/token", self.url))
+            .env("AAS_TEST_USAGE_BASE", &self.url)
+            .env("AAS_CLAUDE_CODE_OAUTH_TOKEN", "new")
+            // Nothing else may reach the network.
+            .env("HTTPS_PROXY", "http://127.0.0.1:9")
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
+    }
+    fn import(&self, provider: &str, credential: &str) {
+        let bundle = self.dir.join("bundle.json");
+        let account = json!({"provider":provider,"name":"my work","addedAt":"2026-01-01",
+            "profileType":"isolated","credential":credential});
+        let document = json!({"version":1,"accounts":[account]}).to_string();
+        std::fs::write(&bundle, document).unwrap();
+        let output = self.aas(&["import", bundle.to_str().unwrap()]);
+        assert!(output.status.success(), "{output:?}");
+    }
+    fn error(&self) -> Option<String> {
+        let output = self.aas(&["usage", "--json", "--fresh"]);
+        assert!(output.status.success(), "{output:?}");
+        let usage: Value = serde_json::from_slice(&output.stdout).unwrap();
+        usage["accounts"][0]["error"].as_str().map(String::from)
+    }
+    /// Run a command as it was given.
+    fn follow(&self, command: &str) -> Output {
+        let args = command.strip_prefix("aas ").unwrap();
+        let (before, rest) = args.split_once("'my work'").expect(command);
+        let mut args: Vec<_> = before.split_whitespace().collect();
+        args.push("my work");
+        args.extend(rest.split_whitespace());
+        self.aas(&args)
+    }
+}
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+fn last_command(message: &str) -> &str {
+    let message = message.trim_end();
+    let at = message.rfind("aas ").unwrap_or_else(|| panic!("{message}"));
+    &message[at..]
+}
+
+#[test]
+fn the_command_given_last_makes_usage_work_again() {
+    let long_lived = json!({"type":"claude-code-oauth-token","token":"old"}).to_string();
+    for (case, provider, credential) in [
+        ("cannot be renewed", "claude", claude("old", 1)),
+        ("long-lived", "claude", long_lived),
+        ("cannot be renewed", "codex", codex(1, "r-dead")),
+        (
+            "refused before it expired",
+            "codex",
+            codex(FAR - 1, "r-dead"),
+        ),
+    ] {
+        let f = Fixture::new();
+        f.import(provider, &credential);
+        let error = f.error().expect(case);
+        let output = f.follow(last_command(&error));
+        assert!(
+            output.status.success(),
+            "{provider} {case}: {error}\n{output:?}"
+        );
+        assert_eq!(f.error(), None, "{provider} {case}: {error}");
+    }
+}
+
+#[test]
+fn an_expired_codex_login_is_renewed_first_and_a_failure_says_what_is_left() {
+    for (refresh, renewed) in [("r-alive", true), ("r-dead", false)] {
+        let f = Fixture::new();
+        f.import("codex", &codex(1, refresh));
+        let error = f.error().unwrap();
+        let first = error.split('`').nth(1).unwrap_or_else(|| panic!("{error}"));
+        assert!(first.starts_with("aas refresh "), "{error}");
+        let output = f.follow(first);
+        assert_eq!(output.status.success(), renewed, "{output:?}");
+        if !renewed {
+            let text = String::from_utf8(output.stderr).unwrap();
+            let line = text.lines().find(|line| line.contains("aas login"));
+            let line = line.unwrap_or_else(|| panic!("{text}"));
+            assert!(f.follow(last_command(line)).status.success(), "{line}");
+        }
+        assert_eq!(f.error(), None);
+    }
+}
+
+#[test]
+fn a_session_that_cannot_start_says_how_to_sign_in() {
+    for (provider, credential) in [("claude", claude("old", 1)), ("codex", codex(1, "r-dead"))] {
+        let f = Fixture::new();
+        f.import(provider, &credential);
+        let output = f.aas(&["exec", "my work"]);
+        assert!(!output.status.success());
+        let text = String::from_utf8(output.stderr).unwrap();
+        assert!(!text.contains("to diagnose"), "{text}");
+        assert!(f.follow(last_command(&text)).status.success(), "{text}");
+    }
+}
