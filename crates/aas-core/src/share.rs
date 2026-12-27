@@ -284,7 +284,10 @@ pub(crate) fn make_link(target: &std::path::Path, link: &std::path::Path) -> std
     if !target.is_dir() {
         return symlink_file(&target, link);
     }
-    junction::create(&target, link).or_else(|_| {
+    junction::create(&target, link).or_else(|error| {
+        if error.kind() == std::io::ErrorKind::AlreadyExists {
+            return Err(error); // removing it could remove the link another session just made
+        }
         // It can leave the empty directory it starts from; one with anything in it stays.
         let _ = std::fs::remove_dir(link);
         // A junction cannot lead to another computer.
@@ -335,6 +338,15 @@ pub fn link_shared_state(
     if canon(&base) == canon(home) {
         return;
     }
+
+    // Making a junction takes two steps; another session must not take the first for a folder.
+    #[cfg(windows)]
+    let _lock = crate::keyed_lock::acquire_in_within(
+        &crate::platform::config_dir(),
+        "share-home",
+        &home.to_string_lossy(),
+        std::time::Duration::from_secs(5),
+    );
 
     for entry in shared_entries(provider) {
         if !is_shareable(provider, entry.name) {
@@ -389,6 +401,35 @@ pub fn link_shared_state(
             let _ = std::fs::create_dir_all(parent);
         }
         let _ = make_link(&target, &link);
+    }
+}
+
+/// Whether `home` has a shared file that a session changed and that [`link_shared_state`] did not
+/// bring to the system home. Only a hard link, as on Windows, can get there.
+pub fn has_unshared_changes(provider: &str, home: &std::path::Path) -> bool {
+    #[cfg(windows)]
+    {
+        let kept = std::fs::read_dir(home).is_ok_and(|entries| {
+            entries.flatten().any(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .contains(crate::shared_file::KEPT)
+            })
+        });
+        kept || crate::platform::system_home_for(provider).is_some_and(|base| {
+            shared_entries(provider)
+                .iter()
+                .filter(|entry| !entry.is_dir)
+                .any(|entry| {
+                    crate::shared_file::is_changed(&base.join(entry.name), &home.join(entry.name))
+                })
+        })
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (provider, home);
+        false
     }
 }
 
@@ -973,6 +1014,35 @@ mod tests {
         assert!(!claude.join("packages").exists());
 
         std::env::remove_var("CODEX_HOME");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn sessions_that_start_at_once_all_find_the_links() {
+        let _guard = crate::ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let root = std::env::temp_dir().join(format!("aas-share-race-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let codex_home = root.join("codex");
+        std::fs::create_dir_all(codex_home.join("skills").join("mine")).unwrap();
+        std::env::set_var("CODEX_HOME", &codex_home);
+        std::env::set_var("AAS_CONFIG_DIR", root.join("state"));
+        for round in 0..20 {
+            let home = root.join(format!("profile-{round}"));
+            std::fs::create_dir_all(&home).unwrap();
+            std::thread::scope(|scope| {
+                for _ in 0..4 {
+                    scope.spawn(|| {
+                        link_shared_state("codex", &home, false, None);
+                        for name in ["sessions", "plugins", "skills/mine"] {
+                            assert!(std::fs::read_link(home.join(name)).is_ok(), "{name}");
+                        }
+                    });
+                }
+            });
+        }
+        std::env::remove_var("CODEX_HOME");
+        std::env::remove_var("AAS_CONFIG_DIR");
         let _ = std::fs::remove_dir_all(&root);
     }
 

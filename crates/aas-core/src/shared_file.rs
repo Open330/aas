@@ -17,6 +17,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 /// How long a starting session waits for another one that joins the same file.
 const LOCK_WAIT: Duration = Duration::from_secs(5);
 
+/// Between the name of a file and the time in that of a copy kept beside it.
+pub(crate) const KEPT: &str = ".aas-kept-";
+
 /// Where aas notes the content it last shared as `link`.
 fn note_path(link: &Path) -> io::Result<PathBuf> {
     let name = file_name(link)?;
@@ -35,12 +38,12 @@ fn digest(path: &Path) -> io::Result<String> {
     Ok(format!("{:x}", hasher.finalize()))
 }
 
-fn note(link: &Path) -> io::Result<()> {
+fn write_note(link: &Path, digest: &str) -> io::Result<()> {
     let path = note_path(link)?;
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    std::fs::write(path, digest(link)?)
+    std::fs::write(path, digest)
 }
 
 /// Whether both paths name one file, through a link of either kind.
@@ -48,35 +51,57 @@ pub(crate) fn is_same(a: &Path, b: &Path) -> bool {
     same_file::is_same_file(a, b).unwrap_or(false)
 }
 
-/// Put a link to `target` in the place of `link`, which keeps what it has if that fails. Returns
-/// whether it is a symlink.
-fn put_link(target: &Path, link: &Path, symlinks: bool) -> io::Result<bool> {
+/// Put a link to `target` in the place of `link`, which must still have the content `seen`, or not
+/// exist if that is `None`, and keeps what it has if this fails. Returns the content a hard link
+/// has, and `None` for a symlink.
+fn put_link(
+    target: &Path,
+    link: &Path,
+    symlinks: bool,
+    seen: Option<&str>,
+) -> io::Result<Option<String>> {
     let tmp = link.with_file_name(format!(
         ".{}.aas-link-{}",
         file_name(link)?,
         std::process::id()
     ));
     let _ = std::fs::remove_file(&tmp); // left by a killed process that had this pid
-    let symlinked = symlinks && crate::share::make_link(target, &tmp).is_ok();
-    if !symlinked {
-        // Of the file itself: the system home's may be a symlink into a folder of dotfiles.
-        std::fs::hard_link(std::fs::canonicalize(target)?, &tmp)?;
-    }
-    if let Err(error) = crate::store::atomic_replace(&tmp, link) {
+    let result = (|| {
+        let linked = if symlinks && crate::share::make_link(target, &tmp).is_ok() {
+            None
+        } else {
+            // Of the file itself: the system home's may be a symlink into a folder of dotfiles.
+            std::fs::hard_link(std::fs::canonicalize(target)?, &tmp)?;
+            Some(digest(&tmp)?)
+        };
+        // Programs save these files at any time and take no lock of ours.
+        let unchanged = match seen {
+            Some(seen) => digest(link)? == seen,
+            None => !link.exists(),
+        };
+        if !unchanged {
+            return Err(io::Error::other("the file changed meanwhile"));
+        }
+        crate::store::atomic_replace(&tmp, link)?;
+        Ok(linked)
+    })();
+    if result.is_err() {
         let _ = std::fs::remove_file(&tmp);
-        return Err(error);
     }
-    Ok(symlinked)
+    result
 }
 
-/// Make `link` the file `target`.
-fn join(target: &Path, link: &Path, symlinks: bool) -> io::Result<()> {
-    if put_link(target, link, symlinks)? {
-        let _ = std::fs::remove_file(note_path(link)?);
-        return Ok(());
+/// Make `link` the file `target`; see [`put_link`].
+fn join(target: &Path, link: &Path, symlinks: bool, seen: Option<&str>) -> io::Result<()> {
+    // The note comes last: one about content that is not there yet would make the old one look
+    // changed. It says what was linked, not what a session may have saved there since.
+    match put_link(target, link, symlinks, seen)? {
+        Some(linked) => write_note(link, &linked),
+        None => {
+            let _ = std::fs::remove_file(note_path(link)?);
+            Ok(())
+        }
     }
-    // Only now: a note about content that is not there yet would make the old one look changed.
-    note(link)
 }
 
 /// Share the existing file `target` as `link`.
@@ -84,7 +109,7 @@ pub(crate) fn share(target: &Path, link: &Path, symlinks: bool) -> io::Result<()
     let real = std::fs::canonicalize(target)?;
     let _lock = crate::keyed_lock::acquire_in_within(
         &crate::platform::config_dir(),
-        "shared-file",
+        "codex-config", // the one that adding hook trust to Codex's config takes
         &real.to_string_lossy(),
         LOCK_WAIT,
     )?
@@ -92,7 +117,7 @@ pub(crate) fn share(target: &Path, link: &Path, symlinks: bool) -> io::Result<()
 
     match std::fs::symlink_metadata(link) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            return join(target, link, symlinks)
+            return join(target, link, symlinks, None)
         }
         Err(error) => return Err(error),
         Ok(meta) if meta.file_type().is_symlink() => {
@@ -100,43 +125,54 @@ pub(crate) fn share(target: &Path, link: &Path, symlinks: bool) -> io::Result<()
             return if link.exists() {
                 Ok(())
             } else {
-                join(target, link, symlinks)
+                join(target, link, symlinks, None)
             };
         }
         Ok(meta) if !meta.is_file() => return Ok(()),
         Ok(_) => {}
     }
-    if is_same(&real, link) {
-        return note(link);
-    }
-
     let ours = digest(link)?;
+    if is_same(&real, link) {
+        return write_note(link, &ours);
+    }
     let shared = digest(&real)?;
     if ours == shared {
-        return join(target, link, symlinks);
+        return join(target, link, symlinks, Some(&ours));
     }
     let Ok(last) = std::fs::read_to_string(note_path(link)?) else {
         return Ok(()); // never shared: the profile's own
     };
     if ours == last {
-        return join(target, link, symlinks);
+        return join(target, link, symlinks, Some(&ours));
     }
     if shared == last {
         // The session changed it. With a symlink that would have been the system home's file.
-        put_link(link, &real, false)?;
-        return note(link);
+        put_link(link, &real, false, Some(&shared))?;
+        return write_note(link, &ours);
     }
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |passed| passed.as_millis());
-    let aside = link.with_file_name(format!("{}.aas-kept-{now}", file_name(link)?));
-    std::fs::rename(link, &aside)?;
+    let aside = link.with_file_name(format!("{}{KEPT}{now}", file_name(link)?));
+    std::fs::hard_link(link, &aside)?;
+    if let Err(error) = join(target, link, symlinks, Some(&ours)) {
+        let _ = std::fs::remove_file(&aside);
+        return Err(error);
+    }
     eprintln!(
         "aas: {} and this account's copy of it both changed. The account uses the first again; its copy is kept as {}.",
         target.display(),
         aside.display()
     );
-    join(target, link, symlinks)
+    Ok(())
+}
+
+/// Whether `link` has something that [`share`] would still bring to the system home.
+pub(crate) fn is_changed(target: &Path, link: &Path) -> bool {
+    let Ok(last) = note_path(link).and_then(std::fs::read_to_string) else {
+        return false;
+    };
+    link.is_file() && !is_same(target, link) && digest(link).map_or(true, |now| now != last)
 }
 
 /// Undo [`share`]: the profile no longer sees the file, unless what it has is its own.
@@ -294,6 +330,25 @@ mod tests {
         // From here on it is the profile's own.
         homes.share("b");
         assert_eq!(homes.read("b"), "changed");
+    }
+
+    #[test]
+    fn a_file_saved_meanwhile_is_not_replaced() {
+        let _guard = crate::ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let homes = Homes::new("shared-meanwhile");
+        std::fs::write(homes.file("system"), "1").unwrap();
+        homes.share("a");
+        let seen = digest(&homes.file("a")).unwrap();
+        homes.replace("a", "saved");
+        for seen in [Some(seen.as_str()), None] {
+            put_link(&homes.file("system"), &homes.file("a"), false, seen).unwrap_err();
+        }
+        assert_eq!(homes.read("a"), "saved");
+        assert_eq!(homes.names("a"), [".aas-shared", "config.toml"]);
+        assert!(is_changed(&homes.file("system"), &homes.file("a")));
+        homes.share("a");
+        assert!(!is_changed(&homes.file("system"), &homes.file("a")));
+        assert_eq!(homes.read("system"), "saved");
     }
 
     #[cfg(unix)]

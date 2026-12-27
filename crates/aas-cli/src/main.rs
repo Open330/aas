@@ -1348,9 +1348,14 @@ fn cmd_remove(store: &AccountStore, args: &[String]) -> anyhow::Result<()> {
         Ok(_) => {}
         Err(error) => ui::warn(format!("Deferred cleanup is still blocked: {error}")),
     }
-    if store.get(&prov, &name)?.is_none() {
+    let Some(acct) = store.get(&prov, &name)? else {
         ui::warn(format!("Not found: {prov}/{name}"));
         return Ok(());
+    };
+    let home = aas_core::naming::profile_home(&prov, &name);
+    if cfg!(windows) && home.is_dir() {
+        // A session that was killed may have left a change to a shared file only here.
+        aas_core::share::link_shared_state(&prov, &home, false, acct.share.as_deref());
     }
 
     let quarantine = secure_store::quarantine_secret(&prov, &name)?;
