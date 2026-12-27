@@ -5,6 +5,12 @@ All notable user-facing changes are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- `aas usage` asks for the usage again once a limit has been reset. For up to ten minutes it repeated
+  the reading from before the reset, which showed `—` and `reset; not measured since`. Antigravity
+  is read in the background, so there the first run still shows this and a later one the new usage.
+
 ## [0.2.14] - 2026-12-27
 
 These fixes were tested with made-up logins and, on macOS, a stand-in for the Keychain. Changes to a
@@ -29,9 +35,6 @@ real Keychain and renewals of real logins have not been tested yet.
   the table any command that the table had to break over several lines.
 - Signing in to an account while its usage is being read no longer leaves the old login's usage, or
   its rate limit, on the new one. aas reads the usage of the new login instead.
-- `aas usage` asks for the usage again once a limit has been reset. For up to ten minutes it repeated
-  the reading from before the reset, which showed `—` and `reset; not measured since`. Antigravity
-  is read in the background, so there the first run still shows this and a later one the new usage.
 - On Windows, Ctrl+C while aas renews a Claude or Grok login no longer loses the login: aas stores
   the renewed one first and then stops, as on macOS and Linux. Closing the window should do the
   same, but that is not tested, and Windows ends aas after a few seconds.
