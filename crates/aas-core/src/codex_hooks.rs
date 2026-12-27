@@ -71,11 +71,17 @@ fn escape_basic(s: &str) -> String {
     s.replace('\\', "\\\\").replace('"', "\\\"")
 }
 
-/// The quoted body of a `[hooks.state."…"]` header, or `None` for any other line.
-fn state_header_body(line: &str) -> Option<&str> {
-    let t = line.trim();
-    let inner = t.strip_prefix("[hooks.state.\"")?.strip_suffix("\"]")?;
-    Some(inner)
+/// The key of a `[hooks.state."…"]` header, or `None` for any other line. Codex writes a key with
+/// backslashes, as in a Windows path, between single quotes, where TOML has no escapes.
+fn state_header_key(line: &str) -> Option<String> {
+    let key = line
+        .trim()
+        .strip_prefix("[hooks.state.")?
+        .strip_suffix(']')?;
+    if let Some(literal) = key.strip_prefix('\'') {
+        return literal.strip_suffix('\'').map(str::to_string);
+    }
+    Some(unescape_basic(key.strip_prefix('"')?.strip_suffix('"')?))
 }
 
 /// True for a line that opens any TOML table or array-of-tables.
@@ -97,10 +103,7 @@ fn collect_state(body: &str) -> BTreeMap<(String, String), String> {
     let mut current: Option<StateKey> = None;
     for line in body.lines() {
         if is_table_header(line) {
-            current = state_header_body(line)
-                .map(unescape_basic)
-                .as_deref()
-                .and_then(parse_state_key);
+            current = state_header_key(line).as_deref().and_then(parse_state_key);
             continue;
         }
         let Some(key) = current.as_ref() else {
@@ -120,10 +123,7 @@ fn filter_state_tables(body: &str, mut drop: impl FnMut(&StateKey) -> bool) -> (
     let mut dropped = 0usize;
     for line in body.lines() {
         if is_table_header(line) {
-            let key = state_header_body(line)
-                .map(unescape_basic)
-                .as_deref()
-                .and_then(parse_state_key);
+            let key = state_header_key(line).as_deref().and_then(parse_state_key);
             dropping = key.map(|k| drop(&k)).unwrap_or(false);
             if dropping {
                 dropped += 1;
@@ -405,7 +405,14 @@ pub fn seed_profile_hook_trust(
     profile_config: &Path,
     profiles_dir: &Path,
 ) -> std::io::Result<SeedReport> {
-    let real = std::fs::canonicalize(profile_config)?;
+    let mut real = std::fs::canonicalize(profile_config)?;
+    // On Windows the profile's can be a hard link. Replacing that would separate the two, so
+    // change the system home's; aas then joins them again.
+    if let Ok(system) = std::fs::canonicalize(system_config) {
+        if same_file::is_same_file(&system, &real).unwrap_or(false) {
+            real = system;
+        }
+    }
     let system_key = system_config.to_string_lossy().into_owned();
     let profile_key = profile_config.to_string_lossy().into_owned();
     if system_key == profile_key {
@@ -620,6 +627,40 @@ mod tests {
             let key = home.join("config.toml").to_string_lossy().into_owned();
             assert_eq!(state.keys().filter(|k| k.0 == key).count(), 2, "{key}");
         }
+    }
+
+    #[test]
+    fn a_windows_path_between_single_quotes_is_read_as_it_is() {
+        let body = "[hooks.state.'C:\\new\\config.toml:stop:0:0']\ntrusted_hash = \"sha256:a\"\n";
+        let key = (r"C:\new\config.toml".to_string(), "stop:0:0".to_string());
+        assert_eq!(collect_state(body).get(&key).unwrap(), "sha256:a");
+        assert_eq!(filter_state_tables(body, |_| true), (String::new(), 1));
+    }
+
+    #[test]
+    fn a_hard_linked_config_is_changed_in_the_system_home() {
+        let root = std::env::temp_dir().join(format!("aas-hooks-hard-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let profile = root.join("profiles").join("codex-a").join("config.toml");
+        std::fs::create_dir_all(profile.parent().unwrap()).unwrap();
+        let system = root.join("config.toml");
+        std::fs::write(
+            &system,
+            format!(
+                "[hooks.state.'{}:stop:0:0']\ntrusted_hash = \"sha256:a\"\n",
+                system.display()
+            ),
+        )
+        .unwrap();
+        std::fs::hard_link(&system, &profile).unwrap();
+        seed_profile_hook_trust(&system, &profile, &root.join("profiles")).unwrap();
+        let state = collect_state(&std::fs::read_to_string(&system).unwrap());
+        let key = profile.to_string_lossy().into_owned();
+        assert_eq!(
+            state.get(&(key, "stop:0:0".into())).map(String::as_str),
+            Some("sha256:a")
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// The hash Codex records for the sample `SessionStart` hook.

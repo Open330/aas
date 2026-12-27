@@ -42,6 +42,17 @@ impl Fixture {
             .env_remove("KIMI_KEY")
             .env_remove("MOONSHOT_API_KEY")
             .env_remove("MOONSHOT_KEY");
+        if cfg!(windows) {
+            // Windows does not take the home from a variable.
+            for (name, dir) in [
+                ("CODEX_HOME", ".codex"),
+                ("CLAUDE_CONFIG_DIR", ".claude"),
+                ("GROK_HOME", ".grok"),
+                ("PI_CODING_AGENT_DIR", ".pi"),
+            ] {
+                cmd.env(name, home.join(dir));
+            }
+        }
         cmd
     }
     /// Add accounts, each with a synthetic `credential`.
@@ -830,6 +841,114 @@ fn exec_finds_npm_cmd_launcher_on_windows() {
     let home = fixture.0.join("profiles").join("codex-primary");
     assert_eq!(lines.next(), home.to_str());
     assert_eq!(lines.next(), Some("--version"));
+}
+
+#[cfg(windows)]
+#[test]
+fn exec_shares_the_system_home_on_windows() {
+    let fixture = Fixture::new();
+    let npm = fixture.0.join("npm");
+    let native = fixture.0.join("native");
+    std::fs::create_dir(&npm).unwrap();
+    std::fs::create_dir_all(native.join("skills").join("mine")).unwrap();
+    std::fs::write(native.join("skills").join("mine").join("SKILL.md"), "skill").unwrap();
+    // Codex writes a key that has backslashes between single quotes.
+    let config = native.join("config.toml");
+    std::fs::write(
+        &config,
+        format!(
+            "model = \"shared\"\n\n[[hooks.Stop]]\nhooks = [{{ type = \"mcp_tool\", server = \"s\", tool = \"t\" }}]\n\n[hooks.state.'{}:stop:0:0']\ntrusted_hash = \"sha256:bbb\"\n",
+            config.display()
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        npm.join("codex.cmd"),
+        "@echo off\r\ntype \"%CODEX_HOME%\\config.toml\"\r\ntype \"%CODEX_HOME%\\skills\\mine\\SKILL.md\"\r\necho session>\"%CODEX_HOME%\\sessions\\new.jsonl\"\r\necho # from the session>>\"%CODEX_HOME%\\config.toml\"\r\n",
+    )
+    .unwrap();
+    // What Codex left in the profiles of an aas that shared nothing.
+    let home = fixture.0.join("profiles").join("codex-primary");
+    std::fs::create_dir_all(home.join("sessions")).unwrap();
+    std::fs::create_dir_all(home.join("rules")).unwrap();
+    std::fs::write(home.join("rules").join("own.rules"), "own").unwrap();
+    let path = std::env::join_paths(std::iter::once(npm).chain(std::env::split_paths(
+        &std::env::var_os("PATH").unwrap_or_default(),
+    )))
+    .unwrap();
+    let output = fixture
+        .command()
+        .env("PATH", path)
+        .env("CODEX_HOME", &native)
+        .env_remove("AAS_SHIM_BIN")
+        .args(["exec", "primary"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("model = \"shared\""), "{output:?}");
+    assert!(stdout.contains("skill"), "{output:?}");
+    assert!(native.join("sessions").join("new.jsonl").exists());
+    let body = std::fs::read_to_string(&config).unwrap();
+    assert!(body.contains("# from the session"), "{body}");
+    let trusted = format!("{}:stop:0:0", home.join("config.toml").display());
+    assert!(body.contains(&trusted.replace('\\', "\\\\")), "{body}");
+    assert!(!native.join("rules").join("own.rules").exists());
+
+    let output = fixture
+        .command()
+        .env("CODEX_HOME", &native)
+        .args(["sharing", "primary"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(said.contains("has its own rules,"), "{said}");
+
+    // Neither isolating nor removing the profile reaches into the system home.
+    let output = fixture
+        .command()
+        .env("CODEX_HOME", &native)
+        .args(["sharing", "primary", "--isolated"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert!(!home.join("sessions").exists());
+    assert!(!home.join("config.toml").exists());
+    assert!(home.join("rules").join("own.rules").exists());
+    let output = fixture
+        .command()
+        .env("CODEX_HOME", &native)
+        .args(["sharing", "primary", "--shared"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert!(home.join("sessions").join("new.jsonl").exists());
+    let remove = || {
+        fixture
+            .command()
+            .env("CODEX_HOME", &native)
+            .args(["remove", "codex", "primary"])
+            .output()
+            .unwrap()
+    };
+    // A change that only the profile has goes with it only if the user says so.
+    let kept = home.join("config.toml.aas-kept-1");
+    std::fs::write(&kept, "kept").unwrap();
+    let output = remove();
+    assert!(!output.status.success(), "{output:?}");
+    assert!(kept.exists());
+    std::fs::remove_file(&kept).unwrap();
+    let output = remove();
+    assert!(output.status.success(), "{output:?}");
+    assert!(!home.exists());
+    assert!(native.join("sessions").join("new.jsonl").exists());
+    assert!(native.join("skills").join("mine").join("SKILL.md").exists());
+    assert!(config.exists());
 }
 
 #[cfg(windows)]

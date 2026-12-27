@@ -145,6 +145,8 @@ each `{name,type:'dir'|'file',cat}`:
 skip self-link; per entry: skip if category not allowed, skip if cross && config.toml; dir target
 missing→mkdir, file target missing→skip; existing symlink→replace, existing real file→skip;
 `symlinkSync(target→link)`. Direction: link in profile home → target in system home.
+On Windows aas uses a junction for a dir, and a symlink or else a hard link for a file; `agy` and
+`active_sessions.json` are not shared there.
 `supportedShareCategories`: claude all5, codex/grok = sessions/skills/settings. `describeShare`
 (`:151-159`) → `shared: a,b (isolated: c)` style.
 

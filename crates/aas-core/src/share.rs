@@ -270,18 +270,66 @@ pub fn describe_share(share: Option<&[String]>, provider: Option<&str>) -> Strin
     out
 }
 
-/// asx `linkSharedState`: symlink shared state from the provider system home into `home`.
+/// Create `link` as a link to `target`: a symlink, or for a directory on Windows a junction, which
+/// needs no privilege. Rust reports a junction as a symlink too.
+#[cfg(unix)]
+pub(crate) fn make_link(target: &std::path::Path, link: &std::path::Path) -> std::io::Result<()> {
+    std::os::unix::fs::symlink(target, link)
+}
+
+#[cfg(windows)]
+pub(crate) fn make_link(target: &std::path::Path, link: &std::path::Path) -> std::io::Result<()> {
+    use std::os::windows::fs::{symlink_dir, symlink_file};
+    let target = std::path::absolute(target)?;
+    if !target.is_dir() {
+        return symlink_file(&target, link);
+    }
+    junction::create(&target, link).or_else(|error| {
+        if error.kind() == std::io::ErrorKind::AlreadyExists {
+            return Err(error); // removing it could remove the link another session just made
+        }
+        // It can leave the empty directory it starts from; one with anything in it stays.
+        let _ = std::fs::remove_dir(link);
+        // A junction cannot lead to another computer.
+        symlink_dir(&target, link)
+    })
+}
+
+/// Remove a link and nothing it leads to.
+#[cfg(unix)]
+fn remove_link(link: &std::path::Path) -> std::io::Result<()> {
+    std::fs::remove_file(link)
+}
+
+#[cfg(windows)]
+fn remove_link(link: &std::path::Path) -> std::io::Result<()> {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x10;
+    if std::fs::symlink_metadata(link)?.file_attributes() & FILE_ATTRIBUTE_DIRECTORY != 0 {
+        std::fs::remove_dir(link)
+    } else {
+        std::fs::remove_file(link)
+    }
+}
+
+/// Entries that profiles on Windows keep to themselves: agy's sessions are partly in an SQLite
+/// database, which must not be open under two names, and Grok's list of running sessions changes
+/// too often for two copies to be joined.
+fn is_shareable(provider: &str, name: &str) -> bool {
+    !cfg!(windows) || (normalize_provider_key(provider) != "agy" && name != "active_sessions.json")
+}
+
+/// asx `linkSharedState`: link shared state from the provider system home into `home`.
 /// `categories = None` shares every category; `Some([])` shares nothing; `Some(subset)` those.
 /// Best-effort — individual link failures are ignored. Mirrors shared-state.ts:118-148.
-#[cfg(unix)]
+/// Files need more on Windows; see `shared_file.rs`.
+#[cfg(any(unix, windows))]
 pub fn link_shared_state(
     provider: &str,
     home: &std::path::Path,
     is_cross: bool,
     categories: Option<&[String]>,
 ) {
-    use std::os::unix::fs::symlink;
-
     let Some(base) = crate::platform::system_home_for(provider) else {
         return;
     };
@@ -291,7 +339,19 @@ pub fn link_shared_state(
         return;
     }
 
+    // Making a junction takes two steps; another session must not take the first for a folder.
+    #[cfg(windows)]
+    let _lock = crate::keyed_lock::acquire_in_within(
+        &crate::platform::config_dir(),
+        "share-home",
+        &home.to_string_lossy(),
+        std::time::Duration::from_secs(5),
+    );
+
     for entry in shared_entries(provider) {
+        if !is_shareable(provider, entry.name) {
+            continue;
+        }
         let target = base.join(entry.name);
         let link = home.join(entry.name);
         let selected = categories.is_none_or(|cats| cats.iter().any(|c| c == entry.category));
@@ -299,6 +359,10 @@ pub fn link_shared_state(
             // Opted out (or rewritten for cross runs): drop the link an earlier, wider sharing
             // left, so the setting takes effect instead of the profile still reading through it.
             unlink_shared_entry(provider, &target, &link);
+            #[cfg(windows)]
+            if !entry.is_dir {
+                let _ = crate::shared_file::unshare(&target, &link);
+            }
             continue;
         }
 
@@ -316,10 +380,19 @@ pub fn link_shared_state(
             continue;
         }
 
+        #[cfg(windows)]
+        if !entry.is_dir {
+            let _ = crate::shared_file::share(&target, &link, true);
+            continue;
+        }
+
         match std::fs::symlink_metadata(&link) {
             Ok(meta) if meta.file_type().is_symlink() && !link.exists() => {
-                let _ = std::fs::remove_file(&link); // replace stale symlink
+                let _ = remove_link(&link); // replace stale symlink
             }
+            // Up to 0.2.14 aas shared nothing on Windows, so agents made these in every profile.
+            // `remove_dir` leaves one with anything in it alone.
+            Ok(meta) if cfg!(windows) && meta.is_dir() && std::fs::remove_dir(&link).is_ok() => {}
             Ok(_) => continue, // preserve existing data and working links
             Err(_) => {}
         }
@@ -327,8 +400,62 @@ pub fn link_shared_state(
         if let Some(parent) = link.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
-        let _ = symlink(&target, &link);
+        let _ = make_link(&target, &link);
     }
+}
+
+/// Whether `home` has a shared file that a session changed and that [`link_shared_state`] did not
+/// bring to the system home. Only a hard link, as on Windows, can get there.
+pub fn has_unshared_changes(provider: &str, home: &std::path::Path) -> bool {
+    #[cfg(windows)]
+    {
+        let kept = std::fs::read_dir(home).is_ok_and(|entries| {
+            entries.flatten().any(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .contains(crate::shared_file::KEPT)
+            })
+        });
+        kept || crate::platform::system_home_for(provider).is_some_and(|base| {
+            shared_entries(provider)
+                .iter()
+                .filter(|entry| !entry.is_dir)
+                .any(|entry| {
+                    crate::shared_file::is_changed(&base.join(entry.name), &home.join(entry.name))
+                })
+        })
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (provider, home);
+        false
+    }
+}
+
+/// Entries that `categories` shares but `home` has its own of, from before they were shared.
+pub fn kept_entries(
+    provider: &str,
+    home: &std::path::Path,
+    categories: Option<&[String]>,
+) -> Vec<&'static str> {
+    let Some(base) = crate::platform::system_home_for(provider) else {
+        return Vec::new();
+    };
+    shared_entries(provider)
+        .iter()
+        .filter(|entry| is_shareable(provider, entry.name))
+        .filter(|entry| categories.is_none_or(|cats| cats.iter().any(|c| c == entry.category)))
+        // Codex's `skills` is a real directory with links in it.
+        .filter(|entry| entry.name != "skills" || normalize_provider_key(provider) != "codex")
+        .filter(|entry| {
+            let own = home.join(entry.name);
+            std::fs::symlink_metadata(&own).is_ok_and(|meta| !meta.file_type().is_symlink())
+                && base.join(entry.name).exists()
+                && !same_file::is_same_file(base.join(entry.name), &own).unwrap_or(false)
+        })
+        .map(|entry| entry.name)
+        .collect()
 }
 
 /// Paths below the user's home that an agy profile keeps for itself. Everything else in the home
@@ -446,7 +573,7 @@ fn mirror_home_dir(real: &std::path::Path, home: &std::path::Path, rel: &std::pa
 }
 
 /// Whether the link points to the named entry in the provider's system home.
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn links_to(link: &std::path::Path, target: &std::path::Path) -> bool {
     let Ok(to) = std::fs::read_link(link) else {
         return false;
@@ -473,10 +600,10 @@ fn links_to(link: &std::path::Path, target: &std::path::Path) -> bool {
 /// Undo [`link_shared_state`] for one entry no longer shared: remove the link to the system
 /// home, and for Codex `skills` the per-skill links inside the profile's own directory, keeping
 /// its `.system`, real skills and links that point anywhere else.
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn unlink_shared_entry(provider: &str, target: &std::path::Path, link: &std::path::Path) {
     if links_to(link, target) {
-        let _ = std::fs::remove_file(link);
+        let _ = remove_link(link);
         return;
     }
     if !(link.ends_with("skills") && normalize_provider_key(provider) == "codex") {
@@ -496,7 +623,7 @@ fn unlink_shared_entry(provider: &str, target: &std::path::Path, link: &std::pat
         }
         let here = entry.path();
         if links_to(&here, &target.join(&name)) {
-            let _ = std::fs::remove_file(&here);
+            let _ = remove_link(&here);
         }
     }
 }
@@ -518,13 +645,11 @@ pub const CODEX_SYSTEM_SKILLS: &str = ".system";
 /// - A skill installed from inside the profile (a real entry the system home lacks) moves to
 ///   the system home and is linked back, so it reaches every profile as before. One the system
 ///   home also has stays here, private to the profile.
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn link_codex_skills(target: &std::path::Path, link: &std::path::Path) {
-    use std::os::unix::fs::symlink;
-
     match std::fs::symlink_metadata(link) {
         Ok(meta) if meta.file_type().is_symlink() && links_to(link, target) => {
-            if std::fs::remove_file(link).is_err() || std::fs::create_dir(link).is_err() {
+            if remove_link(link).is_err() || std::fs::create_dir(link).is_err() {
                 return;
             }
             // Sessions already running read their bundled skills through this path and only
@@ -558,12 +683,13 @@ fn link_codex_skills(target: &std::path::Path, link: &std::path::Path) {
             if meta.file_type().is_symlink() {
                 let ours = std::fs::read_link(&here).is_ok_and(|to| to == shared);
                 if ours && std::fs::symlink_metadata(&shared).is_err() {
-                    let _ = std::fs::remove_file(&here);
+                    let _ = remove_link(&here);
                 }
             } else if std::fs::symlink_metadata(&shared).is_err()
                 && std::fs::rename(&here, &shared).is_ok()
+                && make_link(&shared, &here).is_err()
             {
-                let _ = symlink(&shared, &here);
+                let _ = std::fs::rename(&shared, &here);
             }
         }
     }
@@ -578,17 +704,17 @@ fn link_codex_skills(target: &std::path::Path, link: &std::path::Path) {
         }
         let here = link.join(&name);
         if std::fs::symlink_metadata(&here).is_err() {
-            let _ = symlink(entry.path(), &here);
+            let _ = make_link(&entry.path(), &here);
         }
     }
 }
 
 /// Copy a directory tree, keeping symlinks as symlinks.
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn copy_tree(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
     let meta = std::fs::symlink_metadata(from)?;
     if meta.file_type().is_symlink() {
-        std::os::unix::fs::symlink(std::fs::read_link(from)?, to)
+        make_link(&std::fs::read_link(from)?, to)
     } else if meta.is_dir() {
         std::fs::create_dir_all(to)?;
         for entry in std::fs::read_dir(from)? {
@@ -601,7 +727,7 @@ fn copy_tree(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()
     }
 }
 
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 pub fn link_shared_state(
     _provider: &str,
     _home: &std::path::Path,
@@ -659,10 +785,8 @@ pub fn link_codex_package_root(_provider: &str, _home: &std::path::Path) {}
 mod tests {
     use super::*;
 
-    #[cfg(unix)]
     #[test]
     fn codex_profiles_keep_their_own_system_skills() {
-        use std::os::unix::fs::symlink;
         let _guard = crate::ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
         let root = std::env::temp_dir().join(format!("aas-codex-skills-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
@@ -677,7 +801,7 @@ mod tests {
         // A profile from an older aas: the whole directory linked.
         let home = root.join("profile");
         std::fs::create_dir_all(&home).unwrap();
-        symlink(&skills, home.join("skills")).unwrap();
+        make_link(&skills, &home.join("skills")).unwrap();
         link_shared_state("codex", &home, false, None);
         let here = home.join("skills");
         assert!(!std::fs::symlink_metadata(&here)
@@ -737,10 +861,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    #[cfg(unix)]
     #[test]
     fn narrowing_sharing_removes_only_links_aas_made() {
-        use std::os::unix::fs::symlink;
         let _guard = crate::ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
         let root = std::env::temp_dir().join(format!("aas-unshare-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
@@ -763,8 +885,8 @@ mod tests {
         std::fs::write(home.join("CLAUDE.md"), "mine").unwrap();
         let elsewhere = root.join("elsewhere");
         std::fs::create_dir_all(&elsewhere).unwrap();
-        std::fs::remove_file(home.join("agents")).unwrap();
-        symlink(&elsewhere, home.join("agents")).unwrap();
+        remove_link(&home.join("agents")).unwrap();
+        make_link(&elsewhere, &home.join("agents")).unwrap();
 
         // `--share sessions`: settings stop being shared, sessions stay.
         link_shared_state("claude", &home, false, Some(&["sessions".to_string()]));
@@ -794,10 +916,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    #[cfg(unix)]
     #[test]
     fn isolating_codex_skills_keeps_system_and_own_skills() {
-        use std::os::unix::fs::symlink;
         let _guard = crate::ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
         let root = std::env::temp_dir().join(format!("aas-unshare-codex-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
@@ -818,7 +938,7 @@ mod tests {
         std::fs::write(here.join(".system/marker"), "cli").unwrap();
         let elsewhere = root.join("elsewhere");
         std::fs::create_dir_all(&elsewhere).unwrap();
-        symlink(&elsewhere, here.join("other")).unwrap();
+        make_link(&elsewhere, &here.join("other")).unwrap();
         // One the system home also has stays private to the profile, as a real directory.
         std::fs::create_dir_all(skills.join("private")).unwrap();
         std::fs::create_dir_all(here.join("private")).unwrap();
@@ -839,7 +959,7 @@ mod tests {
         // A whole-directory link left by an older aas is dropped too.
         let old = root.join("old");
         std::fs::create_dir_all(&old).unwrap();
-        symlink(&skills, old.join("skills")).unwrap();
+        make_link(&skills, &old.join("skills")).unwrap();
         link_shared_state("codex", &old, false, Some(&[]));
         assert!(std::fs::symlink_metadata(old.join("skills")).is_err());
         assert!(skills.join("shared").is_dir());
@@ -847,7 +967,7 @@ mod tests {
         // A cross-provider home never keeps a link to the config the proxy rewrites.
         let cross = root.join("cross");
         std::fs::create_dir_all(&cross).unwrap();
-        symlink(codex_home.join("config.toml"), cross.join("config.toml")).unwrap();
+        make_link(&codex_home.join("config.toml"), &cross.join("config.toml")).unwrap();
         link_shared_state("codex", &cross, true, None);
         assert!(std::fs::symlink_metadata(cross.join("config.toml")).is_err());
         assert_eq!(
@@ -894,6 +1014,35 @@ mod tests {
         assert!(!claude.join("packages").exists());
 
         std::env::remove_var("CODEX_HOME");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn sessions_that_start_at_once_all_find_the_links() {
+        let _guard = crate::ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let root = std::env::temp_dir().join(format!("aas-share-race-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let codex_home = root.join("codex");
+        std::fs::create_dir_all(codex_home.join("skills").join("mine")).unwrap();
+        std::env::set_var("CODEX_HOME", &codex_home);
+        std::env::set_var("AAS_CONFIG_DIR", root.join("state"));
+        for round in 0..20 {
+            let home = root.join(format!("profile-{round}"));
+            std::fs::create_dir_all(&home).unwrap();
+            std::thread::scope(|scope| {
+                for _ in 0..4 {
+                    scope.spawn(|| {
+                        link_shared_state("codex", &home, false, None);
+                        for name in ["sessions", "plugins", "skills/mine"] {
+                            assert!(std::fs::read_link(home.join(name)).is_ok(), "{name}");
+                        }
+                    });
+                }
+            });
+        }
+        std::env::remove_var("CODEX_HOME");
+        std::env::remove_var("AAS_CONFIG_DIR");
         let _ = std::fs::remove_dir_all(&root);
     }
 

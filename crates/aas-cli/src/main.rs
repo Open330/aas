@@ -1348,9 +1348,20 @@ fn cmd_remove(store: &AccountStore, args: &[String]) -> anyhow::Result<()> {
         Ok(_) => {}
         Err(error) => ui::warn(format!("Deferred cleanup is still blocked: {error}")),
     }
-    if store.get(&prov, &name)?.is_none() {
+    let Some(acct) = store.get(&prov, &name)? else {
         ui::warn(format!("Not found: {prov}/{name}"));
         return Ok(());
+    };
+    let home = aas_core::naming::profile_home(&prov, &name);
+    if cfg!(windows) && home.is_dir() {
+        // A session that was killed may have left a change to a shared file only here.
+        aas_core::share::link_shared_state(&prov, &home, false, acct.share.as_deref());
+        if aas_core::share::has_unshared_changes(&prov, &home) {
+            anyhow::bail!(
+                "{prov}/{name} was not removed: its folder has changes to shared files that the normal installation does not have, such as files named *.aas-kept-*. Move or delete them, then run this again: {}",
+                home.display()
+            );
+        }
     }
 
     let quarantine = secure_store::quarantine_secret(&prov, &name)?;
@@ -1456,21 +1467,26 @@ fn cmd_sharing(store: &AccountStore, name: &str, share: &ShareArgs) -> anyhow::R
         if home.is_dir() {
             aas_core::share::link_shared_state(&acct.provider, &home, false, sel.value.as_deref());
         }
-        if cfg!(not(unix)) {
-            ui::hint(
-                "Shared state is linked on macOS and Linux only; on this platform every profile keeps its own state.",
-            );
-        }
     }
     let cur = store.get(&acct.provider, name)?;
+    let share = cur.as_ref().and_then(|account| account.share.as_deref());
     println!(
         "{}/{name}: {}",
         acct.provider,
-        describe_share(
-            cur.as_ref().and_then(|account| account.share.as_deref()),
-            Some(&acct.provider),
-        )
+        describe_share(share, Some(&acct.provider))
     );
+    if cfg!(windows) && acct.provider == "agy" {
+        ui::hint("On Windows an agy account keeps its own state.");
+    }
+    let home = aas_core::naming::profile_home(&acct.provider, name);
+    let kept = aas_core::share::kept_entries(&acct.provider, &home, share);
+    if !kept.is_empty() {
+        ui::hint(format!(
+            "The account has its own {}, which aas does not replace. To share it, move it out of {} and start the account again.",
+            kept.join(", "),
+            home.display()
+        ));
+    }
     Ok(())
 }
 

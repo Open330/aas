@@ -710,6 +710,7 @@ pub async fn cmd_exec(store: &AccountStore, name: &str, rest: &[String]) -> anyh
 
     let mut proxy_handle = None;
     let mut cross_home: Option<PathBuf> = None;
+    let mut profile_dir: Option<PathBuf> = None;
 
     if !use_proxy {
         let system_profile = match acct.profile_type {
@@ -760,6 +761,12 @@ pub async fn cmd_exec(store: &AccountStore, name: &str, rest: &[String]) -> anyh
             // After the symlinks exist: a shared Codex config.toml is trusted per config *path*,
             // so a fresh (or renamed) profile would re-prompt "Hooks need review" without this.
             seed_codex_hook_trust(&normalize_provider_key(&agent_provider), &home);
+            if cfg!(windows) {
+                // A hard-linked file is another file once it has been replaced, as by the line
+                // above or by the session: join the two again now, and when the session ends.
+                share::link_shared_state(&profile_provider, &home, false, acct.share.as_deref());
+                profile_dir = Some(home.clone());
+            }
             // Codex resolves its package root from CODEX_HOME, so `codex update` run inside a
             // session would install into this profile alone and repoint the shared launcher at it.
             share::link_codex_package_root(&normalize_provider_key(&agent_provider), &home);
@@ -870,7 +877,19 @@ pub async fn cmd_exec(store: &AccountStore, name: &str, rest: &[String]) -> anyh
         }
     };
 
-    cleanup(proxy_handle, &cross_home, exec_args.keep_context).await;
+    if let Some(home) = profile_dir.filter(|home| home.is_dir()) {
+        // The account may have been changed or removed since the session started.
+        if let Ok(Some(now)) = store.get(&profile_provider, &account_name) {
+            share::link_shared_state(&profile_provider, &home, false, now.share.as_deref());
+        }
+    }
+    let mut keep_context = exec_args.keep_context;
+    if let Some(home) = cross_home.as_ref().filter(|_| cfg!(windows)) {
+        let categories = exec_args.share.value.as_deref();
+        share::link_shared_state(&agent_provider, home, true, categories);
+        keep_context |= share::has_unshared_changes(&agent_provider, home);
+    }
+    cleanup(proxy_handle, &cross_home, keep_context).await;
     // The agent had the terminal, so what the session renewed is reported only now; `main` does it
     // for the other case.
     if code != 0 {
