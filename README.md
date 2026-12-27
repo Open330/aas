@@ -321,7 +321,14 @@ changes. Authentication failures do not display quota from an earlier successful
 **Share flags** (for `login` / `sharing`, and per-run on cross-provider `exec`): `--shared`
 (default), `--isolated`, `--share <a,b,…>`, `--isolate <a,b,…>` over the categories
 `sessions, skills, agents, hooks, settings`. On macOS and Linux, reducing sharing removes
-the corresponding links from the profile. Windows profiles keep their own state.
+the corresponding links from the profile. On Windows it does the same, except that `agy` profiles
+keep their own state. A folder is shared as a junction. A file is a symlink where Windows allows one
+(developer mode or administrator) and otherwise a hard link: a change that a program saves by
+replacing the file reaches the other accounts when they next start or end a session. If both sides
+changed, the system home's file is used and the account's is kept beside it as `<name>.aas-kept-…`.
+
+Files and folders that an account already had are never replaced; `aas sharing <account>` lists
+them. Windows accounts used with aas 0.2.14 or older usually have some.
 
 **Providers:** `claude`, `codex`, `grok` (alias `xai`), `zai`, `kimi` (alias `moonshot`),
 `cursor`, `pi`, `agy` (alias `antigravity`).

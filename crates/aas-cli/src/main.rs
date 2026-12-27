@@ -1456,21 +1456,26 @@ fn cmd_sharing(store: &AccountStore, name: &str, share: &ShareArgs) -> anyhow::R
         if home.is_dir() {
             aas_core::share::link_shared_state(&acct.provider, &home, false, sel.value.as_deref());
         }
-        if cfg!(not(unix)) {
-            ui::hint(
-                "Shared state is linked on macOS and Linux only; on this platform every profile keeps its own state.",
-            );
-        }
     }
     let cur = store.get(&acct.provider, name)?;
+    let share = cur.as_ref().and_then(|account| account.share.as_deref());
     println!(
         "{}/{name}: {}",
         acct.provider,
-        describe_share(
-            cur.as_ref().and_then(|account| account.share.as_deref()),
-            Some(&acct.provider),
-        )
+        describe_share(share, Some(&acct.provider))
     );
+    if cfg!(windows) && acct.provider == "agy" {
+        ui::hint("On Windows an agy account keeps its own state.");
+    }
+    let home = aas_core::naming::profile_home(&acct.provider, name);
+    let kept = aas_core::share::kept_entries(&acct.provider, &home, share);
+    if !kept.is_empty() {
+        ui::hint(format!(
+            "The account has its own {}, which aas does not replace. To share it, move it out of {} and start the account again.",
+            kept.join(", "),
+            home.display()
+        ));
+    }
     Ok(())
 }
 
