@@ -5,6 +5,11 @@ All notable user-facing changes are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.2.14] - 2026-12-27
+
+These fixes were tested with made-up logins and, on macOS, a stand-in for the Keychain. Changes to a
+real Keychain and renewals of real logins have not been tested yet.
+
 ### Fixed
 
 - On macOS with `AAS_NO_KEYCHAIN=1`, Claude Code still keeps its own Keychain item for each profile
@@ -28,8 +33,8 @@ All notable user-facing changes are recorded here. The format follows
   the reading from before the reset, which showed `—` and `reset; not measured since`. Antigravity
   is read in the background, so there the first run still shows this and a later one the new usage.
 - On Windows, Ctrl+C while aas renews a Claude or Grok login no longer loses the login: aas stores
-  the renewed one first and then stops, as on macOS and Linux. Closing the window waits too, but
-  Windows ends aas after a few seconds.
+  the renewed one first and then stops, as on macOS and Linux. Closing the window should do the
+  same, but that is not tested, and Windows ends aas after a few seconds.
 - The Windows installer adds its folder to the user PATH without changing the rest of it. It replaced
   entries such as `%USERPROFILE%\bin` with the folder they meant at that moment.
 - When the installers stop because the GitHub CLI is missing, too old or not signed in, they say
@@ -797,7 +802,8 @@ All notable user-facing changes are recorded here. The format follows
 - Hardened account storage, provider adapters, proxy authentication, retries, installers, and
   portable app packaging.
 
-[Unreleased]: https://github.com/Open330/aas/compare/v0.2.13...HEAD
+[Unreleased]: https://github.com/Open330/aas/compare/v0.2.14...HEAD
+[0.2.14]: https://github.com/Open330/aas/compare/v0.2.13...v0.2.14
 [0.2.13]: https://github.com/Open330/aas/compare/v0.2.12...v0.2.13
 [0.2.12]: https://github.com/Open330/aas/compare/v0.2.11...v0.2.12
 [0.2.11]: https://github.com/Open330/aas/compare/v0.2.10...v0.2.11
