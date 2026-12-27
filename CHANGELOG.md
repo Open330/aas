@@ -5,6 +5,12 @@ All notable user-facing changes are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.2.15] - 2026-12-27
+
+Sharing on Windows was tried with a real Codex on one Windows PC with developer mode on. Not tested
+yet with real tools: Claude Code and Grok, a PC without developer mode (aas then uses hard links for
+files), and Codex not asking again about trusted hooks.
+
 ### Fixed
 
 - `aas usage` asks for the usage again once a limit has been reset. For up to ten minutes it repeated
@@ -814,7 +820,8 @@ real Keychain and renewals of real logins have not been tested yet.
 - Hardened account storage, provider adapters, proxy authentication, retries, installers, and
   portable app packaging.
 
-[Unreleased]: https://github.com/Open330/aas/compare/v0.2.14...HEAD
+[Unreleased]: https://github.com/Open330/aas/compare/v0.2.15...HEAD
+[0.2.15]: https://github.com/Open330/aas/compare/v0.2.14...v0.2.15
 [0.2.14]: https://github.com/Open330/aas/compare/v0.2.13...v0.2.14
 [0.2.13]: https://github.com/Open330/aas/compare/v0.2.12...v0.2.13
 [0.2.12]: https://github.com/Open330/aas/compare/v0.2.11...v0.2.12
