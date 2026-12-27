@@ -5,7 +5,9 @@
 //! binary via the `codex doctor --summary` trick (the profile home *is* that account's
 //! `CODEX_HOME`, so the tokens refresh in place).
 
-use crate::common::{http_client, now_ms, set_active, store_account_secret, value_display};
+use crate::common::{
+    http_client, now_ms, set_active, store_account_secret, usage_base, value_display,
+};
 use crate::RefreshOutcome;
 use aas_core::jwt::decode_jwt_claims;
 use aas_core::naming::profile_home;
@@ -276,12 +278,12 @@ impl NativeRefresh {
             },
             NativeRefresh::StillExpired => RefreshOutcome {
                 ok: false,
-                message: "access token is still expired after native Codex refresh; re-login may be required".into(),
+                message: "access token is still expired after native Codex refresh".into(),
                 needs_relogin: false,
             },
             NativeRefresh::MissingCredential => RefreshOutcome {
                 ok: false,
-                message: "no usable Codex credential; login required".into(),
+                message: "no usable Codex credential".into(),
                 needs_relogin: true,
             },
             NativeRefresh::Unverified => RefreshOutcome {
@@ -441,7 +443,10 @@ async fn attempt_codex_native_refresh(account: &str) -> NativeRefresh {
 async fn fetch_codex_usage(token: &str, account_id: Option<&str>, data: &Value) -> (Usage, bool) {
     let client = http_client();
     let mut req = client
-        .get("https://chatgpt.com/backend-api/wham/usage")
+        .get(format!(
+            "{}/backend-api/wham/usage",
+            usage_base("https://chatgpt.com")
+        ))
         .header("Authorization", format!("Bearer {token}"))
         .header("Accept", "application/json")
         .header("User-Agent", "codex-cli");
@@ -528,13 +533,20 @@ pub(crate) async fn usage(account: &str) -> Usage {
     if is_expired_at(&raw, now_ms()) {
         let name = aas_core::naming::shell_arg(account);
         return Usage::error("codex", format!(
-            "access token expired; run `aas refresh {name} --no-login` or `aas login codex {name} --device-auth`"
+            "access token expired. Renew it with `aas refresh {name}`; if that fails, sign in again \
+             (over SSH with --headless): aas login codex {name}"
         ));
     }
     let account_id = codex_account_id(&data);
-    fetch_codex_usage(&token, account_id.as_deref(), &data)
-        .await
-        .0
+    let (mut usage, _) = fetch_codex_usage(&token, account_id.as_deref(), &data).await;
+    // The token has not expired, so there is nothing to renew. A 403 can have other causes.
+    if let Some(error) = usage.error.as_mut().filter(|e| e.ends_with("HTTP 401")) {
+        error.push_str(&format!(
+            ". Sign in again (over SSH with --headless): aas login codex {}",
+            aas_core::naming::shell_arg(account)
+        ));
+    }
+    usage
 }
 
 pub(crate) async fn current_credential() -> Option<String> {
@@ -589,7 +601,18 @@ pub(crate) async fn is_expired(account: &str) -> bool {
 }
 
 pub(crate) async fn refresh(account: &str) -> RefreshOutcome {
-    attempt_codex_native_refresh(account).await.outcome()
+    let result = attempt_codex_native_refresh(account).await;
+    let offline = result == NativeRefresh::StillExpired;
+    let mut outcome = result.outcome();
+    if offline {
+        // Codex does not say why, so aas must not start a sign-in by itself.
+        outcome.message.push_str(&format!(
+            ". If this computer is online, sign in again (over SSH with --headless): aas login \
+             codex {}",
+            aas_core::naming::shell_arg(account)
+        ));
+    }
+    outcome
 }
 
 pub(crate) fn login_command() -> Option<Vec<String>> {

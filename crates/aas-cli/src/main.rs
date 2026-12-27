@@ -1493,8 +1493,13 @@ async fn cmd_refresh(
         ui::success(format!("{name}: {}", r.message));
         return Ok(());
     }
-    ui::error(format!("{name}: {}", r.message));
-    if r.needs_relogin && !no_login {
+    let sign_in = r.needs_relogin && !no_login;
+    let message = match r.message.split_once(". Sign in again: ") {
+        Some((reason, _)) if sign_in => reason, // which happens right below
+        _ => &r.message,
+    };
+    ui::error(format!("{name}: {message}"));
+    if sign_in {
         let account = store.get(&prov, &name)?;
         let system_home = account.and_then(|item| item.profile_type) == Some(ProfileType::System);
         let relogged =

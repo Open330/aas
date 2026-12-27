@@ -48,6 +48,9 @@ fn check_refresh(
 ) -> anyhow::Result<()> {
     if let Some(outcome) = outcome {
         if !outcome.ok {
+            if aas_providers::advises(&outcome.message) {
+                anyhow::bail!("Cannot run {account}: {}", outcome.message);
+            }
             anyhow::bail!(
                 "Cannot run {account}: {}. Run `aas refresh {} --no-login` to diagnose.",
                 outcome.message,

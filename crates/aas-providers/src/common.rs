@@ -26,6 +26,18 @@ pub(crate) fn http_client() -> reqwest::Client {
         .unwrap_or_default()
 }
 
+/// The server usage is read from. Only a debug build can be sent to one on this machine instead.
+pub(crate) fn usage_base(real: &str) -> String {
+    #[cfg(debug_assertions)]
+    if let Some(url) = std::env::var("AAS_TEST_USAGE_BASE").ok().filter(|url| {
+        reqwest::Url::parse(url)
+            .is_ok_and(|url| url.scheme() == "http" && url.host_str() == Some("127.0.0.1"))
+    }) {
+        return url;
+    }
+    real.into()
+}
+
 /// Milliseconds since the Unix epoch (asx `Date.now()`).
 pub(crate) fn now_ms() -> i64 {
     jiff::Timestamp::now().as_millisecond()
