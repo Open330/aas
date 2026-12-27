@@ -128,7 +128,13 @@ try {
   if (Test-Path $destination) {
     $backup = Join-Path $binDir (".$bin." + [guid]::NewGuid() + ".backup.exe")
     [System.IO.File]::Replace($stage, $destination, $backup, $true)
-    Remove-Item $backup -Force
+    # Windows does not delete a program that is running. Leave it, and remove it with any left
+    # by an earlier install the next time.
+    Get-ChildItem -LiteralPath $binDir -Force -Filter ".$bin.*.backup.exe" |
+      Remove-Item -Force -ErrorAction SilentlyContinue
+    if (Test-Path -LiteralPath $backup) {
+      Write-Host "An older $bin is still running. It keeps its version until it is started again."
+    }
   } else {
     [System.IO.File]::Move($stage, $destination)
   }

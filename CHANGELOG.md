@@ -10,6 +10,9 @@ All notable user-facing changes are recorded here. The format follows
 - `aas usage` asks for the usage again once a limit has been reset. For up to ten minutes it repeated
   the reading from before the reset, which showed `—` and `reset; not measured since`. Antigravity
   is read in the background, so there the first run still shows this and a later one the new usage.
+- On Windows, installing while aas is running no longer ends with `Access denied` before it has
+  added aas to the PATH. The running aas keeps its version until it is started again, and the next
+  install removes the old file.
 
 ## [0.2.14] - 2026-12-27
 
