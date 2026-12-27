@@ -322,7 +322,7 @@ fn is_shareable(provider: &str, name: &str) -> bool {
 /// asx `linkSharedState`: link shared state from the provider system home into `home`.
 /// `categories = None` shares every category; `Some([])` shares nothing; `Some(subset)` those.
 /// Best-effort — individual link failures are ignored. Mirrors shared-state.ts:118-148.
-/// Files need more on Windows; see [`crate::shared_file`].
+/// Files need more on Windows; see `shared_file.rs`.
 #[cfg(any(unix, windows))]
 pub fn link_shared_state(
     provider: &str,
