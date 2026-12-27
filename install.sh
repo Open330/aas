@@ -95,14 +95,38 @@ fi
 # authenticate the publisher. GitHub's signed provenance binds the archive digest to this exact
 # repository and release workflow. An explicit opt-out is available for constrained/offline hosts.
 if [ "${AAS_SKIP_ATTESTATION:-0}" != "1" ]; then
-  skip_hint="or check the SHA-256 checksum only: curl -fsSL https://raw.githubusercontent.com/open330/aas/main/install.sh | AAS_SKIP_ATTESTATION=1 sh"
-  have gh || die "GitHub CLI (gh) is required to verify who published the release. Install it from https://cli.github.com and sign in with: gh auth login; $skip_hint"
+  installer="curl -fsSL https://raw.githubusercontent.com/open330/aas/main/install.sh"
+  # What happened, the safest way on, and what the other way gives up, together on one screen.
+  stop_unverified() { # reason, then the commands that make the check possible
+    log ""
+    log "aas was not installed: $1"
+    log "The download is intact, but whether it really comes from the aas project was not checked."
+    log ""
+    log "Safest: let GitHub's signature prove it. $2"
+    log "    $3"
+    log "    $installer | sh"
+    log ""
+    log "Without that proof: this checks only that the download is intact. It would not notice"
+    log "a release that someone else had replaced."
+    log "    $installer | AAS_SKIP_ATTESTATION=1 sh"
+    exit 1
+  }
+  if ! have gh; then
+    if have brew; then
+      stop_unverified "the GitHub CLI (gh) is missing." "Install gh, sign in, and run this again:" \
+        "brew install gh && gh auth login"
+    fi
+    stop_unverified "the GitHub CLI (gh) is missing." \
+      "Install gh from https://cli.github.com, sign in, and run this again:" "gh auth login"
+  fi
   gh attestation verify "$tmp/$asset" \
     --repo "$REPO" \
     --signer-workflow "$SIGNER_WORKFLOW" \
     --deny-self-hosted-runners >/dev/null || {
-    gh auth status >/dev/null 2>&1 || die "gh is not signed in, so the release could not be verified. Sign in with: gh auth login; $skip_hint"
-    die "release attestation verification failed"
+    gh auth status >/dev/null 2>&1 ||
+      stop_unverified "the GitHub CLI (gh) is not signed in." "Sign in and run this again:" "gh auth login"
+    # Signed in, so this may be a release that is not ours: do not offer to skip the check.
+    die "aas was not installed: GitHub's signature for this release could not be confirmed. Try again later; if it keeps failing, report it at https://github.com/$REPO/issues"
   }
 fi
 

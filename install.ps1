@@ -32,6 +32,23 @@ $checksumUrl = if ($env:AAS_DOWNLOAD_BASE) {
   "https://github.com/$repo/releases/download/$version/$checksumAsset"
 }
 
+# What happened, the safest way on, and what the other way gives up, together on one screen.
+function Write-Unverified([string]$reason, [string]$how, [string[]]$commands) {
+  $installer = "irm https://raw.githubusercontent.com/open330/aas/main/install.ps1 | iex"
+  $lines = @(
+    "", "aas was not installed: $reason",
+    "The download is intact, but whether it really comes from the aas project was not checked.",
+    "", "Safest: let GitHub's signature prove it. $how"
+  )
+  $lines += (@($commands) + $installer) | ForEach-Object { "    $_" }
+  $lines += @(
+    "", "Without that proof: this checks only that the download is intact. It would not notice",
+    "a release that someone else had replaced.",
+    "    `$env:AAS_SKIP_ATTESTATION = '1'; $installer", ""
+  )
+  $lines | ForEach-Object { Write-Host $_ }
+}
+
 $binDir = if ($env:AAS_BIN_DIR) { $env:AAS_BIN_DIR } else { "$env:LOCALAPPDATA\Programs\aas" }
 New-Item -ItemType Directory -Force -Path $binDir | Out-Null
 
@@ -50,7 +67,12 @@ try {
 
   if ($env:AAS_SKIP_ATTESTATION -ne "1") {
     if (-not (Get-Command gh -ErrorAction SilentlyContinue)) {
-      throw "GitHub CLI (gh) is required to verify who published the release. Install it from https://cli.github.com and sign in with: gh auth login; or check the SHA-256 checksum only by first running: `$env:AAS_SKIP_ATTESTATION = '1'"
+      if (Get-Command winget -ErrorAction SilentlyContinue) {
+        Write-Unverified "the GitHub CLI (gh) is missing." "Install gh, open a new PowerShell window, sign in, and run this again:" @("winget install --id GitHub.cli", "gh auth login")
+      } else {
+        Write-Unverified "the GitHub CLI (gh) is missing." "Install gh from https://cli.github.com, open a new PowerShell window, sign in, and run this again:" @("gh auth login")
+      }
+      throw "aas was not installed: the GitHub CLI (gh) is missing"
     }
     & gh attestation verify $zip `
       --repo $repo `
@@ -60,9 +82,11 @@ try {
       # cmd hides the output: Windows PowerShell can turn redirected stderr into an error.
       & cmd /c "gh auth status >nul 2>&1"
       if ($LASTEXITCODE -ne 0) {
-        throw "gh is not signed in, so the release could not be verified. Sign in with: gh auth login; or check the SHA-256 checksum only by first running: `$env:AAS_SKIP_ATTESTATION = '1'"
+        Write-Unverified "the GitHub CLI (gh) is not signed in." "Sign in and run this again:" @("gh auth login")
+        throw "aas was not installed: the GitHub CLI (gh) is not signed in"
       }
-      throw "release attestation verification failed"
+      # Signed in, so this may be a release that is not ours: do not offer to skip the check.
+      throw "aas was not installed: GitHub's signature for this release could not be confirmed. Try again later; if it keeps failing, report it at https://github.com/$repo/issues"
     }
   }
 

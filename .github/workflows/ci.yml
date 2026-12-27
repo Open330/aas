@@ -80,6 +80,9 @@ jobs:
       - name: Parse POSIX installers
         if: runner.os != 'Windows'
         run: sh -n install.sh apps/aas-bar/build-app.sh
+      - name: Check what the installer says when the publisher cannot be checked
+        if: runner.os != 'Windows'
+        run: sh tests/install-guidance.sh
       - name: Lint GitHub workflows
         if: runner.os != 'Windows'
         run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
@@ -127,3 +130,9 @@ jobs:
       - name: Check that the installer keeps the user PATH (PowerShell 7)
         if: runner.os == 'Windows'
         run: pwsh -NoProfile -File tests/install-user-path.ps1
+      - name: Check what the installer says when the publisher cannot be checked (Windows PowerShell)
+        if: runner.os == 'Windows'
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File tests/install-guidance.ps1
+      - name: Check what the installer says when the publisher cannot be checked (PowerShell 7)
+        if: runner.os == 'Windows'
+        run: pwsh -NoProfile -File tests/install-guidance.ps1
