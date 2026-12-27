@@ -73,8 +73,8 @@ irm https://raw.githubusercontent.com/open330/aas/main/install.ps1 | iex
 The installers fetch the latest published GitHub Release, verify its SHA-256 checksum and GitHub
 build-provenance attestation against this repository's release workflow, then run the downloaded
 binary before replacing an existing installation. Constrained/offline hosts may explicitly set
-`AAS_SKIP_ATTESTATION=1`, which gives up publisher authentication and retains checksum-only
-integrity verification.
+`AAS_SKIP_ATTESTATION=1`. The checksum then still shows that the download is intact, but nothing
+shows that it came from this project: it would not notice a release that someone else had replaced.
 
 From source:
 
