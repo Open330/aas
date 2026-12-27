@@ -28,7 +28,7 @@ type PendingUsage = (
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum UsageCacheMode {
-    /// Reuse a successful result for ten minutes.
+    /// Reuse a successful result for ten minutes, or until a window it measured is reset.
     #[default]
     PreferCache,
     /// Request live data, while still honoring rate-limit gates and coalescing simultaneous calls.
@@ -89,6 +89,11 @@ fn backoff_message(until_ms: i64) -> String {
 /// says nothing about age, so it does not pass either.
 fn is_dated(fetched_at_ms: i64, now: i64) -> bool {
     !(0..=DEFAULT_MAX_AGE_MS).contains(&now.saturating_sub(fetched_at_ms))
+}
+
+/// Whether a reading can answer without asking the provider again.
+fn is_current(entry: &CacheEntry, now: i64) -> bool {
+    entry.is_fresh(now, DEFAULT_MAX_AGE_MS) && !entry.window_ended(now)
 }
 
 /// The note that dates a snapshot shown in place of a live reading.
@@ -326,7 +331,7 @@ async fn fetch_account(provider: Provider, account: &str, mode: UsageCacheMode) 
 
     if mode == UsageCacheMode::PreferCache {
         if let Some(entry) = usage_cache::get(&key) {
-            if entry.is_fresh(requested_at_ms, DEFAULT_MAX_AGE_MS) {
+            if is_current(&entry, requested_at_ms) {
                 return from_cache(entry, None);
             }
             if provider.slow_usage() && entry.is_fresh(requested_at_ms, STALE_MAX_AGE_MS) {
@@ -374,7 +379,7 @@ async fn fetch_account(provider: Provider, account: &str, mode: UsageCacheMode) 
     // a result newer than their own start time, coalescing simultaneous manual refreshes.
     if let Some(entry) = usage_cache::get(&key) {
         if entry.fetched_at_ms >= requested_at_ms
-            || (mode == UsageCacheMode::PreferCache && entry.is_fresh(now_ms(), DEFAULT_MAX_AGE_MS))
+            || (mode == UsageCacheMode::PreferCache && is_current(&entry, now_ms()))
         {
             return from_cache(entry, None);
         }

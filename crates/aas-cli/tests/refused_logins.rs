@@ -11,6 +11,11 @@ use std::process::{Command, Output, Stdio};
 
 const FAR: i64 = 4_000_000_000;
 
+fn now_ms() -> i64 {
+    let since = std::time::UNIX_EPOCH.elapsed().unwrap();
+    since.as_millis() as i64
+}
+
 fn jwt(expires: i64) -> String {
     use base64::Engine;
     let claims = json!({ "exp": expires, "new": expires == FAR }).to_string();
@@ -65,6 +70,20 @@ fn serve(mut stream: TcpStream, dir: &Path, url: &str) {
             "200 OK",
             json!({"five_hour":{"utilization":5},
                 "rate_limit":{"primary_window":{"used_percent":5,"window_minutes":300}}}),
+        )
+    } else if request.contains("bearer resetting") {
+        // The first reading is of a window about to end, every later one of the next window.
+        // The account's profile is asked for as well, before the usage.
+        let usage = request.starts_with("get /api/oauth/usage");
+        let first = usage && std::fs::File::create_new(dir.join("read")).is_ok();
+        let (used, left) = if first { (90, 4_000) } else { (5, 18_000_000) };
+        let reset = now_ms() + left;
+        if first {
+            std::fs::write(dir.join("reset"), reset.to_string()).unwrap();
+        }
+        (
+            "200 OK",
+            json!({"five_hour":{"utilization":used,"resets_at":reset}}),
         )
     } else if request.contains("bearer replaced") {
         let next: &[&str] = if request.contains("replaced-by-none") {
@@ -322,6 +341,29 @@ fn an_agy_reading_of_the_login_before_is_not_kept_for_the_new_one() {
 fn an_agy_reading_that_renews_its_own_login_is_kept() {
     let renew = format!("printf '%s' '{}' > \"$login\"", agy("renewed", "r-first"));
     assert_eq!(agy_usage(&renew), (vec![90.0, 90.0], 1));
+}
+
+#[test]
+fn a_reading_is_replaced_once_its_window_has_been_reset() {
+    let f = Fixture::new();
+    f.import("claude", &claude("resetting", FAR));
+    let read = || {
+        let output = f.aas(&["usage", "--json"]);
+        let usage: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let account = &usage["accounts"][0];
+        let used = account["meters"][0]["usedPct"].as_f64();
+        (used, account["cached"].as_bool().unwrap())
+    };
+    assert_eq!(read(), (Some(90.0), false));
+    let reset: i64 = std::fs::read_to_string(f.dir.join("reset"))
+        .unwrap()
+        .parse()
+        .unwrap();
+    let left = reset - now_ms();
+    std::thread::sleep(std::time::Duration::from_millis(left.max(0) as u64 + 50));
+    assert_eq!(read(), (Some(5.0), false));
+    // The new window's reading is kept as usual.
+    assert_eq!(read(), (Some(5.0), true));
 }
 
 #[test]
