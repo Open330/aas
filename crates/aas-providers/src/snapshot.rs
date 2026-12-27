@@ -240,7 +240,15 @@ fn after_failed_refresh(refresh_failure: &str, provider_error: &str) -> String {
                 provider_error.trim_end_matches('.')
             )
         }
-        None => format!("{refresh_failure}; {provider_error}"),
+        // The renewal may only be failing for now, and then the login is still good.
+        None => format!(
+            "{refresh_failure}; {}",
+            provider_error.replacen(
+                ". Sign in again: ",
+                ". Try again later; if it keeps failing, sign in again: ",
+                1
+            )
+        ),
     }
 }
 
@@ -702,7 +710,8 @@ mod tests {
         assert!(!permits_stale_fallback(&own));
         assert_eq!(
             after_failed_refresh("refresh failed (HTTP 500: )", rejected),
-            format!("refresh failed (HTTP 500: ); {rejected}")
+            "refresh failed (HTTP 500: ); token expired or invalid (HTTP 401). Try again later; \
+             if it keeps failing, sign in again: aas login claude work"
         );
         assert!(
             after_failed_refresh("To use it: aas load claude work", "network error.")

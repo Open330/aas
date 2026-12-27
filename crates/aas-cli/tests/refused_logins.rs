@@ -36,7 +36,24 @@ fn serve(mut stream: TcpStream) {
             _ => return,
         }
     }
-    let request = String::from_utf8_lossy(&request).to_lowercase();
+    let end = request
+        .windows(4)
+        .position(|end| end == b"\r\n\r\n")
+        .unwrap()
+        + 4;
+    let head = String::from_utf8_lossy(&request[..end]).to_lowercase();
+    let length = head
+        .lines()
+        .find_map(|line| line.strip_prefix("content-length:")?.trim().parse().ok())
+        .unwrap_or(0usize);
+    // Closing with a part unread would reset the connection.
+    while request.len() < end + length {
+        match stream.read(&mut part) {
+            Ok(read) if read > 0 => request.extend_from_slice(&part[..read]),
+            _ => return,
+        }
+    }
+    let request = head;
     let known = ["bearer new".to_string(), format!("bearer {}", jwt(FAR))]
         .iter()
         .any(|token| request.contains(&token.to_lowercase()));

@@ -53,6 +53,25 @@ pub struct RefreshOutcome {
     pub needs_relogin: bool,
 }
 
+/// Where `end` first occurs outside a quoted argument, such as an account name with a space.
+fn find_unquoted(command: &str, end: &str) -> Option<usize> {
+    let (mut quote, mut escaped) = (None, false);
+    command.char_indices().find_map(|(at, c)| {
+        if std::mem::take(&mut escaped) {
+            return None;
+        }
+        match quote {
+            Some(open) if c == open => quote = None,
+            None if command[at..].starts_with(end) => return Some(at),
+            None if c == '\'' || c == '"' => quote = Some(c),
+            // A shell keeps a backslash between single quotes as it is.
+            None | Some('"') => escaped = c == '\\',
+            Some(_) => {}
+        }
+        None
+    })
+}
+
 /// The aas commands a message tells the user to run: after a colon up to the end of the sentence, or
 /// in backquotes.
 pub fn advised_commands(message: &str) -> Vec<&str> {
@@ -61,9 +80,9 @@ pub fn advised_commands(message: &str) -> Vec<&str> {
     while let Some(at) = rest.find("aas ") {
         let (before, command) = rest.split_at(at);
         let end = if before.ends_with('`') {
-            command.find('`')
+            find_unquoted(command, "`")
         } else if before.ends_with(": ") {
-            command.find(". ").or(Some(command.len()))
+            find_unquoted(command, ". ").or(Some(command.len()))
         } else {
             None
         };
@@ -650,6 +669,32 @@ impl Provider {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn advised_commands_keep_quoted_names_whole() {
+        for name in [
+            "work",
+            "A. Work",
+            "a`b",
+            "it's. mine",
+            "say \"hi\". ok",
+            "x\\. y",
+            "a aas b",
+        ] {
+            let name = aas_core::naming::shell_arg(name);
+            let refresh = format!("aas refresh {name}");
+            let login = format!("aas login codex {name}");
+            let message = format!("expired. Renew it with `{refresh}`; or sign in again: {login}");
+            assert_eq!(advised_commands(&message), [&refresh, &login]);
+            assert_eq!(
+                advised_commands(&format!("{message}. Then go on.")),
+                [&refresh, &login]
+            );
+            assert!(advises(&message));
+        }
+        assert!(!advises("the aas login failed; aas could not refresh it"));
+        assert!(!advises("Renew it with `aas refresh work`"));
+    }
 
     #[test]
     fn adapter_resolution_and_aliases() {
