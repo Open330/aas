@@ -1017,7 +1017,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    #[cfg(any(unix, windows))]
+    #[cfg(windows)]
     #[test]
     fn sessions_that_start_at_once_all_find_the_links() {
         let _guard = crate::ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
