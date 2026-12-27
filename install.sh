@@ -125,9 +125,10 @@ if [ "${AAS_SKIP_ATTESTATION:-0}" != "1" ]; then
     stop_unverified "the GitHub CLI (gh) is missing." \
       "Install gh from https://cli.github.com, sign in, then run this again:" "gh auth login"
   fi
-  gh attestation --help >/dev/null 2>&1 ||
-    stop_unverified "this GitHub CLI (gh) is too old to check it." \
-      "Update gh from https://cli.github.com, sign in, then run this again:" "gh auth login"
+  case "$(gh attestation --help 2>&1 || true)" in
+    *"unknown command"*) stop_unverified "this GitHub CLI (gh) is too old to check it." \
+      "Update gh from https://cli.github.com, sign in, then run this again:" "gh auth login" ;;
+  esac
   verified=0
   gh attestation verify "$tmp/$asset" \
     --repo "$REPO" \

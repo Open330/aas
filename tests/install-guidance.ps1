@@ -15,14 +15,15 @@ function Invoke-WebRequest([Uri]$Uri, [string]$OutFile, [switch]$UseBasicParsing
 
 $failed = 0
 try {
-  foreach ($name in "files", "winget", "unsigned", "refused", "old", "signed") {
+  foreach ($name in "files", "winget", "unsigned", "refused", "old", "broken", "signed") {
     New-Item -ItemType Directory -Path (Join-Path $work $name) | Out-Null
   }
   Set-Content (Join-Path $work "winget\winget.cmd") "@exit /b 0"
   # gh returns 4 without a login, and 1 for any other failure. `auth` fails without a network too.
   Set-Content (Join-Path $work "unsigned\gh.cmd") "@if `"%2`"==`"--help`" (exit /b 0) else (exit /b 4)"
   Set-Content (Join-Path $work "refused\gh.cmd") "@if `"%2`"==`"--help`" (exit /b 0) else (exit /b 1)"
-  Set-Content (Join-Path $work "old\gh.cmd") "@exit /b 1"
+  Set-Content (Join-Path $work "old\gh.cmd") "@echo unknown command attestation 1>&2`r`n@exit /b 1"
+  Set-Content (Join-Path $work "broken\gh.cmd") "@exit /b 1"
   Set-Content (Join-Path $work "signed\gh.cmd") "@if not `"%2`"==`"--help`" echo %*>`"$work\asked`"`r`n@exit /b 0"
   # The check comes before the archive is opened, so anything will do.
   $zip = Join-Path $work "files\aas-x86_64-pc-windows-msvc.zip"
@@ -38,6 +39,7 @@ try {
     @("without gh, with winget", "winget", $true, "    winget install --id GitHub.cli"),
     @("gh is not signed in", "unsigned", $true, "aas was not installed or changed: the GitHub CLI (gh) is not signed in."),
     @("gh is too old", "old", $true, "too old to check it"),
+    @("gh cannot start", "broken", $false, "could not be confirmed"),
     @("the signature is refused", "refused", $false, "could not be confirmed")
   )
   foreach ($case in $cases) {

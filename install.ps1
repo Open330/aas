@@ -44,7 +44,7 @@ function Write-Unverified([string]$reason, [string]$how, [string[]]$commands) {
   $lines += @(
     "", "To install without that proof (less safe): only an incomplete or damaged download would be",
     "noticed, not a release that someone else had replaced.",
-    "    `$env:AAS_SKIP_ATTESTATION = '1'; $installer; `$env:AAS_SKIP_ATTESTATION = `$null", ""
+    "    `$env:AAS_SKIP_ATTESTATION = '1'; try { $installer } finally { `$env:AAS_SKIP_ATTESTATION = `$null }", ""
   )
   if ("$env:AAS_VERSION$env:AAS_BIN_DIR$env:AAS_DOWNLOAD_BASE") {
     $lines += "In a new window, set AAS_VERSION, AAS_BIN_DIR and AAS_DOWNLOAD_BASE again if you used them.", ""
@@ -77,9 +77,8 @@ try {
       }
       throw "aas was not installed: the GitHub CLI (gh) is missing"
     }
-    # cmd hides the output: Windows PowerShell can turn redirected stderr into an error.
-    & cmd /c "gh attestation --help >nul 2>&1"
-    if ($LASTEXITCODE -ne 0) {
+    # cmd joins the output: Windows PowerShell can turn redirected stderr into an error.
+    if ((& cmd /c "gh attestation --help 2>&1" | Out-String).Contains("unknown command")) {
       Write-Unverified "this GitHub CLI (gh) is too old to check it." "Update gh from https://cli.github.com, sign in, then run this again:" @("gh auth login")
       throw "aas was not installed: the GitHub CLI (gh) is too old"
     }
