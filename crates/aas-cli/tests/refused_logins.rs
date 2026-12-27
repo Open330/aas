@@ -267,6 +267,63 @@ fn a_login_removed_while_its_usage_is_read_leaves_nothing() {
     assert!(!cache.contains("my work"), "{cache}");
 }
 
+fn agy(access: &str, refresh: &str) -> String {
+    json!({"token":{"access_token":access,"refresh_token":refresh},"auth_method":"consumer"})
+        .to_string()
+}
+
+/// agy reads its login from the profile and renews it there, so a changed file alone does not say
+/// that the login was replaced. Returns the percentages shown and how often agy was asked.
+fn agy_usage(during_the_reading: &str) -> (Vec<f64>, usize) {
+    let f = Fixture::new();
+    f.import("agy", &agy("first", "r-first"));
+    f.program(
+        "agy",
+        &format!(
+            "login=$HOME/.gemini/antigravity-cli/antigravity-oauth-token\n\
+             echo >> '{runs}'\n\
+             left=0.95\n\
+             if grep -q r-first \"$login\"; then\n\
+             left=0.1\n\
+             {during_the_reading}\n\
+             fi\n\
+             printf '{{\"command\":{{\"data\":{{\"groups\":[{{\"buckets\":[{{\"window\":\"5h\",\
+             \"remaining_fraction\":%s}}]}}]}}}}}}' $left",
+            runs = f.dir.join("runs").display()
+        ),
+    );
+    let used = |args: &[&str]| {
+        let output = f.aas(args);
+        let usage: Value = serde_json::from_slice(&output.stdout).unwrap();
+        usage["accounts"][0]["meters"][0]["usedPct"]
+            .as_f64()
+            .unwrap_or_else(|| panic!("{usage}"))
+            .round()
+    };
+    let shown = vec![
+        used(&["usage", "--json", "--fresh"]),
+        used(&["usage", "--json"]),
+    ];
+    let runs = std::fs::read_to_string(f.dir.join("runs")).unwrap();
+    (shown, runs.lines().count())
+}
+
+#[test]
+fn an_agy_reading_of_the_login_before_is_not_kept_for_the_new_one() {
+    let sign_in = format!(
+        "HOME=\"$AAS_REAL_HOME\" AAS_AGY_TOKEN_JSON='{}' '{}' login agy 'my work' >&2 || exit 1",
+        agy("second", "r-second"),
+        env!("CARGO_BIN_EXE_aas")
+    );
+    assert_eq!(agy_usage(&sign_in), (vec![5.0, 5.0], 2));
+}
+
+#[test]
+fn an_agy_reading_that_renews_its_own_login_is_kept() {
+    let renew = format!("printf '%s' '{}' > \"$login\"", agy("renewed", "r-first"));
+    assert_eq!(agy_usage(&renew), (vec![90.0, 90.0], 1));
+}
+
 #[test]
 fn a_session_that_cannot_start_says_how_to_sign_in() {
     for (provider, credential) in [("claude", claude("old", 1)), ("codex", codex(1, "r-dead"))] {
