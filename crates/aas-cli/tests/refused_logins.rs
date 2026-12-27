@@ -6,7 +6,7 @@ use serde_json::{json, Value};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::os::unix::fs::PermissionsExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
 const FAR: i64 = 4_000_000_000;
@@ -26,8 +26,9 @@ fn claude(token: &str, expires: i64) -> String {
     .to_string()
 }
 
-/// Takes only the logins made here: refuses every other one, and every renewal.
-fn serve(mut stream: TcpStream) {
+/// Takes only the logins made here: refuses every other one, and every renewal. The answer to
+/// `replaced` comes after the account has got another login.
+fn serve(mut stream: TcpStream, dir: &Path, url: &str) {
     let mut request = Vec::new();
     let mut part = [0; 4096];
     while !request.windows(4).any(|end| end == b"\r\n\r\n") {
@@ -65,6 +66,15 @@ fn serve(mut stream: TcpStream) {
             json!({"five_hour":{"utilization":5},
                 "rate_limit":{"primary_window":{"used_percent":5,"window_minutes":300}}}),
         )
+    } else if request.contains("bearer replaced") {
+        let next: &[&str] = if request.contains("replaced-by-none") {
+            &["remove", "my work"]
+        } else {
+            &["login", "claude", "my work"]
+        };
+        let output = aas(dir, url, next);
+        assert!(output.status.success(), "{output:?}");
+        ("429 Too Many Requests", json!({"error":"limited"}))
     } else {
         ("401 Unauthorized", json!({"error":"refused"}))
     };
@@ -75,6 +85,28 @@ fn serve(mut stream: TcpStream) {
          anthropic-ratelimit-unified-5h-utilization: 0.05\r\nConnection: close\r\n\r\n{body}",
         body.len()
     );
+}
+
+fn aas(dir: &Path, url: &str, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_aas"))
+        .args(args)
+        .env_clear()
+        .env(
+            "PATH",
+            format!("{}:/usr/bin:/bin", dir.join("bin").display()),
+        )
+        .env("HOME", dir.join("home"))
+        .env("TMPDIR", dir)
+        .env("AAS_CONFIG_DIR", dir.join("aas"))
+        .env("AAS_NO_KEYCHAIN", "1")
+        .env("AAS_TEST_CLAUDE_TOKEN_URL", format!("{url}/token"))
+        .env("AAS_TEST_USAGE_BASE", url)
+        .env("AAS_CLAUDE_CODE_OAUTH_TOKEN", "new")
+        // Nothing else may reach the network.
+        .env("HTTPS_PROXY", "http://127.0.0.1:9")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap()
 }
 
 struct Fixture {
@@ -88,9 +120,11 @@ impl Fixture {
         std::fs::create_dir_all(dir.join("home")).unwrap();
         let server = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", server.local_addr().unwrap());
+        let at = (dir.clone(), url.clone());
         std::thread::spawn(move || {
             for stream in server.incoming().flatten() {
-                std::thread::spawn(move || serve(stream));
+                let (dir, url) = at.clone();
+                std::thread::spawn(move || serve(stream, &dir, &url));
             }
         });
         let f = Self { dir, url };
@@ -123,25 +157,7 @@ impl Fixture {
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
     }
     fn aas(&self, args: &[&str]) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_aas"))
-            .args(args)
-            .env_clear()
-            .env(
-                "PATH",
-                format!("{}:/usr/bin:/bin", self.dir.join("bin").display()),
-            )
-            .env("HOME", self.dir.join("home"))
-            .env("TMPDIR", &self.dir)
-            .env("AAS_CONFIG_DIR", self.dir.join("aas"))
-            .env("AAS_NO_KEYCHAIN", "1")
-            .env("AAS_TEST_CLAUDE_TOKEN_URL", format!("{}/token", self.url))
-            .env("AAS_TEST_USAGE_BASE", &self.url)
-            .env("AAS_CLAUDE_CODE_OAUTH_TOKEN", "new")
-            // Nothing else may reach the network.
-            .env("HTTPS_PROXY", "http://127.0.0.1:9")
-            .stdin(Stdio::null())
-            .output()
-            .unwrap()
+        aas(&self.dir, &self.url, args)
     }
     fn import(&self, provider: &str, credential: &str) {
         let bundle = self.dir.join("bundle.json");
@@ -222,6 +238,33 @@ fn an_expired_codex_login_is_renewed_first_and_a_failure_says_what_is_left() {
         }
         assert_eq!(f.error(), None);
     }
+}
+
+#[test]
+fn a_reading_of_the_login_before_is_not_kept_for_the_new_one() {
+    let f = Fixture::new();
+    f.import("claude", &claude("replaced", FAR));
+    assert_eq!(f.error(), None);
+    let output = f.aas(&["usage", "--json"]);
+    let usage: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let account = &usage["accounts"][0];
+    assert!(
+        account["error"].is_null() && account["meters"][0].is_object(),
+        "{usage}"
+    );
+}
+
+#[test]
+fn a_login_removed_while_its_usage_is_read_leaves_nothing() {
+    let f = Fixture::new();
+    f.import("claude", &claude("replaced-by-none", FAR));
+    let error = f.error().unwrap();
+    assert!(
+        error.contains("changed while its usage was being read"),
+        "{error}"
+    );
+    let cache = std::fs::read_to_string(f.dir.join("aas/usage-cache.json")).unwrap_or_default();
+    assert!(!cache.contains("my work"), "{cache}");
 }
 
 #[test]
