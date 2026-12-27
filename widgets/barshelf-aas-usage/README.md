@@ -53,8 +53,8 @@ with AAS itself.
 ## Refresh behavior
 
 Usage is considered for refresh only while the BarShelf popup is open and this
-widget is visible. A successful result remains fresh for 10 minutes. The
-manifest's `popupOnly` policy explicitly disables interval polling, background
+widget is visible. A successful result remains fresh for 10 minutes, or until a
+limit it measured is reset. The manifest's `popupOnly` policy explicitly disables interval polling, background
 execution, file watchers, deadline/wake refreshes, and event triggers. AAS also
 shares its own 10-minute success cache and per-account fetch locks across
 terminal and widget callers.

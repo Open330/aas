@@ -73,10 +73,14 @@ fn serve(mut stream: TcpStream, dir: &Path, url: &str) {
         )
     } else if request.contains("bearer resetting") {
         // The first reading is of a window about to end, every later one of the next window.
-        let first = std::fs::File::create_new(dir.join("read")).is_ok();
-        let (used, left) = if first { (90, 2_000) } else { (5, 18_000_000) };
+        // The account's profile is asked for as well, before the usage.
+        let usage = request.starts_with("get /api/oauth/usage");
+        let first = usage && std::fs::File::create_new(dir.join("read")).is_ok();
+        let (used, left) = if first { (90, 4_000) } else { (5, 18_000_000) };
         let reset = now_ms() + left;
-        std::fs::write(dir.join("reset"), reset.to_string()).unwrap();
+        if first {
+            std::fs::write(dir.join("reset"), reset.to_string()).unwrap();
+        }
         (
             "200 OK",
             json!({"five_hour":{"utilization":used,"resets_at":reset}}),

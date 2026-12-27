@@ -217,7 +217,7 @@ fn usage_reset_cells(u: &Usage, uncertain: bool) -> (String, String) {
     for m in &u.meters {
         // A cached meter whose reset already passed measured an earlier window: show it as
         // unknown (no number, no colour), not as the current window's usage. The Reset column
-        // does not promise that a rerun helps: the provider could not be asked just now.
+        // does not promise that a rerun helps: the provider may still refuse to answer.
         if m.reset_ms.is_some_and(|reset| reset <= now) {
             usage_lines.push(format!("{:<3}{}    —", m.label, render_bar_plain(0.0, 8)));
             reset_lines.push("reset; not measured since".to_string());

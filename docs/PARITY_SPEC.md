@@ -275,8 +275,8 @@ to safe effort tiers. Live model catalogs are fetched once per proxy process.
   passphrases come from a no-echo terminal prompt or short-lived `AAS_VAULT_PASSPHRASE`.
 - Structured `Usage{headline,plan,meters[],notes,error}` returned by adapters; CLI renders
   table/bars and `usage --json` exposes the typed integration contract used by aas-bar/BarShelf.
-- Successful usage snapshots are shared across processes for 10 minutes; `--fresh` bypasses this
-  cache while still honoring persistent 429 backoff, except that a long-lived Claude probe may repeat
+- Successful usage snapshots are shared across processes for 10 minutes, or until a limit they
+  measured is reset; `--fresh` bypasses this cache while still honoring persistent 429 backoff, except that a long-lived Claude probe may repeat
   hourly (each minute with `--fresh`). Per-account fetch/refresh locks coalesce
   concurrent callers, and JSON adds `cached`, `fetchedAtMs` and `uncertain` (an older reading that may no longer hold) provenance fields.
 - `shim install|uninstall|status` writes wrappers into `<config>/shims` that re-enter through
