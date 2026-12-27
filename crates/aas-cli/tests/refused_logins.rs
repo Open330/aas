@@ -378,3 +378,25 @@ fn a_session_that_cannot_start_says_how_to_sign_in() {
         assert!(f.follow(last_command(&text)).status.success(), "{text}");
     }
 }
+
+/// agy rewrites the native login whenever it renews its token; `list` and `usage` must still say
+/// which account it is, and only as long as it is that account's login.
+#[test]
+fn a_native_agy_login_that_was_renewed_is_still_marked() {
+    let f = Fixture::new();
+    f.import("agy", &agy("first", "r-first"));
+    f.program("agy", "exit 1");
+    let native = f.dir.join("home/.gemini/antigravity-cli");
+    std::fs::create_dir_all(&native).unwrap();
+    let marked = |login: String| {
+        std::fs::write(native.join("antigravity-oauth-token"), login).unwrap();
+        let shown = |args: &[&str]| String::from_utf8(f.aas(args).stdout).unwrap();
+        (
+            shown(&["list", "agy"]).contains("current in system"),
+            shown(&["usage", "agy"]).contains('◆'),
+        )
+    };
+    assert_eq!(marked(agy("first", "r-first")), (true, true));
+    assert_eq!(marked(agy("renewed", "r-first")), (true, true));
+    assert_eq!(marked(agy("other", "r-other")), (false, false));
+}
