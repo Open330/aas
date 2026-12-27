@@ -300,16 +300,20 @@ fn cached_failure(
     Some(fetched)
 }
 
-/// Whether a login is stored now, and its fingerprint, if it is no longer the one of `before`.
-fn changed_login(provider: Provider, account: &str, before: &str) -> Option<(bool, String)> {
-    // A slow provider's own CLI can renew its login on each reading, which is then a reading of it.
-    if provider.slow_usage() {
-        return None;
-    }
+/// The login stored now, or `Some(None)` if there is none, when it is no longer the one of `before`.
+fn changed_login(
+    provider: Provider,
+    account: &str,
+    before: Option<&str>,
+) -> Option<Option<String>> {
     // A store that cannot be read, such as a locked Keychain, says nothing about a change.
-    let raw = aas_core::secure_store::get_secret_result(provider.id(), account).ok()?;
-    let current = usage_cache::credential_fingerprint(raw.as_deref());
-    (current != before).then_some((raw.is_some(), current))
+    let current = aas_core::secure_store::get_secret_result(provider.id(), account).ok()?;
+    let same = match (before, current.as_deref()) {
+        // agy renews its login while it reads the usage, which is then a reading of that login.
+        (Some(before), Some(current)) => provider.same_credential(before, current),
+        (before, current) => before == current,
+    };
+    (!same).then_some(current)
 }
 
 async fn fetch_account(provider: Provider, account: &str, mode: UsageCacheMode) -> FetchedUsage {
@@ -401,8 +405,7 @@ async fn fetch_account(provider: Provider, account: &str, mode: UsageCacheMode) 
         .filter(|outcome| !outcome.ok)
         .map(|outcome| format!("credential refresh failed: {}", outcome.message));
 
-    let raw = aas_core::secure_store::get_secret(provider.id(), account);
-    let mut fingerprint = usage_cache::credential_fingerprint(raw.as_deref());
+    let mut raw = aas_core::secure_store::get_secret(provider.id(), account);
     let mut usage = if recheck_probe {
         let recheck = crate::claude::usage_recheck(account);
         if mode == UsageCacheMode::Refresh {
@@ -422,10 +425,10 @@ async fn fetch_account(provider: Provider, account: &str, mode: UsageCacheMode) 
     // The login was replaced or renewed meanwhile, so this says nothing about the one stored now.
     // Forget it, with the wait a 429 may have recorded, and ask once more.
     let mut asked_again = false;
-    while let Some((exists, current)) = changed_login(provider, account, &fingerprint) {
+    while let Some(current) = changed_login(provider, account, raw.as_deref()) {
         aas_core::backoff::clear(&key);
         let automatic = recheck_probe && mode == UsageCacheMode::PreferCache;
-        if !exists || asked_again || automatic {
+        if current.is_none() || asked_again || automatic {
             return FetchedUsage {
                 usage: Usage::error(
                     provider.id(),
@@ -438,7 +441,7 @@ async fn fetch_account(provider: Provider, account: &str, mode: UsageCacheMode) 
             };
         }
         asked_again = true;
-        fingerprint = current;
+        raw = current;
         refresh_failure = None;
         usage = provider.usage(account).await;
     }
@@ -469,7 +472,7 @@ async fn fetch_account(provider: Provider, account: &str, mode: UsageCacheMode) 
             &key,
             usage_cache::FailureEntry {
                 observed_at_ms: fetched_at_ms,
-                credential_fingerprint: fingerprint,
+                credential_fingerprint: usage_cache::credential_fingerprint(raw.as_deref()),
                 usage: usage.clone(),
             },
         );
