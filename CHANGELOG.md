@@ -12,8 +12,8 @@ All notable user-facing changes are recorded here. The format follows
   another login, therefore left sessions on the old login, and `aas remove` and `aas login` left a
   usable login in the Keychain. aas now updates, moves and deletes that item with the account, and
   says how to delete it when the Keychain is locked, also when a command such as
-  `aas exec` renews the login, even if
-  Ctrl+C ends aas there. It creates none for a profile without one.
+  `aas exec` renews the login, even if Ctrl+C ends aas there. It creates none for a profile without
+  one.
 - When Claude has renewed its own login outside aas, the copy aas stored can no longer be renewed.
   `aas refresh` then opened a new sign-in although a working login was there, and `aas usage` and
   `aas exec` only reported a revoked token. If that login has the account's email, they now give the
@@ -21,6 +21,8 @@ All notable user-facing changes are recorded here. The format follows
 - On Windows, Ctrl+C while aas renews a Claude or Grok login no longer loses the login: aas stores
   the renewed one first and then stops, as on macOS and Linux. Closing the window waits too, but
   Windows ends aas after a few seconds.
+- The Windows installer adds its folder to the user PATH without changing the rest of it. It replaced
+  entries such as `%USERPROFILE%\bin` with the folder they meant at that moment.
 - The installers say so when the GitHub CLI is installed but not signed in, which stopped the install
   with only `release attestation verification failed`. Both messages now give the next command, and
   the README says that `gh` must be signed in.

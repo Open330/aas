@@ -121,3 +121,9 @@ jobs:
             $errors | ForEach-Object { Write-Error $_.Message }
             exit 1
           }
+      - name: Check that the installer keeps the user PATH (Windows PowerShell)
+        if: runner.os == 'Windows'
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File tests/install-user-path.ps1
+      - name: Check that the installer keeps the user PATH (PowerShell 7)
+        if: runner.os == 'Windows'
+        run: pwsh -NoProfile -File tests/install-user-path.ps1

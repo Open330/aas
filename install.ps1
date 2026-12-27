@@ -103,7 +103,15 @@ try {
   }
   Write-Host "Installed $bin -> $binDir\$bin.exe"
 
-  $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
+  # Read and write the value as it is stored: [Environment] would replace entries such as
+  # %USERPROFILE%\bin with what they mean now, and store the value as one that cannot use them.
+  $environment = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey("Environment")
+  $userPath = [string]$environment.GetValue("Path", "", "DoNotExpandEnvironmentNames")
+  $pathKind = if ($environment.GetValueNames() -contains "Path") {
+    $environment.GetValueKind("Path")
+  } else {
+    [Microsoft.Win32.RegistryValueKind]::ExpandString
+  }
   $separator = [IO.Path]::PathSeparator
   $normalizedBinDir = [IO.Path]::GetFullPath($binDir).TrimEnd(
     [IO.Path]::DirectorySeparatorChar,
@@ -113,7 +121,7 @@ try {
   $alreadyPresent = $false
   foreach ($entry in $pathEntries) {
     try {
-      $normalizedEntry = [IO.Path]::GetFullPath($entry).TrimEnd(
+      $normalizedEntry = [IO.Path]::GetFullPath([Environment]::ExpandEnvironmentVariables($entry)).TrimEnd(
         [IO.Path]::DirectorySeparatorChar,
         [IO.Path]::AltDirectorySeparatorChar
       )
@@ -127,7 +135,9 @@ try {
   }
   if (-not $alreadyPresent) {
     $newUserPath = (@($pathEntries) + $binDir) -join $separator
-    [Environment]::SetEnvironmentVariable("Path", $newUserPath, "User")
+    $environment.SetValue("Path", $newUserPath, $pathKind)
+    # Removing a variable that does not exist tells Windows that the environment changed.
+    [Environment]::SetEnvironmentVariable("AAS_INSTALL_PATH_CHANGED", $null, "User")
     Write-Host "Added $binDir to your user PATH (restart your shell)."
   }
   & $destination --version
