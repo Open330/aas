@@ -25,6 +25,9 @@ function Invoke-WebRequest([Uri]$Uri, [string]$OutFile, [switch]$UseBasicParsing
 
 $before = Get-StoredPath
 $failed = 0
+$names = "AAS_DOWNLOAD_BASE", "AAS_SKIP_ATTESTATION", "AAS_BIN_DIR", "AAS_CONFIG_DIR", "AAS_PATH_TEST"
+$variables = @{}
+foreach ($name in $names) { $variables[$name] = [Environment]::GetEnvironmentVariable($name) }
 try {
   New-Item -ItemType Directory -Path $work, (Join-Path $work "files") | Out-Null
   Copy-Item "$env:SystemRoot\System32\curl.exe" (Join-Path $work "aas.exe")
@@ -37,11 +40,20 @@ try {
   $env:AAS_CONFIG_DIR = Join-Path $work "state"
   $env:AAS_PATH_TEST = $work
 
+  # Longer than any limit that Windows or .NET has for a variable.
+  $long = (1..1500 | ForEach-Object { "%USERPROFILE%\a-long-folder-name\$_" }) -join ";"
+
   $cases = @(
     @("adds its folder and keeps variables", "ExpandString|%USERPROFILE%\bin;C:\tools", "ExpandString|%USERPROFILE%\bin;C:\tools;$bin"),
     @("does not add it twice", "ExpandString|%USERPROFILE%\bin;$bin", "ExpandString|%USERPROFILE%\bin;$bin"),
     @("finds it behind a variable", "ExpandString|%AAS_PATH_TEST%\bin\;C:\tools", "ExpandString|%AAS_PATH_TEST%\bin\;C:\tools"),
     @("keeps the type of a plain value", "String|C:\tools", "String|C:\tools;$bin"),
+    @("finds it in another case", "String|$($bin.ToUpper())\;C:\tools", "String|$($bin.ToUpper())\;C:\tools"),
+    @("does not count a variable in a plain value", "String|%AAS_PATH_TEST%\bin", "String|%AAS_PATH_TEST%\bin;$bin"),
+    @("keeps a long PATH whole", "ExpandString|$long", "ExpandString|$long;$bin"),
+    @("fills an empty PATH", "ExpandString|", "ExpandString|$bin"),
+    @("fills an empty plain PATH", "String|", "String|$bin"),
+    @("fills a PATH of separators", "ExpandString|;;", "ExpandString|$bin"),
     @("creates a missing PATH", "(none)", "ExpandString|$bin")
   )
   foreach ($case in $cases) {
@@ -53,6 +65,9 @@ try {
   }
 } finally {
   Set-StoredPath $before
+  # Tells Windows that the PATH is back, as the installer told it about the change.
+  [Environment]::SetEnvironmentVariable("AAS_INSTALL_PATH_CHANGED", $null, "User")
+  foreach ($name in $names) { [Environment]::SetEnvironmentVariable($name, $variables[$name]) }
   Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue
 }
 if ((Get-StoredPath) -cne $before) { throw "the user PATH was not put back" }

@@ -121,7 +121,13 @@ try {
   $alreadyPresent = $false
   foreach ($entry in $pathEntries) {
     try {
-      $normalizedEntry = [IO.Path]::GetFullPath([Environment]::ExpandEnvironmentVariables($entry)).TrimEnd(
+      # Windows replaces variables only in a value of this type.
+      $folder = if ($pathKind -eq [Microsoft.Win32.RegistryValueKind]::ExpandString) {
+        [Environment]::ExpandEnvironmentVariables($entry)
+      } else {
+        $entry
+      }
+      $normalizedEntry = [IO.Path]::GetFullPath($folder).TrimEnd(
         [IO.Path]::DirectorySeparatorChar,
         [IO.Path]::AltDirectorySeparatorChar
       )
