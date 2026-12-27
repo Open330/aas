@@ -156,7 +156,10 @@ pub(crate) fn share(target: &Path, link: &Path, symlinks: bool) -> io::Result<()
     let aside = link.with_file_name(format!("{}{KEPT}{now}", file_name(link)?));
     std::fs::hard_link(link, &aside)?;
     if let Err(error) = join(target, link, symlinks, Some(&ours)) {
-        let _ = std::fs::remove_file(&aside);
+        // The link can be in place although this failed; then this copy is the only one.
+        if is_same(link, &aside) {
+            let _ = std::fs::remove_file(&aside);
+        }
         return Err(error);
     }
     eprintln!(

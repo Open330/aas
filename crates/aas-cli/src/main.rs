@@ -1356,6 +1356,12 @@ fn cmd_remove(store: &AccountStore, args: &[String]) -> anyhow::Result<()> {
     if cfg!(windows) && home.is_dir() {
         // A session that was killed may have left a change to a shared file only here.
         aas_core::share::link_shared_state(&prov, &home, false, acct.share.as_deref());
+        if aas_core::share::has_unshared_changes(&prov, &home) {
+            anyhow::bail!(
+                "{prov}/{name} was not removed: its folder has changes to shared files that the normal installation does not have, such as files named *.aas-kept-*. Move or delete them, then run this again: {}",
+                home.display()
+            );
+        }
     }
 
     let quarantine = secure_store::quarantine_secret(&prov, &name)?;

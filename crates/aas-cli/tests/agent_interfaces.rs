@@ -928,7 +928,24 @@ fn exec_shares_the_system_home_on_windows() {
         .unwrap();
     assert!(output.status.success(), "{output:?}");
     assert!(home.join("sessions").join("new.jsonl").exists());
-    std::fs::remove_dir_all(&home).unwrap();
+    let remove = || {
+        fixture
+            .command()
+            .env("CODEX_HOME", &native)
+            .args(["remove", "codex", "primary"])
+            .output()
+            .unwrap()
+    };
+    // A change that only the profile has goes with it only if the user says so.
+    let kept = home.join("config.toml.aas-kept-1");
+    std::fs::write(&kept, "kept").unwrap();
+    let output = remove();
+    assert!(!output.status.success(), "{output:?}");
+    assert!(kept.exists());
+    std::fs::remove_file(&kept).unwrap();
+    let output = remove();
+    assert!(output.status.success(), "{output:?}");
+    assert!(!home.exists());
     assert!(native.join("sessions").join("new.jsonl").exists());
     assert!(native.join("skills").join("mine").join("SKILL.md").exists());
     assert!(config.exists());
