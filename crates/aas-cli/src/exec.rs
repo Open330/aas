@@ -415,7 +415,7 @@ async fn is_current_system_profile(provider: &str, name: &str) -> bool {
     matches!((stored, live), (Some(s), Some(l)) if same_credential(provider, &s, &l))
 }
 
-fn same_credential(provider: &str, stored: &str, live: &str) -> bool {
+pub(crate) fn same_credential(provider: &str, stored: &str, live: &str) -> bool {
     match get_adapter(provider) {
         Some(adapter) => adapter.same_credential(stored, live),
         None => stored == live,

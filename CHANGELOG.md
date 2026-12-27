@@ -5,6 +5,11 @@ All notable user-facing changes are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- `aas list` and `aas usage` keep marking the Antigravity account that is current in the system after
+  `agy` has renewed its token. The mark used to disappear although it was still the same login.
+
 ## [0.2.15] - 2026-12-27
 
 Sharing on Windows was tried with a real Codex on one Windows PC with developer mode on. Not tested

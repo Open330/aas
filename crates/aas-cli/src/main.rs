@@ -540,7 +540,7 @@ async fn cmd_list(
             .map(|it| {
                 let live_cred = live.get(&it.provider).and_then(|c| c.clone());
                 let stored = secure_store::get_secret(&it.provider, &it.name);
-                let current = matches!((&stored, &live_cred), (Some(s), Some(l)) if s == l);
+                let current = matches!((&stored, &live_cred), (Some(s), Some(l)) if exec::same_credential(&it.provider, s, l));
                 UsageRow {
                     uncertain: it.uncertain,
                     provider: it.provider,
@@ -607,7 +607,8 @@ async fn cmd_list(
         let live_cred = live.get(p.id()).and_then(|c| c.clone());
         for a in &accts {
             let stored = secure_store::get_secret(p.id(), &a.name);
-            let current = matches!((&stored, &live_cred), (Some(s), Some(l)) if s == l);
+            let current =
+                matches!((&stored, &live_cred), (Some(s), Some(l)) if p.same_credential(s, l));
             let sharing = if current {
                 render::Sharing::CurrentInSystem
             } else if !can_show_sharing(p.id(), a.profile_type) {
