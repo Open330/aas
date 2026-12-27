@@ -1,4 +1,5 @@
-# Runs install.ps1 with a stand-in for aas.exe and checks what it does to the user PATH.
+# Runs install.ps1 with a stand-in for aas.exe and checks what it does to the user PATH, and that
+# it can replace an aas that is running.
 # It changes the PATH of the user who runs it and puts it back at the end.
 param([string]$Installer = (Join-Path $PSScriptRoot "..\install.ps1"))
 
@@ -63,7 +64,35 @@ try {
     $got = Get-StoredPath
     if ($got -ceq $want) { "ok   $name" } else { $failed++; "FAIL $name`n     want $want`n     got  $got" }
   }
+
+  # A running aas: the stand-in waits for an answer that this listener never gives.
+  $installed = Join-Path $bin "aas.exe"
+  $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
+  $listener.Start()
+  $running = Start-Process $installed "http://127.0.0.1:$($listener.LocalEndpoint.Port)/" -PassThru -WindowStyle Hidden
+  while (-not $listener.Pending()) {
+    if ($running.HasExited) { throw "the stand-in for a running aas has stopped" }
+    Start-Sleep -Milliseconds 100
+  }
+  Set-StoredPath "String|C:\tools"
+  $said = try { & $Installer *>&1 | Out-String } catch { "ended with: $_" }
+  $old = @(Get-ChildItem $bin -Force -Filter ".aas.*.backup.exe").Count
+  $got = "running=$(-not $running.HasExited) old=$old said=$($said -match 'still running') path=$(Get-StoredPath)"
+  $want = "running=True old=1 said=True path=String|C:\tools;$bin"
+  $name = "replaces an aas that is running"
+  if ($got -ceq $want) { "ok   $name" } else { $failed++; "FAIL $name`n     want $want`n     got  $got`n     $said" }
+
+  $running.Kill()
+  $running.WaitForExit()
+  $running = $null
+  $said = try { & $Installer *>&1 | Out-String } catch { "ended with: $_" }
+  $got = "files=$(@(Get-ChildItem $bin -Force).Name -join ',') said=$($said -match 'still running|ended with')"
+  $want = "files=aas.exe said=False"
+  $name = "removes the old one once it has stopped"
+  if ($got -ceq $want) { "ok   $name" } else { $failed++; "FAIL $name`n     want $want`n     got  $got`n     $said" }
 } finally {
+  if ($running) { $running.Kill(); $running.WaitForExit() }
+  if ($listener) { $listener.Stop() }
   Set-StoredPath $before
   # Tells Windows that the PATH is back, as the installer told it about the change.
   [Environment]::SetEnvironmentVariable("AAS_INSTALL_PATH_CHANGED", $null, "User")
