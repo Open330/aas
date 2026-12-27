@@ -266,15 +266,22 @@ fn usage_reset_cells(u: &Usage, uncertain: bool) -> (String, String) {
 
 /// Commands from the errors that the table had to break over several lines, to copy from below it.
 fn broken_commands(table: &str, rows: &[UsageRow]) -> Vec<String> {
-    rows.iter()
-        .flat_map(|row| {
-            let error = row.usage.error.as_deref().unwrap_or_default();
-            aas_providers::advised_commands(error)
-                .into_iter()
-                .filter(|command| !table.contains(command))
-                .map(|command| format!("{}:  {command}", row.name))
-        })
-        .collect()
+    let mut lines = Vec::new();
+    for row in rows {
+        let error = row.usage.error.as_deref().unwrap_or_default();
+        let commands = aas_providers::advised_commands(error);
+        if commands.iter().all(|command| table.contains(command)) {
+            continue;
+        }
+        // Give all of them, in order: the second is for when the first does not help.
+        for (nth, command) in commands.into_iter().enumerate() {
+            lines.push(match nth {
+                0 => format!("{}:  {command}", row.name),
+                _ => format!("  if that fails:  {command}"),
+            });
+        }
+    }
+    lines
 }
 
 pub fn render_usage_table(rows: &[UsageRow]) {
@@ -298,7 +305,7 @@ pub fn render_usage_table(rows: &[UsageRow]) {
     println!("{table}");
     let broken = broken_commands(&table, rows);
     if !broken.is_empty() {
-        println!("To fix these accounts:");
+        println!("Commands to copy:");
         for line in broken {
             println!("  {line}");
         }
@@ -379,6 +386,20 @@ mod tests {
         assert!(broken_commands(&format!("| {command} |"), &rows).is_empty());
         let broken = broken_commands("| aas login claude |\n| work --long-lived |", &rows);
         assert_eq!(broken, [format!("work:  {command}")]);
+
+        let mut rows = rows;
+        rows[0].usage.error = Some(
+            "expired. Renew it with `aas refresh work`; if that fails, sign in again: aas login \
+             codex work"
+                .into(),
+        );
+        assert_eq!(
+            broken_commands("aas refresh work | aas login |", &rows),
+            [
+                "work:  aas refresh work",
+                "  if that fails:  aas login codex work"
+            ]
+        );
     }
 
     #[test]
