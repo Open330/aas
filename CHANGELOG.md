@@ -16,6 +16,9 @@ All notable user-facing changes are recorded here. The format follows
   shared: `aas sharing <account>` lists it and says how to share it. `agy` accounts on Windows still
   share nothing.
 - On Windows, Codex no longer asks again about hooks that were already trusted.
+- On Windows, installing while aas is running no longer ends with `Access denied` before it has
+  added aas to the PATH. The running aas keeps its version until it is started again, and the next
+  install removes the old file.
 
 ## [0.2.14] - 2026-12-27
 
