@@ -1138,13 +1138,17 @@ async fn account_to_load_into(
     match (signed_out, unclear) {
         (Some(name), _) => Ok(name),
         (None, None) => Ok(derived),
-        (None, Some(name)) => anyhow::bail!(
-            "could not tell whether the current {0} login is the one of {name}, which was left as \
-             it was. If it is, renew it with: aas load {0} {1}; otherwise store it under its own \
-             name: aas load {0} <new-name>",
-            adapter.id(),
-            aas_core::naming::shell_arg(&name)
-        ),
+        (None, Some(name)) => {
+            // Its name would not be enough then, and this says what is.
+            login::reject_unknown_identity(adapter, &name, email, Some(live))?;
+            anyhow::bail!(
+                "could not tell whether the current {0} login is the one of {name}, which was left as \
+                 it was. If it is, renew it with: aas load {0} {1}; otherwise store it under its own \
+                 name: aas load {0} <new-name>",
+                adapter.id(),
+                aas_core::naming::shell_arg(&name)
+            )
+        }
     }
 }
 

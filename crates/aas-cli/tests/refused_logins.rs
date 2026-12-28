@@ -542,6 +542,16 @@ fn loading_without_a_name_does_not_pick_a_signed_out_account_of_another_organiza
     // Its name says it is meant.
     let (ok, text) = load("one", &["me.claude"]);
     assert!(ok && stored("me.claude").contains("r-one"), "{text}");
+
+    // Not even its name is enough if nothing tells whose the login is.
+    assert!(load("one", &["personal.claude"]).0);
+    sign_out("personal.claude");
+    let (ok, text) = load("nobody", &[]);
+    assert!(
+        !ok && !text.contains("aas load claude personal.claude"),
+        "{text}"
+    );
+    assert_eq!(stored("personal.claude"), left);
 }
 
 #[test]
