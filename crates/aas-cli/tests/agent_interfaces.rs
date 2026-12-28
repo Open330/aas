@@ -135,7 +135,12 @@ echo "$*" >> "$dir/../arguments"
 if [ "$1" = -q ]; then
   read -r line
   service=$(printf '%s' "$line" | sed 's/^add-generic-password -s "\([^"]*\)".*/\1/')
+  then=
+  [ -e "$dir/unwritable" ] && then=$(cat "$dir/unwritable")
+  [ "$then" = refused ] && exit 36
   printf '%s' "$line" | sed 's/.* -X //' | xxd -r -p > "$dir/$service"
+  [ "$then" = locked ] && : > "$dir/locked"
+  [ -z "$then" ] || exit 36
   exit
 fi
 [ -e "$dir/$3" ] || exit 44
@@ -405,6 +410,59 @@ esac
             let active = marker.get("claude").and_then(Value::as_str);
             assert_eq!(active, succeeds.then_some("home"), "{marker}");
         }
+    }
+
+    /// The active account is the one whose login Claude uses, also when a step of the switch fails.
+    #[test]
+    fn a_switch_that_reports_an_error_marks_the_account_claude_uses() {
+        use std::os::unix::fs::PermissionsExt;
+        let service = aas_core::keychain::claude_keychain_service(None);
+        let mut wrong = Vec::new();
+        for (then, switched, file_stays) in [
+            ("written", true, false),
+            ("undeletable file", true, true),
+            ("refused", false, true),
+            ("locked", false, true),
+        ] {
+            let mac = Mac::new();
+            mac.import("work", &document("first"));
+            mac.import("home", &document("other"));
+            mac.run(&["switch", "claude", "work"]);
+            let item = mac.bin.join("items").join(&service);
+            let file = mac.fixture.0.join("home/.claude/.credentials.json");
+            let folder = file.parent().unwrap();
+            std::fs::create_dir_all(folder).unwrap();
+            std::fs::write(&file, document("first")).unwrap();
+            let mode = |mode| {
+                std::fs::set_permissions(folder, std::fs::Permissions::from_mode(mode)).unwrap()
+            };
+            if then == "undeletable file" {
+                mode(0o500);
+            } else {
+                std::fs::write(mac.bin.join("items/unwritable"), then).unwrap();
+            }
+            let output = mac
+                .command(&["switch", "claude", "home"])
+                .stdin(std::process::Stdio::null())
+                .output()
+                .unwrap();
+            mode(0o700);
+
+            let in_item = if then == "refused" { "first" } else { "other" };
+            assert_eq!(read(&item)["claudeAiOauth"], login(in_item), "{then}");
+            let marker = read(&mac.fixture.0.join(".active.json"));
+            let text = String::from_utf8(output.stderr).unwrap();
+            // Only with the Keychain locked can nobody tell which login Claude uses.
+            let unsure = text.contains("could not be read back");
+            if output.status.success() != switched
+                || marker["claude"] != if switched { "home" } else { "work" }
+                || file.exists() != file_stays
+                || unsure != (then == "locked")
+            {
+                wrong.push(format!("{then}: {marker} {text}"));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
     /// Inside `aas exec`, a plain `claude` would renew that account and not the expired login.

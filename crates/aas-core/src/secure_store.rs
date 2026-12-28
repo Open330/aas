@@ -359,9 +359,21 @@ fn set_secret_inner(provider: &str, name: &str, value: &str) -> io::Result<()> {
         if !credential_fits_security_cli(value) {
             // Claude reads this owner-only fallback whenever the scoped Keychain entry is absent.
             // Write first, then remove any stale entry so readers never observe no credential.
+            let before = std::fs::read_to_string(&file).ok();
             write_secret_file(provider, name, value)?;
             if let Err(error) = keychain_delete(&service) {
-                let _ = remove_file_if_exists(&file);
+                match keychain_read_result(&service) {
+                    // Interrupted, the tool can have deleted it all the same.
+                    Ok(None) => return Ok(()),
+                    Ok(Some(_)) => {
+                        let _ = match before {
+                            Some(raw) => write_secret_file(provider, name, &raw),
+                            None => remove_file_if_exists(&file),
+                        };
+                    }
+                    // The file can be the only copy.
+                    Err(_) => {}
+                }
                 return Err(error);
             }
             return Ok(());
@@ -939,6 +951,81 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(claude_sign_in(&same), claude_sign_in(&login("renewed")));
         assert_eq!(claude_sign_in(&other), claude_sign_in(&login("other")));
+    }
+
+    /// The Keychain tool can fail with nothing to delete, after it deleted the item, or in a way that
+    /// leaves it unknown whether it did.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_failed_delete_leaves_a_copy_of_a_credential_too_long_for_the_keychain() {
+        use std::os::unix::fs::PermissionsExt;
+        const SECURITY: &str = r#"#!/bin/sh
+dir=$(dirname "$0")
+[ -e "$dir/locked" ] && exit 36
+if [ "$1" = delete-generic-password ]; then
+  case $(cat "$dir/then") in
+    gone) rm "$dir/item" ;;
+    locked) : > "$dir/locked" ;;
+  esac
+  exit 36
+fi
+[ -e "$dir/item" ] || exit 44
+cat "$dir/item"
+"#;
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        let dir = std::env::temp_dir().join(format!("aas-failed-delete-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // A stand-in for the one item there is; the real Keychain is not touched.
+        let security = dir.join("security");
+        std::fs::write(&security, SECURITY).unwrap();
+        std::fs::set_permissions(&security, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let path = std::env::var("PATH").unwrap();
+        std::env::set_var("PATH", format!("{}:{path}", dir.display()));
+        std::env::set_var("AAS_CONFIG_DIR", dir.join("aas"));
+        std::env::remove_var("AAS_NO_KEYCHAIN");
+        AccountStore::open_default()
+            .add(crate::model::AccountRecord::new("claude", "work"))
+            .unwrap();
+
+        let long = "a".repeat(crate::keychain::SECURITY_CLI_MAX_PASSWORD_BYTES + 1);
+        let file = profile_credential_path("claude", "work");
+        let after = |item: bool, then: &str, before: Option<&str>| {
+            for left in [&dir.join("locked"), &dir.join("item"), &file] {
+                remove_file_if_exists(left).unwrap();
+            }
+            std::fs::write(dir.join("then"), then).unwrap();
+            if item {
+                std::fs::write(dir.join("item"), "in the item").unwrap();
+            }
+            if let Some(before) = before {
+                write_restricted_file(&file, before).unwrap();
+            }
+            let stored = set_secret("claude", "work", &long).is_ok();
+            let now = std::fs::read_to_string(&file).ok();
+            (
+                stored,
+                now.map(|now| if now == long { "new".into() } else { now }),
+            )
+        };
+        let results = [
+            after(false, "", Some("before")),
+            after(true, "gone", Some("before")),
+            after(true, "locked", Some("before")),
+            after(true, "", Some("before")),
+            after(true, "", None),
+        ];
+
+        std::env::remove_var("AAS_CONFIG_DIR");
+        std::env::set_var("PATH", path);
+        let _ = std::fs::remove_dir_all(&dir);
+        let expected = [
+            (true, Some("new".to_string())),
+            (true, Some("new".into())),
+            (false, Some("new".into())),
+            (false, Some("before".into())),
+            (false, None),
+        ];
+        assert_eq!(results, expected);
     }
 
     #[test]

@@ -525,7 +525,12 @@ fn write_active_credentials(raw: &str) -> anyhow::Result<()> {
             }
             return Ok(());
         }
-        write_credential(&svc, raw)?;
+        if let Err(error) = write_credential(&svc, raw) {
+            // Interrupted, the tool can have written it all the same.
+            if read_credential(&svc).as_deref() != Some(raw) {
+                return Err(error.into());
+            }
+        }
         match std::fs::remove_file(&file) {
             Ok(()) => {}
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -941,7 +946,21 @@ pub(crate) async fn switch_to(account: &str) -> anyhow::Result<()> {
         .map_err(anyhow::Error::from)
         .and_then(|current| {
             let current: Vec<_> = current.into_iter().map(|(raw, _)| raw).collect();
-            write_active_credentials(&with_current_mcp_logins(&stored, &current))
+            write_active_credentials(&with_current_mcp_logins(&stored, &current)).or_else(|error| {
+                match native_credentials() {
+                    // Only a step after the write failed: this is the login Claude uses now.
+                    Ok(now) if now.first().is_some_and(|(raw, _)| same_login(raw, &stored)) => {
+                        Ok(())
+                    }
+                    Ok(_) => Err(error),
+                    Err(_) => Err(anyhow::anyhow!(
+                        "{error}. The login Claude uses now could not be read back: it can be the \
+                         one of {account} already. Once the Keychain is unlocked, run: aas switch \
+                         {PROVIDER} {}",
+                        aas_core::naming::shell_arg(account)
+                    )),
+                }
+            })
         });
     if let Err(error) = &written {
         if let Err(marker) = store.restore_active(PROVIDER, before.as_deref()) {
