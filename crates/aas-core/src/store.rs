@@ -13,12 +13,29 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 static WRITE_SEQ: AtomicU64 = AtomicU64::new(0);
 
+/// `, for example "work.claude"`: the form of the names aas derives itself.
+fn name_example(name: &str, provider: &str) -> String {
+    let suffix = format!(".{}", crate::naming::provider_short_name(provider));
+    if name.ends_with(&suffix) {
+        return ".".into();
+    }
+    format!(", for example \"{name}{suffix}\".")
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
     #[error(
-        "Name \"{name}\" is already used by provider \"{provider}\". Account names must be unique."
+        "Name \"{name}\" is already used by a {provider} account, and a name can be used only once \
+         across all providers. Choose another{}",
+        name_example(name, wanted)
     )]
-    NameConflict { name: String, provider: String },
+    NameConflict {
+        name: String,
+        /// The provider whose account has the name.
+        provider: String,
+        /// The provider it was wanted for.
+        wanted: String,
+    },
     #[error("Name \"{0}\" is ambiguous across providers; specify the provider.")]
     Ambiguous(String),
     #[error("Account {provider}/{name} not found")]
@@ -249,6 +266,7 @@ impl AccountStore {
                 return Err(StoreError::NameConflict {
                     name: name.to_string(),
                     provider: conflict.provider.clone(),
+                    wanted: provider.to_string(),
                 });
             }
             Ok(())
@@ -341,6 +359,7 @@ impl AccountStore {
                 return Err(StoreError::NameConflict {
                     name: rec.name.clone(),
                     provider: c.provider.clone(),
+                    wanted: rec.provider.clone(),
                 });
             }
             if let Some(existing) = store.accounts.iter_mut().find(|a| {
@@ -614,6 +633,7 @@ impl AccountStore {
                 return Err(StoreError::NameConflict {
                     name: new.into(),
                     provider: conflict.provider.clone(),
+                    wanted: original_store.accounts[idx].provider.clone(),
                 });
             }
             let provider = original_store.accounts[idx].provider.clone();

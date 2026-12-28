@@ -90,21 +90,25 @@ cargo install --path crates/aas-cli --locked   # -> ~/.cargo/bin/aas
 # Start with the logins your agent CLIs already use, so that you can switch back to them
 aas load
 
-# Add more accounts (each stored as its own isolated profile)
+# Add more accounts (each stored as its own isolated profile). A name can be used only once,
+# whatever the provider: with `work` taken by Claude, call the Antigravity one `work.agy`
 aas login claude work
 aas login codex personal              # opens a browser
 aas login codex server --headless     # CLI-only box: device-code flow (no browser)
 
 # Pi authenticates in its TUI; snapshot its complete auth.json afterwards
 pi                                      # run /login
-aas load pi personal
+aas load pi personal.pi
 
 # Antigravity CLI: open the printed URL, sign in, paste the code back (works over SSH too)
-aas login agy work
+aas login agy work.agy
 
 # Claude long-lived tokens do not say whose they are; record it so `aas list` shows it
-aas login claude server --long-lived
-aas email server me@example.com
+aas login claude server.claude --long-lived
+aas email server.claude me@example.com
+
+# API-key providers ask for the key
+aas login zai work.zai
 
 # See what you have, and live quota for every account (parallel fetch)
 aas list
@@ -120,14 +124,14 @@ aas exec codex                             # a provider name auto-picks its best
 aas exec codex --pick active               # …or runs its active account
 
 # Cross-provider: run Claude's UI on the codex backend (via the local proxy)
-aas exec personal.codex claude
-aas exec personal.codex pi -- -p "run Pi on the Codex backend"
+aas exec personal claude
+aas exec personal pi -- -p "run Pi on the Codex backend"
 
 # Use a profile in the *current shell* without switching your default
-eval "$(aas export personal.codex)"       # POSIX (bash/zsh)
-aas export zai work                        # prints: export ZAI_API_KEY="…"
-aas export codex work --shell fish | source          # fish
-aas export codex work --shell powershell | iex       # PowerShell
+eval "$(aas export personal)"             # POSIX (bash/zsh)
+aas export work.zai                        # prints: export ZAI_API_KEY="…"
+aas export personal --shell fish | source            # fish
+aas export personal --shell powershell | iex         # PowerShell
 
 # Move ALL accounts + credentials to another host
 aas export --all | ssh other-host aas import -    # over ssh — nothing touches disk
@@ -358,8 +362,8 @@ conversations under `~/.gemini` are shared per the share flags.
 **Kimi / Moonshot.** Kimi serves an Anthropic-compatible API, so Claude Code runs on it directly:
 
 ```bash
-aas login kimi work --endpoint moonshot-ai   # paste the API key; validated before it is stored
-aas exec work claude                         # Claude Code, Kimi backend
+aas login kimi work.kimi --endpoint moonshot-ai   # paste the API key; validated before it is stored
+aas exec work.kimi claude                         # Claude Code, Kimi backend
 ```
 
 Kimi runs several platforms whose API keys are **not** interchangeable — a key from one returns
