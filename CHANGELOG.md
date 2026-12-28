@@ -20,12 +20,13 @@ All notable user-facing changes are recorded here. The format follows
 ### Fixed
 
 - `aas load` no longer replaces a stored account that has the same email but is of another Codex
-  workspace, Claude organization or Grok team. Without a name it now stores the login under its own.
-  If that cannot be told, as for a Claude account whose stored login has expired, it stops and gives
-  the command that renews the account by name.
+  workspace, Claude organization or Grok team. Without a name it now stores the login under its own,
+  or asks for a new name if that one is taken. If that cannot be told, as for a Claude account whose
+  stored login has expired, it stops and gives the command that renews the account by name.
 - Signing in again to an account made by `aas load` no longer overwrites the login of another account
   that the agent's CLI is using, which could be its only working copy. The CLI gets the new login only
-  if it was using that account.
+  if it was using that account or the account is the active one, and then the other login is saved
+  first.
 - `aas remove` says when the agent's own CLI is still signed in to the removed account and how to give
   that login up, and so do the refusals of `aas switch`. Before, the next switch refused to replace it
   and only told to store it again.
