@@ -92,7 +92,9 @@ jobs:
   package:
     needs: [validate, quality-rust, quality-swift]
     strategy:
-      fail-fast: true
+      # `publish` needs all of them anyway. Stopping the others when one gets no runner would keep
+      # retry.yml from running it again.
+      fail-fast: false
       matrix:
         include:
           - target: aarch64-apple-darwin

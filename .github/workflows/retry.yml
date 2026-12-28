@@ -2,16 +2,17 @@ name: Retry without a runner
 
 # GitHub often has no macOS runner to give, which ends a job before it starts and fails the run.
 # Only that is tried again; a run with any other failure is left as it is.
+# A release publishes only in its last job, so trying again cannot publish twice.
 on:
   workflow_run:
-    workflows: [CI]
+    workflows: [CI, Release]
     types: [completed]
 
 permissions: {}
 
 jobs:
   retry:
-    if: github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.run_attempt < 4
+    if: github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.run_attempt < 8
     runs-on: ubuntu-latest
     permissions:
       actions: write
