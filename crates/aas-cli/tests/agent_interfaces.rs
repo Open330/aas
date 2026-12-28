@@ -298,6 +298,31 @@ esac
         }
     }
 
+    #[test]
+    fn a_switch_leaves_the_mcp_logins_in_the_native_item() {
+        let mac = Mac::new();
+        mac.import("work", &document("first"));
+        mac.import("home", &document("other"));
+        let service = aas_core::keychain::claude_keychain_service(None);
+        let native = mac.bin.join("items").join(service);
+        for size in [1, 4000] {
+            let logins = json!({"server":{"accessToken":"m".repeat(size)}});
+            let item = json!({"claudeAiOauth":login("first"),"mcpOAuth":logins});
+            std::fs::write(&native, item.to_string()).unwrap();
+            mac.run(&["switch", "claude", "home"]);
+            // Too long for the Keychain tool: all of it is in the file, which Claude reads next.
+            let file = mac.fixture.0.join("home/.claude/.credentials.json");
+            assert_eq!(native.exists(), size == 1);
+            let now = read(if size == 1 { &native } else { &file });
+            assert_eq!(
+                now,
+                json!({"claudeAiOauth":login("other"),"mcpOAuth":logins})
+            );
+            assert_eq!(mac.fixture.credential("work"), document("first"));
+            assert_eq!(mac.fixture.credential("home"), document("other"));
+        }
+    }
+
     /// Inside `aas exec`, a plain `claude` would renew that account and not the expired login.
     #[test]
     fn the_printed_renewal_starts_claude_on_the_native_login() {

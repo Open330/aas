@@ -545,6 +545,68 @@ fn signing_in_again_to_a_loaded_account_keeps_its_mcp_logins() {
     }
 }
 
+/// As with Claude's own `/login`, the logins of MCP servers stay where they are, whoever signs in.
+/// No account gets those of another one.
+#[test]
+#[cfg(not(target_os = "macos"))]
+fn a_switch_changes_the_login_and_not_the_mcp_logins() {
+    let with_mcp = |login: String, servers: &[(&str, &str)]| {
+        let mut login: Value = serde_json::from_str(&login).unwrap();
+        for (server, token) in servers {
+            login["mcpOAuth"][server] = json!({ "accessToken": token });
+        }
+        login
+    };
+    let f = Fixture::new();
+    let native = f.dir.join("home/.claude/.credentials.json");
+    std::fs::create_dir_all(native.parent().unwrap()).unwrap();
+    let stored = |name: &str| {
+        f.dir
+            .join(format!("aas/profiles/claude-{name}/.credentials.json"))
+    };
+    let read = |path: &Path| -> Value {
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+    };
+    let work = with_mcp(claude("one", FAR), &[("tracker", "old")]);
+    let home = with_mcp(claude("two", FAR), &[("tracker", "home"), ("wiki", "home")]);
+    for (name, login) in [("work", &work), ("home", &home)] {
+        std::fs::write(&native, login.to_string()).unwrap();
+        let loaded = f.aas(&["load", "claude", name]);
+        assert!(loaded.status.success(), "{loaded:?}");
+    }
+    let switch = |name: &str| {
+        let output = f.aas(&["switch", "claude", name]);
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stderr).unwrap() + &String::from_utf8(output.stdout).unwrap()
+    };
+
+    let live = [("tracker", "live"), ("mail", "live")];
+    let all = [("tracker", "live"), ("mail", "live"), ("wiki", "home")];
+    // The same login, one that the stored copy is newer than, and none at all.
+    for (login, saved) in [
+        (claude("one", FAR), false),
+        (claude("one", FAR - 1), false),
+        ("{}".into(), false),
+        (claude("one", FAR + 1), true),
+    ] {
+        std::fs::write(&native, with_mcp(login, &live).to_string()).unwrap();
+        let text = switch("home");
+        assert_eq!(text.contains("Saved the login"), saved, "{text}");
+        assert_eq!(read(&native), with_mcp(claude("two", FAR), &all));
+        assert_eq!(read(&stored("home")), home);
+        let expires = if saved { FAR + 1 } else { FAR };
+        let work = with_mcp(claude("one", expires), &[("tracker", "old")]);
+        assert_eq!(read(&stored("work")), work);
+        let text = switch("work");
+        assert!(!text.contains("Saved the login"), "{text}");
+        assert_eq!(read(&native), with_mcp(claude("one", expires), &all));
+        // Loading it again, as aas advises for a login that was renewed, does not add the others'.
+        let loaded = f.aas(&["load", "claude", "work"]);
+        assert!(loaded.status.success(), "{loaded:?}");
+        assert_eq!(read(&stored("work")), work);
+    }
+}
+
 #[test]
 fn what_another_account_left_behind_is_not_taken_over() {
     let f = Fixture::new();
@@ -557,14 +619,16 @@ fn what_another_account_left_behind_is_not_taken_over() {
     }
     let left = json!({"mcpOAuth":{"server":"another"}}).to_string();
     let stored = f.dir.join("aas/profiles/claude-work/.credentials.json");
-    for (active, taken) in [("other", false), ("work", true)] {
+    for active in ["other", "work"] {
         let marker = json!({ "claude": active }).to_string();
         std::fs::write(f.dir.join("aas/.active.json"), marker).unwrap();
         std::fs::write(&native, &left).unwrap();
         let output = f.aas(&["login", "claude", "work"]);
         assert!(output.status.success(), "{output:?}");
         let stored = std::fs::read_to_string(&stored).unwrap();
-        assert_eq!(stored.contains("another"), taken, "{stored}");
+        assert!(!stored.contains("another"), "{stored}");
+        let native = std::fs::read_to_string(&native).unwrap();
+        assert!(native.contains("another"), "{native}");
     }
 }
 

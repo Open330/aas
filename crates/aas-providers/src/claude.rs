@@ -396,23 +396,84 @@ pub(crate) fn native_credentials() -> std::io::Result<Vec<(String, Option<PathBu
     Ok(found)
 }
 
-/// `signed_in` with the MCP server logins of the `earlier` credentials, the first one that has any
-/// of a kind winning. Claude Code keeps them beside its own login. `None` if there are none to add.
-pub(crate) fn with_mcp_logins(signed_in: &str, earlier: &[&String]) -> Option<String> {
-    let mut document: Value = serde_json::from_str(signed_in).ok()?;
-    let entries = document.as_object_mut()?;
-    let before = entries.len();
-    for raw in earlier {
-        let Ok(Value::Object(earlier)) = serde_json::from_str(raw) else {
+/// What Claude Code keeps beside its login for the installation and not for the account: its own
+/// `/login` leaves the logins of MCP servers and the secrets of plugins in place, whoever signs in.
+fn stays_when_switching(key: &str) -> bool {
+    key.starts_with("mcp") || key == "pluginSecrets"
+}
+
+/// Leave only what belongs to the account in a credential document.
+pub(crate) fn keep_account_part(document: &mut Value) {
+    if let Some(entries) = document.as_object_mut() {
+        entries.retain(|key, _| !stays_when_switching(key));
+    }
+}
+
+/// Whether two credentials are the same but for what does not belong to the account.
+pub(crate) fn same_login(a: &str, b: &str) -> bool {
+    let account_part = |raw: &str| {
+        let mut document: Value = serde_json::from_str(raw).ok()?;
+        keep_account_part(&mut document);
+        Some(document)
+    };
+    a == b || account_part(a).is_some_and(|a| account_part(b) == Some(a))
+}
+
+/// `document` with the login of `login`. What does not belong to the account stays.
+pub(crate) fn with_login(document: &str, login: &str) -> String {
+    let (Ok(Value::Object(kept)), Ok(Value::Object(before))) =
+        (serde_json::from_str(document), serde_json::from_str(login))
+    else {
+        return login.to_string();
+    };
+    let mut merged = before.clone();
+    merged.retain(|key, _| !stays_when_switching(key));
+    merged.extend(
+        kept.into_iter()
+            .filter(|(key, _)| stays_when_switching(key)),
+    );
+    if merged == before {
+        return login.to_string();
+    }
+    Value::Object(merged).to_string()
+}
+
+/// `login` with the MCP server logins and the like of the `current` credentials. Its own are used
+/// for the servers that those are not signed in to.
+pub(crate) fn with_current_mcp_logins(login: &str, current: &[String]) -> String {
+    fn signed_in(entry: &Value) -> bool {
+        ["accessToken", "refreshToken"]
+            .iter()
+            .any(|key| entry[key].as_str().is_some_and(|token| !token.is_empty()))
+    }
+    let mut merged = serde_json::Map::new();
+    for raw in current.iter().map(String::as_str).chain([login]) {
+        let Ok(Value::Object(document)) = serde_json::from_str(raw) else {
             continue;
         };
-        for (key, value) in earlier {
-            if key.starts_with("mcp") {
-                entries.entry(key).or_insert(value);
+        for (key, value) in document {
+            if !stays_when_switching(&key) {
+                continue;
+            }
+            match (merged.get_mut(&key), value) {
+                (Some(Value::Object(servers)), Value::Object(more)) => {
+                    for (server, entry) in more {
+                        let better = servers
+                            .get(&server)
+                            .is_none_or(|have| !signed_in(have) && signed_in(&entry));
+                        if better {
+                            servers.insert(server, entry);
+                        }
+                    }
+                }
+                (Some(_), _) => {}
+                (None, value) => {
+                    merged.insert(key, value);
+                }
             }
         }
     }
-    (entries.len() > before).then(|| document.to_string())
+    with_login(&Value::Object(merged).to_string(), login)
 }
 
 /// asx `writeActiveCredentials`.
@@ -824,6 +885,12 @@ pub(crate) async fn load_current(account: &str, label: Option<&str>) -> anyhow::
         None if is_long_lived(&current) => None,
         None => scoped_owner().map(|owner| owner.organization),
     };
+    // An account that is loaded again keeps the MCP logins of its own profile: those in use can have
+    // been made with other accounts.
+    let current = match get_secret(PROVIDER, account) {
+        Some(stored) => with_login(&stored, &current),
+        None => current,
+    };
     store_login(
         PROVIDER,
         account,
@@ -841,7 +908,11 @@ pub(crate) async fn switch_to(account: &str) -> anyhow::Result<()> {
     })?;
     let previous = read_current_credentials();
     if !is_long_lived(&stored) {
-        write_active_credentials(&stored)?;
+        let current: Vec<_> = native_credentials()?
+            .into_iter()
+            .map(|(raw, _)| raw)
+            .collect();
+        write_active_credentials(&with_current_mcp_logins(&stored, &current))?;
     }
     if let Err(error) = set_active(PROVIDER, account) {
         let rollback = if is_long_lived(&stored) {
@@ -980,6 +1051,8 @@ fn with_oauth(document: &Value, oauth: &Value) -> String {
 }
 
 /// Give the native Claude login the renewed credential, but only while it holds the one just used.
+/// `read` gives every native copy, the one Claude uses first. `write` is told whether the file holds
+/// another login, which must stay.
 ///
 /// Tried twice, since Ctrl+C also stops the system tool that reads and writes the Keychain. Each
 /// try looks again at whose login is there: Claude does not take aas's lock, so another account may
@@ -987,12 +1060,26 @@ fn with_oauth(document: &Value, oauth: &Value) -> String {
 fn sync_native(
     used: &str,
     renewed: &str,
-    read: impl Fn() -> std::io::Result<Option<String>>,
-    write: impl Fn(&str) -> anyhow::Result<()>,
+    read: impl Fn() -> std::io::Result<Vec<String>>,
+    write: impl Fn(&str, bool) -> anyhow::Result<()>,
 ) -> anyhow::Result<bool> {
-    let attempt = || match read()? {
-        Some(native) if native == used || native == renewed => write(renewed).map(|()| true),
-        _ => Ok(false),
+    let ours = |raw: &String| same_login(raw, used) || same_login(raw, renewed);
+    let attempt = || {
+        let mut native = read()?;
+        if !native.first().is_some_and(ours) {
+            return Ok(false);
+        }
+        let copies = native.len();
+        native.retain(|raw| {
+            ours(raw) || crate::native_owner::is_signed_out(crate::Provider::Claude, raw)
+        });
+        // The MCP logins of the account's own profile stay there.
+        let renewed = with_login("{}", renewed);
+        write(
+            &with_current_mcp_logins(&renewed, &native),
+            native.len() < copies,
+        )
+        .map(|()| true)
     };
     attempt().or_else(|_| attempt())
 }
@@ -1113,8 +1200,22 @@ pub(crate) async fn refresh(account: &str) -> RefreshOutcome {
     let native = sync_native(
         &raw,
         &new_raw,
-        || Ok(native_credentials()?.into_iter().next().map(|(raw, _)| raw)),
-        write_active_credentials,
+        || {
+            Ok(native_credentials()?
+                .into_iter()
+                .map(|(raw, _)| raw)
+                .collect())
+        },
+        |raw, file_is_anothers| {
+            if !file_is_anothers {
+                return write_active_credentials(raw);
+            }
+            if !credential_fits_security_cli(raw) {
+                anyhow::bail!("its file holds another login");
+            }
+            let service = claude_keychain_service(claude_scoped_config_dir().as_deref());
+            Ok(write_credential(&service, raw)?)
+        },
     );
     let native = match native {
         Ok(true) => " [native synced]".to_string(),
@@ -1318,9 +1419,9 @@ mod tests {
                     if next(&reads) == fail_read {
                         return Err(std::io::Error::other("interrupted"));
                     }
-                    Ok(Some(native.borrow().clone()))
+                    Ok(vec![native.borrow().clone()])
                 },
-                |raw| {
+                |raw, _| {
                     if next(&writes) == fail_write {
                         if let Some(other) = meanwhile {
                             *native.borrow_mut() = other.to_string();
@@ -1342,6 +1443,66 @@ mod tests {
             run(None, Some(1), Some("someone else")),
             (false, "someone else".to_string())
         );
+    }
+
+    #[test]
+    fn a_renewal_reaches_a_native_login_with_other_mcp_logins() {
+        let document = |token: &str, server: &str| {
+            json!({"claudeAiOauth":{"accessToken":token},"mcpOAuth":{server:{"accessToken":"m"}}})
+                .to_string()
+        };
+        let written = std::cell::RefCell::new((String::new(), false));
+        let sync = |native: &[String]| {
+            sync_native(
+                &document("used", "profile"),
+                &document("renewed", "profile"),
+                || Ok(native.to_vec()),
+                |raw, file_is_anothers| {
+                    *written.borrow_mut() = (raw.to_string(), file_is_anothers);
+                    Ok(())
+                },
+            )
+            .unwrap()
+        };
+        let native = document("used", "native");
+        let renewed = document("renewed", "native");
+        assert!(sync(std::slice::from_ref(&native)));
+        assert_eq!(*written.borrow(), (renewed.clone(), false));
+        // macOS can have a second copy in the file. Another login in it stays there.
+        assert!(sync(&[native.clone(), document("another", "file")]));
+        assert_eq!(*written.borrow(), (renewed, true));
+        let signed_out = json!({"mcpOAuth":{"file":{"accessToken":"m"}}}).to_string();
+        for file in [document("used", "file"), signed_out] {
+            assert!(sync(&[native.clone(), file]));
+            let both = json!({"claudeAiOauth":{"accessToken":"renewed"},"mcpOAuth":{
+                "file":{"accessToken":"m"},"native":{"accessToken":"m"}}});
+            assert_eq!(*written.borrow(), (both.to_string(), false));
+        }
+        assert!(!sync(&[document("another", "profile"), native]));
+        assert!(!sync(&[]));
+    }
+
+    #[test]
+    fn mcp_logins_in_use_win_and_the_accounts_own_fill_the_gaps() {
+        let stored = json!({"claudeAiOauth":{"accessToken":"b"},"mcpOAuth":{
+            "both":{"accessToken":"old"}, "ended":{"accessToken":"own"},
+            "own":{"accessToken":"own"}}});
+        let current = json!({"claudeAiOauth":{"accessToken":"a"},"organization":"a","mcpOAuth":{
+            "both":{"accessToken":"live"}, "ended":{"accessToken":""},
+            "live":{"accessToken":"live"}},"mcpOAuthClientConfig":{"live":{"clientSecret":"s"}}});
+        let switched = with_current_mcp_logins(&stored.to_string(), &[current.to_string()]);
+        assert_eq!(
+            serde_json::from_str::<Value>(&switched).unwrap(),
+            json!({"claudeAiOauth":{"accessToken":"b"},"mcpOAuth":{
+                "both":{"accessToken":"live"}, "ended":{"accessToken":"own"},
+                "own":{"accessToken":"own"}, "live":{"accessToken":"live"}},
+                "mcpOAuthClientConfig":{"live":{"clientSecret":"s"}}})
+        );
+        // With nothing to add it is written as it was stored.
+        let plain = r#"{"z":1, "claudeAiOauth":{}}"#;
+        for current in [vec![], vec!["{broken".to_string()], vec!["{}".to_string()]] {
+            assert_eq!(with_current_mcp_logins(plain, &current), plain);
+        }
     }
 
     #[test]

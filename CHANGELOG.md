@@ -27,6 +27,12 @@ All notable user-facing changes are recorded here. The format follows
 - `aas load` of a Grok login no longer replaces a stored file that holds several sign-ins if one of them
   would be lost.
 - `aas refresh` of a Grok API key says that it needs no refresh instead of asking you to sign in.
+- `aas switch claude` leaves the logins of MCP servers in place, as Claude Code's own `/login` does. It
+  used to put back the ones the account was stored with, and could lose newer ones. A server that you are
+  not signed in to gets the login the account has, if any. A stored account keeps its own MCP logins when
+  a switch or `aas load` updates its login, and does not get those that are in use. An account with its own
+  profile therefore needs its own sign-in to such a server in `aas exec`.
+- Renewing a stored Claude login also renews the CLI's own copy when only its MCP logins differ.
 - When the CLI's own Claude login has expired, `aas switch` gives a command that renews that login. Inside
   `aas exec`, or with the `claude` shim, the old advice to start `claude` renewed a stored account instead.
 

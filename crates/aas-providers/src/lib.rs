@@ -244,11 +244,12 @@ impl Provider {
     }
 
     /// Whether a stored credential and the native store's hold the same login. agy renews its
-    /// token in place, so only its refresh token identifies the login; every other provider's
-    /// credential is compared as written.
+    /// token in place, so only its refresh token identifies the login. Claude's MCP server logins are
+    /// not the account's. Every other provider's credential is compared as written.
     pub fn same_credential(&self, stored: &str, live: &str) -> bool {
         match self {
             Provider::Agy => agy::same_login(stored, live),
+            Provider::Claude => claude::same_login(stored, live),
             _ => stored == live,
         }
     }
@@ -375,16 +376,21 @@ impl Provider {
         }
 
         // Settle every login before writing any, so that a refusal changes nothing.
-        let mut saves: Vec<(String, &str)> = Vec::new();
+        let mut saves: Vec<(String, String)> = Vec::new();
         for ((raw, path), owner) in native.iter().zip(&owners) {
             match native_owner::decide(*self, raw, owner.as_ref(), &candidates) {
                 native_owner::Verdict::Safe => {}
                 native_owner::Verdict::SaveTo(name) => {
+                    let mut secret = raw.clone();
                     if let Some(candidate) = candidates.iter_mut().find(|c| c.name == name) {
-                        candidate.secret.clone_from(raw);
+                        // The rest stays in the native store, and the account has its own.
+                        if *self == Provider::Claude {
+                            secret = claude::with_login(&candidate.secret, raw);
+                        }
+                        candidate.secret.clone_from(&secret);
                     }
                     saves.retain(|(earlier, _)| *earlier != name);
-                    saves.push((name, raw));
+                    saves.push((name, secret));
                 }
                 native_owner::Verdict::Unknown(reason) => {
                     let unchecked = (*self == Provider::Claude && reason == native_owner::NO_OWNER)
@@ -413,7 +419,7 @@ impl Provider {
         }
         let mut names = Vec::new();
         for (name, raw) in saves {
-            set_secret(self.id(), &name, raw).map_err(|error| {
+            set_secret(self.id(), &name, &raw).map_err(|error| {
                 anyhow::anyhow!(
                     "could not save the current {0} login to {0}/{name}; nothing was switched: \
                      {error}",
@@ -752,19 +758,12 @@ impl Provider {
         let store = aas_core::store::AccountStore::open_default();
         let active = store.get_active(self.id())?;
         if *self == Provider::Claude {
-            let native = before.own_native.iter().flatten().map(|(raw, _)| raw);
-            let mut earlier: Vec<&String> = native.collect();
-            // Signed out, what is left does not say whose it is: another account may have been
-            // switched to.
-            let left_by_another = !earlier.iter().any(|raw| native_owner::is_login(*self, raw))
-                && active.as_deref().is_some_and(|active| active != account);
-            if earlier.is_empty() || left_by_another {
-                earlier.clear();
-                earlier.extend(&before.stored);
-            }
-            if let Some(signed_in) = get_secret(self.id(), account) {
-                let complete = claude::with_mcp_logins(&signed_in, &earlier);
-                if let Some(complete) = complete {
+            if let (Some(signed_in), Some(earlier)) =
+                (get_secret(self.id(), account), &before.stored)
+            {
+                let complete =
+                    claude::with_current_mcp_logins(&signed_in, std::slice::from_ref(earlier));
+                if complete != signed_in {
                     set_secret(self.id(), account, &complete)?;
                 }
             }
