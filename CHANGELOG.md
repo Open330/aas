@@ -27,6 +27,8 @@ All notable user-facing changes are recorded here. The format follows
 - `aas load` of a Grok login no longer replaces a stored file that holds several sign-ins if one of them
   would be lost.
 - `aas refresh` of a Grok API key says that it needs no refresh instead of asking you to sign in.
+- When the CLI's own Claude login has expired, `aas switch` gives a command that renews that login. Inside
+  `aas exec`, or with the `claude` shim, the old advice to start `claude` renewed a stored account instead.
 
 ## [0.2.16] - 2026-12-28
 
