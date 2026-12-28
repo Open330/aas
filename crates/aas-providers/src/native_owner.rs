@@ -58,9 +58,12 @@ pub(crate) fn decide(
     if native.trim().is_empty() || candidates.iter().any(|stored| stored.secret == native) {
         return Verdict::Safe;
     }
-    let Ok(document) = serde_json::from_str::<Value>(native) else {
+    let Ok(mut document) = serde_json::from_str::<Value>(native) else {
         return Verdict::Unknown("it could not be parsed");
     };
+    if provider == Provider::Claude {
+        crate::claude::keep_account_part(&mut document);
+    }
     if !holds_login(provider, &document) {
         return Verdict::Safe;
     }
@@ -130,10 +133,16 @@ fn up_to_date(provider: Provider, native: &Value, stored: &Value) -> Option<bool
     verdict
 }
 
-/// A stored credential in the shape `switch_to` writes to the native store.
+/// A stored credential in the shape `switch_to` writes to the native store, without what Claude keeps
+/// there whoever signs in.
 fn stored_document(provider: Provider, raw: &str) -> Option<Value> {
     match provider {
         Provider::Grok => Some(crate::key_adapter::grok_auth_file_from_credential(raw)),
+        Provider::Claude => {
+            let mut document = serde_json::from_str(raw).ok()?;
+            crate::claude::keep_account_part(&mut document);
+            Some(document)
+        }
         _ => serde_json::from_str(raw).ok(),
     }
 }
@@ -143,11 +152,6 @@ fn text<'a>(value: &'a Value, pointer: &str) -> Option<&'a str> {
         .pointer(pointer)
         .and_then(Value::as_str)
         .filter(|text| !text.is_empty())
-}
-
-/// Whether `raw` holds a login at all, not only what the agent keeps beside it.
-pub(crate) fn is_login(provider: Provider, raw: &str) -> bool {
-    serde_json::from_str(raw).is_ok_and(|document| holds_login(provider, &document))
 }
 
 /// Whether `raw` is what a signed-out CLI leaves behind.
@@ -331,9 +335,12 @@ pub(crate) fn relation(provider: Provider, live: &str, stored: &str) -> Relation
         serde_json::from_str::<Value>(live).ok(),
         stored_document(provider, stored),
     );
-    let (Some(live), Some(stored)) = documents else {
+    let (Some(mut live), Some(stored)) = documents else {
         return Relation::Unknown;
     };
+    if provider == Provider::Claude {
+        crate::claude::keep_account_part(&mut live);
+    }
     if !holds_login(provider, &stored) {
         return Relation::Same; // nothing to lose
     }
@@ -534,6 +541,16 @@ mod tests {
             decide(Provider::Codex, &key("two"), None, &stored),
             Verdict::Unknown(NO_OWNER)
         );
+    }
+
+    #[test]
+    fn mcp_logins_do_not_make_it_another_claude_login() {
+        let stored =
+            r#"{"claudeAiOauth":{"accessToken":"a"},"mcpOAuth":{"s":{"accessToken":"1"}}}"#;
+        let live = r#"{"claudeAiOauth":{"accessToken":"a"},"mcpOAuth":{"s":{"accessToken":"2"}}}"#;
+        assert_eq!(relation(Provider::Claude, live, stored), Relation::Same);
+        let stored = [account("a", None, stored.to_string())];
+        assert_eq!(decide(Provider::Claude, live, None, &stored), Verdict::Safe);
     }
 
     #[test]

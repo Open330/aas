@@ -130,6 +130,7 @@ mod claude_keychain_item {
     /// One file per Keychain item, named after its service. `locked` makes every call fail.
     const SECURITY: &str = r#"#!/bin/sh
 dir=$(dirname "$0")/items
+echo "$*" >> "$dir/../arguments"
 [ -e "$dir/locked" ] && exit 36
 if [ "$1" = -q ]; then
   read -r line
@@ -138,6 +139,7 @@ if [ "$1" = -q ]; then
   exit
 fi
 [ -e "$dir/$3" ] || exit 44
+[ "$1" = delete-generic-password ] && [ -e "$dir/undeletable" ] && exit 36
 case $1 in
   find-generic-password) cat "$dir/$3" ;;
   delete-generic-password) rm "$dir/$3" ;;
@@ -295,6 +297,74 @@ esac
                 in_shell(shell).trim(),
                 format!("{place} none 1 auth logout")
             );
+        }
+    }
+
+    #[test]
+    fn a_switch_leaves_the_mcp_logins_in_the_native_item() {
+        let mac = Mac::new();
+        mac.import("work", &document("first"));
+        mac.import("home", &document("other"));
+        let service = aas_core::keychain::claude_keychain_service(None);
+        let native = mac.bin.join("items").join(service);
+        for size in [100, 4000] {
+            let logins = json!({"server":{"accessToken":"m".repeat(size)}});
+            let item = json!({"claudeAiOauth":login("first"),"mcpOAuth":logins});
+            std::fs::write(&native, item.to_string()).unwrap();
+            mac.run(&["switch", "claude", "home"]);
+            // Too long for the Keychain tool: all of it is in the file, which Claude reads next.
+            let file = mac.fixture.0.join("home/.claude/.credentials.json");
+            assert_eq!(native.exists(), size == 100);
+            let now = read(if size == 100 { &native } else { &file });
+            assert_eq!(
+                now,
+                json!({"claudeAiOauth":login("other"),"mcpOAuth":logins})
+            );
+            assert_eq!(mac.fixture.credential("work"), document("first"));
+            assert_eq!(mac.fixture.credential("home"), document("other"));
+        }
+        // Other users of the machine can see the arguments of a program.
+        let arguments = std::fs::read_to_string(mac.bin.join("arguments")).unwrap();
+        assert!(arguments.contains("find-generic-password"), "{arguments}");
+        for text in ["mmmm", "6d6d6d6d", "accessToken"] {
+            assert!(!arguments.contains(text), "{arguments}");
+        }
+    }
+
+    /// Claude can leave a copy in the Keychain and another in the file.
+    #[test]
+    fn a_failed_switch_leaves_both_native_copies() {
+        let service = aas_core::keychain::claude_keychain_service(None);
+        for (marker_fails, size) in [(true, 1), (true, 4000), (false, 4000)] {
+            let mac = Mac::new();
+            mac.import("work", &document("first"));
+            mac.import("home", &document("other"));
+            let item = mac.bin.join("items").join(&service);
+            let file = mac.fixture.0.join("home/.claude/.credentials.json");
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            // Too long for the Keychain tool, a switch also has to delete the item.
+            let in_item = json!({"claudeAiOauth":login("first"),
+                "mcpOAuth":{"item":{"accessToken":"m".repeat(size)}}});
+            let in_file = json!({"mcpOAuth":{"file":{"accessToken":"m"}}});
+            std::fs::write(&item, in_item.to_string()).unwrap();
+            std::fs::write(&file, in_file.to_string()).unwrap();
+            if marker_fails {
+                std::fs::write(mac.fixture.0.join(".active.json"), "{broken").unwrap();
+            } else {
+                std::fs::write(mac.bin.join("items/undeletable"), "").unwrap();
+            }
+            let output = mac
+                .command(&["switch", "claude", "home"])
+                .stdin(std::process::Stdio::null())
+                .output()
+                .unwrap();
+            assert!(!output.status.success(), "{output:?}");
+            assert_eq!(read(&item), in_item, "{output:?}");
+            assert_eq!(read(&file), in_file, "{output:?}");
+            if !marker_fails {
+                let marker = read(&mac.fixture.0.join(".active.json"));
+                assert!(marker.get("claude").is_none(), "{marker}");
+            }
         }
     }
 

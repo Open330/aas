@@ -736,7 +736,8 @@ pub async fn cmd_exec(store: &AccountStore, name: &str, rest: &[String]) -> anyh
             }
             // The native copy of the same login was renewed in place: keep the stored one level
             // with it, so a later `aas switch` does not write the older token back.
-            if live.as_deref().is_some_and(|live| live != stored) {
+            // For Claude they differ only in MCP server logins, which are not the account's.
+            if profile_provider != "claude" && live.as_deref().is_some_and(|live| live != stored) {
                 if let Some(adapter) = get_adapter(&profile_provider) {
                     if let Err(error) = adapter.load_current(&account_name, None).await {
                         eprintln!("aas: could not update the stored {profile_provider} credential: {error}");
