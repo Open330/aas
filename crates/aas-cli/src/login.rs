@@ -275,13 +275,17 @@ pub(crate) async fn reject_other_identity(
         return Ok(());
     };
     match signed_in.await {
-        Some(email) if !email.eq_ignore_ascii_case(&recorded) => anyhow::bail!(
+        Some(email) if !email.eq_ignore_ascii_case(&recorded) => {
+            // It comes from the credential, so it must not reach the terminal raw.
+            let email = email.replace(char::is_control, "?");
+            anyhow::bail!(
             "signed in as {email}, but {target} belongs to {recorded}; {target} was left as it was. \
              Sign in as {recorded}, or store this one under its own name: aas {command} {} <new-name>. \
              To hand {target} over to {email}, run `aas email {} {email}` first.",
             provider.id(),
             aas_core::naming::shell_arg(target)
-        ),
+        )
+        }
         _ => Ok(()),
     }
 }

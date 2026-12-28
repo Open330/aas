@@ -16,7 +16,7 @@ use aas_core::naming::{normalize_provider, normalize_provider_key};
 use aas_core::secure_store;
 use aas_core::share::{describe_share, resolve_share_selection, ShareOpts};
 use aas_core::store::AccountStore;
-use aas_providers::{all_providers, get_adapter, Provider};
+use aas_providers::{all_providers, get_adapter, Provider, Relation};
 use clap::builder::styling::{AnsiColor, Styles};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use futures_util::future::join_all;
@@ -1076,6 +1076,97 @@ fn cmd_import(src: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Where `aas load` puts a login that was given no name: into the account it certainly belongs to,
+/// else under a new name. Fails if an account may be its own without that being certain, since
+/// storing it there would replace what that account has.
+async fn account_to_load_into(
+    store: &AccountStore,
+    adapter: aas_providers::Provider,
+    email: Option<&str>,
+    live: Option<&str>,
+) -> anyhow::Result<String> {
+    let derived = aas_core::naming::derive_account_name(email, adapter.id());
+    let Some(live) = live else {
+        return Ok(derived);
+    };
+    let mut unclear = None;
+    for account in store.list(Some(adapter.id()))? {
+        let same_email = match (&account.email, email) {
+            (Some(a), Some(b)) if a.eq_ignore_ascii_case(b) => true,
+            // Someone else's: if it has the derived name, the checks before storing say so.
+            (Some(_), Some(_)) => continue,
+            // Whose the account or the login is was never recorded.
+            _ if account.name == derived => false,
+            _ => continue,
+        };
+        match adapter.relation(&account.name, live).await {
+            Relation::Same => return Ok(account.name),
+            Relation::Unknown => {
+                unclear.get_or_insert(account.name);
+            }
+            // Handed over with `aas email`, perhaps.
+            Relation::OtherPerson if same_email => {
+                unclear.get_or_insert(account.name);
+            }
+            _ => {}
+        }
+    }
+    match unclear {
+        None => Ok(derived),
+        Some(name) => anyhow::bail!(
+            "could not tell whether the current {0} login is the one of {name}, which was left as \
+             it was. If it is, renew it with: aas load {0} {1}; otherwise store it under its own \
+             name: aas load {0} <new-name>",
+            adapter.id(),
+            aas_core::naming::shell_arg(&name)
+        ),
+    }
+}
+
+/// Refuse to put a login into an account that is of another workspace.
+async fn reject_other_workspace(
+    store: &AccountStore,
+    adapter: aas_providers::Provider,
+    name: &str,
+    email: Option<&str>,
+    live: Option<&str>,
+) -> anyhow::Result<()> {
+    let Some(live) = live else {
+        return Ok(());
+    };
+    let refused = match adapter.relation(name, live).await {
+        Relation::Same | Relation::Unknown => false,
+        Relation::OtherWorkspace => true,
+        // Unless the account was handed over with `aas email`.
+        Relation::OtherPerson => {
+            let recorded = store.get(adapter.id(), name)?.and_then(|a| a.email);
+            !matches!((&recorded, email), (Some(a), Some(b)) if a.eq_ignore_ascii_case(b))
+        }
+    };
+    anyhow::ensure!(
+        !refused,
+        "the current {0} login is not the one of {name}: it is of another person, workspace or \
+         organization, or another kind of credential. {name} was left as it was. Store this one \
+         under its own name: aas load {0} <new-name>",
+        adapter.id()
+    );
+    Ok(())
+}
+
+/// Refuse to store the current login under `name` if that would replace someone else's.
+async fn check_load(
+    store: &AccountStore,
+    adapter: aas_providers::Provider,
+    name: &str,
+    email: Option<&str>,
+    live: Option<&str>,
+) -> anyhow::Result<()> {
+    let signed_in = async { email.map(String::from) };
+    login::reject_other_identity(adapter, name, signed_in, "load").await?;
+    login::reject_unknown_identity(adapter, name, email, live)?;
+    reject_other_workspace(store, adapter, name, email, live).await
+}
+
 async fn cmd_load(
     store: &AccountStore,
     provider: Option<String>,
@@ -1130,42 +1221,26 @@ async fn cmd_load(
             }
         }
         let email = adapter.current_email().await;
-        let existing = if let Some(email) = email.as_ref() {
-            store.list(Some(adapter.id()))?.into_iter().find(|account| {
-                account
-                    .email
-                    .as_deref()
-                    .is_some_and(|candidate| candidate.eq_ignore_ascii_case(email))
-            })
-        } else {
-            None
+        let named = match &explicit {
+            Some(name) => Ok(name.clone()),
+            None => account_to_load_into(store, adapter, email.as_deref(), live.as_deref()).await,
         };
-        let final_name = explicit
-            .clone()
-            .or_else(|| existing.as_ref().map(|e| e.name.clone()))
-            .unwrap_or_else(|| {
-                aas_core::naming::derive_account_name(email.as_deref(), adapter.id())
-            });
         // Also covers a derived name: `me@one.example` and `me@two.example` share one.
-        let refusal =
-            login::reject_other_identity(adapter, &final_name, async { email.clone() }, "load")
+        let checked = match named {
+            Ok(name) => check_load(store, adapter, &name, email.as_deref(), live.as_deref())
                 .await
-                .and_then(|()| {
-                    login::reject_unknown_identity(
-                        adapter,
-                        &final_name,
-                        email.as_deref(),
-                        live.as_deref(),
-                    )
-                });
-        if let Err(error) = refusal {
-            if provider.is_some() {
-                return Err(error);
+                .map(|()| name),
+            Err(error) => Err(error),
+        };
+        let final_name = match checked {
+            Ok(name) => name,
+            Err(error) if provider.is_some() => return Err(error),
+            Err(error) => {
+                ui::warn(error);
+                refused_any = true;
+                continue;
             }
-            ui::warn(error);
-            refused_any = true;
-            continue;
-        }
+        };
         match adapter.load_current(&final_name, None).await {
             Ok(()) => {
                 store.set_profile_type(adapter.id(), &final_name, ProfileType::System)?;
@@ -1229,6 +1304,12 @@ async fn cmd_login(
         // Without a name the flow refuses one that exists.
         None => true,
     };
+    // The flow removes them from this process, but the user's shell keeps them.
+    let env_credential = adapter
+        .credential_env()
+        .into_iter()
+        .find(|name| std::env::var(name).is_ok_and(|value| !value.is_empty()));
+    let long_lived = long_lived && adapter == aas_providers::Provider::Claude;
     let final_name = login::run_login_flow(
         adapter,
         name.as_deref(),
@@ -1264,14 +1345,34 @@ async fn cmd_login(
             ));
         }
         if is_new {
-            hint_use_account(adapter, &final_name, long_lived).await;
+            hint_use_account(adapter, &final_name, long_lived, env_credential).await;
+        } else if !system_home
+            && !long_lived
+            && adapter.login_command().is_some()
+            && store.get_active(adapter.id())?.as_deref() == Some(final_name.as_str())
+        {
+            ui::hint(format!(
+                "to use the new login outside aas too:  aas switch {} {}",
+                adapter.id(),
+                aas_core::naming::shell_arg(&final_name)
+            ));
+            if let Some(variable) = env_credential {
+                ui::hint(format!(
+                    "{variable} is set in this shell and hides stored logins: unset it first"
+                ));
+            }
         }
     }
     Ok(())
 }
 
 /// A login leaves the agent's own CLI on the account it had, so say how to use the new one.
-async fn hint_use_account(adapter: aas_providers::Provider, name: &str, long_lived: bool) {
+async fn hint_use_account(
+    adapter: aas_providers::Provider,
+    name: &str,
+    long_lived: bool,
+    env_credential: Option<String>,
+) {
     let Some(cli) = adapter
         .login_command()
         .and_then(|command| command.into_iter().next())
@@ -1285,7 +1386,12 @@ async fn hint_use_account(adapter: aas_providers::Provider, name: &str, long_liv
     if long_lived {
         return;
     }
-    if let Some(load) = adapter.load_before_first_switch(name).await {
+    if let Some(variable) = env_credential {
+        // `aas load` would store what the variable holds, and the CLI would go on using it.
+        ui::hint(format!(
+            "{variable} is set in this shell and hides stored logins: unset it before a switch"
+        ));
+    } else if let Some(load) = adapter.load_before_first_switch(name).await {
         ui::hint(format!(
             "store the login `{cli}` uses now, before the first switch:  {load}"
         ));

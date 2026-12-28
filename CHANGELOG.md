@@ -19,6 +19,12 @@ All notable user-facing changes are recorded here. The format follows
 
 ### Fixed
 
+- `aas load` no longer replaces a stored account that has the same email but is of another Codex
+  workspace, Claude organization or Grok team. Without a name it now stores the login under its own.
+  If that cannot be told, as for a Claude account whose stored login has expired, it stops and gives
+  the command that renews the account by name.
+- After signing in again to the active account, `aas login` says that the agent's own CLI gets the
+  new login with `aas switch`.
 - `aas list` and `aas usage` keep marking the Antigravity account that is current in the system after
   `agy` has renewed its token. The mark used to disappear although it was still the same login.
 
