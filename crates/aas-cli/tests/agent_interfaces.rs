@@ -298,6 +298,53 @@ esac
         }
     }
 
+    /// Inside `aas exec`, a plain `claude` would renew that account and not the expired login.
+    #[test]
+    fn the_printed_renewal_starts_claude_on_the_native_login() {
+        use std::os::unix::fs::PermissionsExt;
+        let mac = Mac::new();
+        mac.import("work", &document("first"));
+        mac.import("home", &document("other"));
+        let native = mac.fixture.0.join("home/.claude");
+        std::fs::create_dir_all(&native).unwrap();
+        let mut expired = login("expired");
+        expired["expiresAt"] = json!(1);
+        std::fs::write(
+            native.join(".credentials.json"),
+            json!({ "claudeAiOauth": expired }).to_string(),
+        )
+        .unwrap();
+        let claude = mac.bin.join("claude");
+        std::fs::write(
+            &claude,
+            "#!/bin/sh\necho \"${CLAUDE_CONFIG_DIR-native} $AAS_SHIM $#\"\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+        let folder = mac.fixture.0.join("profiles/claude-home");
+        let output = mac
+            .command(&["switch", "claude", "work"])
+            .env("CLAUDE_CONFIG_DIR", &folder)
+            .env("HTTPS_PROXY", "http://127.0.0.1:9")
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        let text = String::from_utf8(output.stderr).unwrap();
+        assert!(!output.status.success(), "{text}");
+        let printed = text
+            .split_once("cannot be looked up: start `")
+            .and_then(|(_, rest)| rest.split('`').next())
+            .unwrap_or_else(|| panic!("{text}"));
+        let shell = Command::new("/bin/sh")
+            .args(["-c", printed])
+            .env("PATH", format!("{}:/usr/bin:/bin", mac.bin.display()))
+            .env("CLAUDE_CONFIG_DIR", &folder)
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8(shell.stdout).unwrap(), "native 1 0\n");
+    }
+
     #[test]
     fn follows_a_new_login_and_keeps_the_rest() {
         let mac = Mac::new();

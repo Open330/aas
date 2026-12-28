@@ -475,7 +475,7 @@ impl Provider {
         }
     }
 
-    /// Runs Claude Code on its own login from this shell on a Mac. After `aas export` or inside
+    /// Runs Claude Code on its own login from this shell, except on Windows. After `aas export` or inside
     /// `aas exec`, a plain `claude auth logout` would sign out that stored account instead, and
     /// revoke its login. A config folder the user chose holds the login meant here, so it stays.
     fn native_claude() -> String {
@@ -492,6 +492,18 @@ impl Provider {
             }
         }
         format!("env{command} AAS_SHIM=1 claude")
+    }
+
+    /// How to start Claude Code on its own login. A plain `claude` would start, and renew, a stored
+    /// account inside `aas exec` or through a shim. Windows has no `env` command.
+    fn start_native_claude() -> String {
+        if !cfg!(windows) {
+            format!("start `{}`", Self::native_claude())
+        } else if aas_core::platform::inherits_managed_home("CLAUDE_CONFIG_DIR") {
+            "unset CLAUDE_CONFIG_DIR, start `claude`".to_string()
+        } else {
+            "start `claude`".to_string()
+        }
     }
 
     /// The email of a native login that is certainly none of the stored accounts', and the command
@@ -669,9 +681,11 @@ impl Provider {
                     "{}; if you no longer need it, {}; otherwise: aas load {id} <new-name>",
                     // Storing it over an account could replace a newer login with an expired one.
                     if expired {
-                        "It has expired, so its owner cannot be looked up: start `claude` once to \
-                         renew it and try again"
-                            .to_string()
+                        format!(
+                            "It has expired, so its owner cannot be looked up: {} once to renew it \
+                             and try again",
+                            Self::start_native_claude()
+                        )
                     } else {
                         format!(
                             "If you know it is a stored account's, keep it with: aas load {id} \
