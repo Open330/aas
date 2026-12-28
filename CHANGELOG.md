@@ -5,6 +5,11 @@ All notable user-facing changes are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.2.17] - 2026-12-28
+
+Tested with made-up logins only, on macOS, Linux and Windows. Not tested yet: signing in and switching with
+real accounts, and a real Keychain.
+
 ### Added
 
 - `aas login <provider> <account> --replace` puts another login or key of the same email in the place of
@@ -32,6 +37,9 @@ All notable user-facing changes are recorded here. The format follows
   not signed in to gets the login the account has, if any. A stored account keeps its own MCP logins when
   a switch, `aas load` or a new sign-in updates its login, and does not get those that are in use. An
   account with its own profile therefore needs its own sign-in to such a server in `aas exec`.
+- On macOS, a Claude login that is too long for the Keychain together with the MCP logins is moved from the
+  Keychain to `~/.claude/.credentials.json`, a plain-text file that only you can read. This is not new, but
+  it can happen more often now that the MCP logins stay when you switch.
 - `aas exec` of a loaded Claude account no longer stops with "not current in system" after you sign in to an
   MCP server in Claude.
 - Renewing a stored Claude login also renews the CLI's own copy when only its MCP logins differ.
@@ -889,7 +897,8 @@ real Keychain and renewals of real logins have not been tested yet.
 - Hardened account storage, provider adapters, proxy authentication, retries, installers, and
   portable app packaging.
 
-[Unreleased]: https://github.com/Open330/aas/compare/v0.2.16...HEAD
+[Unreleased]: https://github.com/Open330/aas/compare/v0.2.17...HEAD
+[0.2.17]: https://github.com/Open330/aas/compare/v0.2.16...v0.2.17
 [0.2.16]: https://github.com/Open330/aas/compare/v0.2.15...v0.2.16
 [0.2.15]: https://github.com/Open330/aas/compare/v0.2.14...v0.2.15
 [0.2.14]: https://github.com/Open330/aas/compare/v0.2.13...v0.2.14
