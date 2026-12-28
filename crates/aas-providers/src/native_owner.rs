@@ -150,6 +150,23 @@ pub(crate) fn is_login(provider: Provider, raw: &str) -> bool {
     serde_json::from_str(raw).is_ok_and(|document| holds_login(provider, &document))
 }
 
+/// Whether `stored` has a login or key that `live`, left behind by a signed-out CLI, does not.
+pub(crate) fn is_signed_out(provider: Provider, live: &str, stored: &str) -> bool {
+    let holds = |raw: &str| {
+        stored_document(provider, raw).is_none_or(|document| holds_login(provider, &document))
+    };
+    let long_lived = provider == Provider::Claude && crate::claude::is_long_lived(live);
+    !long_lived && !holds(live) && (holds(stored) || is_key(provider, stored))
+}
+
+/// Whether a stored Grok file has more than one sign-in.
+pub(crate) fn holds_several(provider: Provider, stored: &str) -> bool {
+    provider == Provider::Grok
+        && stored_document(provider, stored).is_some_and(|document| {
+            grok_entry(&document).is_none() && holds_login(provider, &document)
+        })
+}
+
 /// Whether the document signs anyone in. A signed-out CLI can leave a file without a login.
 fn holds_login(provider: Provider, document: &Value) -> bool {
     fn any_text(value: &Value) -> bool {

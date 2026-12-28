@@ -95,7 +95,8 @@ fn serve(mut stream: TcpStream, dir: &Path, url: &str) {
             "200 OK",
             json!({"five_hour":{"utilization":used,"resets_at":reset}}),
         )
-    } else if request.contains("bearer replaced") {
+    } else if request.contains("bearer replaced") && request.starts_with("get /api/oauth/usage") {
+        // Only then: a sign-in asks for the profile of the login it replaces.
         let next: &[&str] = if request.contains("replaced-by-none") {
             &["remove", "my work"]
         } else {
@@ -744,8 +745,18 @@ fn what_claude_wrote_down_tells_the_organization_of_a_sign_in() {
     let (ok, text) = sign_in("one", "{}", &[]);
     assert!(ok, "{text}");
 
+    // Signed out in Claude's home: not even on purpose does that replace a login.
+    let left = r#"{"mcpOAuth":{"x":{"accessToken":"m"}}}"#;
+    f.program(
+        "claude",
+        &format!("printf '%s' '{left}' > \"$CLAUDE_CONFIG_DIR/.credentials.json\""),
+    );
+    let before = stored();
+    let r = f.aas(&["login", "claude", "work", "--replace"]);
+    assert!(!r.status.success() && stored() == before, "{r:?}");
+
     // Signed out: there is no login to lose.
-    std::fs::write(&work, r#"{"mcpOAuth":{"x":{"accessToken":"m"}}}"#).unwrap();
+    std::fs::write(&work, left).unwrap();
     let (ok, text) = sign_in("two", "{}", &[]);
     assert!(ok && stored() == claude("two", FAR), "{text}");
 }

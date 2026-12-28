@@ -1159,6 +1159,7 @@ async fn check_load(
     live: Option<&str>,
 ) -> anyhow::Result<()> {
     let signed_in = async { email.map(String::from) };
+    login::reject_signed_out(adapter, name, live)?;
     login::reject_other_identity(adapter, name, signed_in, "load").await?;
     login::reject_unknown_identity(adapter, name, email, live)?;
     reject_other_workspace(store, adapter, name, email, live).await

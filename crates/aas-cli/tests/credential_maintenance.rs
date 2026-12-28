@@ -18,6 +18,10 @@ impl Fixture {
         let f = Self(dir);
         f.auth("e30.eyJleHAiOjF9.sig"); // exp=1
         f.cli("exit 0\n");
+        // Never the real Keychain, which `AAS_NO_KEYCHAIN` leaves to Claude's own login.
+        let security = f.0.join("bin/security");
+        std::fs::write(&security, "#!/bin/sh\nexit 44\n").unwrap();
+        std::fs::set_permissions(security, std::fs::Permissions::from_mode(0o700)).unwrap();
         f
     }
     fn auth(&self, token: &str) {
@@ -859,6 +863,25 @@ fn signing_in_again_does_not_replace_the_login_of_another_workspace() {
     std::fs::write(auth("grok", "g"), &several).unwrap();
     let (ok, text) = sign_in("grok", &grok("own", "d"), "g");
     assert!(!ok && stored("grok", "g") == several, "{text}");
+
+    assert!(text.contains("several sign-ins"), "{text}");
+
+    // What a signed-out CLI leaves behind is not a login to store.
+    let good = stored("codex", "c");
+    for signed_out in [
+        "{}",
+        r#"{"tokens":null}"#,
+        r#"{"tokens":{"access_token":""}}"#,
+    ] {
+        for name in ["c", "c --replace"] {
+            let (ok, text) = sign_in("codex", signed_out, name);
+            assert!(!ok && text.contains("signed out"), "{text}");
+        }
+        std::fs::write(f.0.join("native/auth.json"), signed_out).unwrap();
+        let r = f.command().args(["load", "codex", "c"]).output().unwrap();
+        assert!(!r.status.success(), "{r:?}");
+        assert_eq!(stored("codex", "c"), good);
+    }
 
     // Nothing to lose, and one without an access token is still of its workspace.
     for signed_out in ["{}", r#"{"tokens":null}"#] {

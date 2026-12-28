@@ -42,6 +42,21 @@ impl Fixture {
             .env_remove("KIMI_KEY")
             .env_remove("MOONSHOT_API_KEY")
             .env_remove("MOONSHOT_KEY");
+        #[cfg(target_os = "macos")]
+        {
+            // Never the real Keychain, which `AAS_NO_KEYCHAIN` leaves to Claude's own login.
+            use std::os::unix::fs::PermissionsExt;
+            let bin = home.join("no-keychain");
+            let security = bin.join("security");
+            if !security.exists() {
+                std::fs::create_dir_all(&bin).unwrap();
+                std::fs::write(&security, "#!/bin/sh\nexit 44\n").unwrap();
+                let mode = std::fs::Permissions::from_mode(0o700);
+                std::fs::set_permissions(&security, mode).unwrap();
+            }
+            let path = std::env::var("PATH").unwrap();
+            cmd.env("PATH", format!("{}:{path}", bin.display()));
+        }
         if cfg!(windows) {
             // Windows does not take the home from a variable.
             for (name, dir) in [
