@@ -34,9 +34,10 @@ Examples:
   aas load                 store the logins your agent CLIs use now (start here)
   aas usage                cached usage for every account (`--fresh` for live)
   aas login claude work    add a Claude account as an isolated profile
-  aas switch codex work    make a stored account active
   aas e work               run the agent under a profile
-  aas e work claude        cross-provider: run Claude's UI on this backend";
+  aas login codex personal add a Codex account; a name is used once across providers
+  aas switch personal      make a stored account active
+  aas e personal claude    cross-provider: run Claude's UI on this backend";
 
 #[derive(Parser)]
 #[command(
@@ -1312,7 +1313,7 @@ async fn cmd_switch(store: &AccountStore, a: &str, b: Option<&str>) -> anyhow::R
 
 fn cmd_rename(store: &AccountStore, from: &str, to: &str) -> anyhow::Result<()> {
     let Some(account) = store.get_by_name(from)? else {
-        anyhow::bail!("Account not found: {from}");
+        anyhow::bail!("Account not found: {from}. See the stored ones with: aas list");
     };
     let provider_key = normalize_provider_key(&account.provider);
     let _lifecycle =
@@ -1333,7 +1334,7 @@ fn cmd_email(
     clear: bool,
 ) -> anyhow::Result<()> {
     let Some(account) = store.get_by_name(name)? else {
-        anyhow::bail!("Account not found: {name}");
+        anyhow::bail!("Account not found: {name}. See the stored ones with: aas list");
     };
     let id = format!("{}/{name}", account.provider);
     if clear {
@@ -1365,7 +1366,7 @@ fn cmd_remove(store: &AccountStore, args: &[String]) -> anyhow::Result<()> {
     let (prov, name) = match args {
         [name] => {
             let Some(acct) = store.get_by_name(name)? else {
-                anyhow::bail!("Account not found: {name}");
+                anyhow::bail!("Account not found: {name}. See the stored ones with: aas list");
             };
             (acct.provider, name.clone())
         }
@@ -1476,7 +1477,7 @@ fn cmd_set_hidden(store: &AccountStore, args: &[String], hidden: bool) -> anyhow
 
 fn cmd_sharing(store: &AccountStore, name: &str, share: &ShareArgs) -> anyhow::Result<()> {
     let Some(acct) = store.get_by_name(name)? else {
-        anyhow::bail!("Account not found: {name}");
+        anyhow::bail!("Account not found: {name}. See the stored ones with: aas list");
     };
     if !matches!(
         normalize_provider_key(&acct.provider).as_str(),

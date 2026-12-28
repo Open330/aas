@@ -448,7 +448,7 @@ fn resolve_target(store: &AccountStore, name: &str) -> anyhow::Result<aas_core::
             "No active account for provider '{provider}'. Name an account, or run: aas switch <account>"
         );
     }
-    anyhow::bail!("Account not found: {name}");
+    anyhow::bail!("Account not found: {name}. See the stored ones with: aas list");
 }
 
 /// How long `aas exec <provider>` waits for usage before falling back to the active account.

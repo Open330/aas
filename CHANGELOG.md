@@ -13,6 +13,9 @@ All notable user-facing changes are recorded here. The format follows
 - After adding an account, `aas login` says that the agent's own CLI does not use it yet, how to run
   it once or switch to it, and what to store before the first switch. The quick start and `aas --help`
   now begin with `aas load`.
+- When a name is already used by another provider's account, the message says that a name can be used
+  only once across all providers and suggests one, such as `work.claude`. The README used names that
+  could not be created together, or were never created.
 
 ### Fixed
 

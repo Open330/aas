@@ -177,7 +177,7 @@ fn stale_env_vars(
 
 pub fn cmd_export(store: &AccountStore, name: &str, shell: Shell) -> anyhow::Result<()> {
     let Some(acct) = store.get_by_name(name)? else {
-        anyhow::bail!("Account not found: {name}");
+        anyhow::bail!("Account not found: {name}. See the stored ones with: aas list");
     };
     let key = normalize_provider_key(&acct.provider);
     let system = acct.profile_type == Some(ProfileType::System);
