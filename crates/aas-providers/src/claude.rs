@@ -13,6 +13,7 @@ use aas_core::keychain::{
 };
 use aas_core::platform::{claude_credentials_path, claude_scoped_config_dir};
 use aas_core::secure_store::{get_secret, set_renewed_secret, write_restricted_file};
+use aas_core::store::AccountStore;
 use aas_core::usage::{Meter, Usage};
 use jiff::Timestamp;
 use serde_json::{json, Value};
@@ -476,6 +477,17 @@ pub(crate) fn with_current_mcp_logins(login: &str, current: &[String]) -> String
     with_login(&Value::Object(merged).to_string(), login)
 }
 
+fn restore_credentials_file(before: Option<&str>) -> std::io::Result<()> {
+    let path = claude_credentials_path();
+    match before {
+        Some(raw) => write_restricted_file(&path, raw),
+        None => match std::fs::remove_file(path) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
+            _ => Ok(()),
+        },
+    }
+}
+
 /// asx `writeActiveCredentials`.
 fn write_active_credentials(raw: &str) -> anyhow::Result<()> {
     if cfg!(target_os = "macos") {
@@ -497,9 +509,18 @@ fn write_active_credentials(raw: &str) -> anyhow::Result<()> {
             return Ok(());
         }
         if !credential_fits_security_cli(raw) {
+            let before = std::fs::read_to_string(&file).ok();
             write_restricted_file(&file, raw)?;
             if let Err(error) = delete_credential(&svc) {
-                let _ = std::fs::remove_file(&file);
+                match read_credential_result(&svc) {
+                    // Interrupted, the tool can have deleted it all the same.
+                    Ok(None) => return Ok(()),
+                    Ok(Some(_)) => {
+                        let _ = restore_credentials_file(before.as_deref());
+                    }
+                    // The file can be the only copy.
+                    Err(_) => {}
+                }
                 return Err(error.into());
             }
             return Ok(());
@@ -545,7 +566,7 @@ pub(crate) async fn relation(account: &str, live: &str, stored: &str, signed_in:
         None
     };
     let noted = || {
-        let store = aas_core::store::AccountStore::open_default();
+        let store = AccountStore::open_default();
         store
             .get(PROVIDER, account)
             .ok()
@@ -906,29 +927,25 @@ pub(crate) async fn switch_to(account: &str) -> anyhow::Result<()> {
     let stored = get_secret(PROVIDER, account).ok_or_else(|| {
         anyhow::anyhow!("No credentials stored for {PROVIDER}/{account}. Use 'aas load' first.")
     })?;
-    let previous = read_current_credentials();
-    if !is_long_lived(&stored) {
-        let current: Vec<_> = native_credentials()?
-            .into_iter()
-            .map(|(raw, _)| raw)
-            .collect();
-        write_active_credentials(&with_current_mcp_logins(&stored, &current))?;
+    let store = AccountStore::open_default();
+    let before = store.get_active(PROVIDER)?;
+    // First, as it is the easier one to undo: the native copies may not fit back where they were.
+    set_active(PROVIDER, account)?;
+    if is_long_lived(&stored) {
+        return Ok(());
     }
-    if let Err(error) = set_active(PROVIDER, account) {
-        let rollback = if is_long_lived(&stored) {
-            Ok(())
-        } else if let Some(previous) = previous {
-            write_active_credentials(&previous).map_err(|e| std::io::Error::other(e.to_string()))
-        } else {
-            clear_current()
-                .await
-                .map_err(|e| std::io::Error::other(e.to_string()))
-        };
-        anyhow::bail!(
-            "could not update active Claude marker: {error}; native rollback={rollback:?}"
-        );
+    let written = native_credentials()
+        .map_err(anyhow::Error::from)
+        .and_then(|current| {
+            let current: Vec<_> = current.into_iter().map(|(raw, _)| raw).collect();
+            write_active_credentials(&with_current_mcp_logins(&stored, &current))
+        });
+    if let Err(error) = &written {
+        if let Err(marker) = store.restore_active(PROVIDER, before.as_deref()) {
+            anyhow::bail!("{error}; {account} is still marked as active: {marker}");
+        }
     }
-    Ok(())
+    written
 }
 
 pub(crate) async fn clear_current() -> anyhow::Result<()> {
@@ -1011,7 +1028,7 @@ async fn own_login_matches(account: &str, used: &str) -> bool {
     let Some(native) = read_current_credentials() else {
         return false;
     };
-    let Ok(accounts) = aas_core::store::AccountStore::open_default().list(Some(PROVIDER)) else {
+    let Ok(accounts) = AccountStore::open_default().list(Some(PROVIDER)) else {
         return false;
     };
     let stored: Vec<String> = accounts

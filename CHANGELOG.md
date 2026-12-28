@@ -33,6 +33,7 @@ All notable user-facing changes are recorded here. The format follows
   a switch or `aas load` updates its login, and does not get those that are in use. An account with its own
   profile therefore needs its own sign-in to such a server in `aas exec`.
 - Renewing a stored Claude login also renews the CLI's own copy when only its MCP logins differ.
+- On macOS, an `aas switch claude` that fails partway no longer loses what was in Claude's credentials file.
 - When the CLI's own Claude login has expired, `aas switch` gives a command that renews that login. Inside
   `aas exec`, or with the `claude` shim, the old advice to start `claude` renewed a stored account instead.
 
