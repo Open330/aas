@@ -1507,6 +1507,8 @@ fn cmd_remove(store: &AccountStore, args: &[String]) -> anyhow::Result<()> {
         }
     }
 
+    // Asked while its login is still there to compare with.
+    let left = get_adapter(&prov).and_then(|adapter| adapter.left_after_removing(&name));
     let quarantine = secure_store::quarantine_secret(&prov, &name)?;
     match store.remove(&prov, &name) {
         Ok(true) => {
@@ -1523,6 +1525,17 @@ fn cmd_remove(store: &AccountStore, args: &[String]) -> anyhow::Result<()> {
                     "Claude Code's own login for this profile may still be in the Keychain ({error}). \
                      In a terminal on that Mac, delete it with: {}",
                     aas_providers::delete_claude_item_command(&name)
+                ));
+            }
+            if let Some(give_up) = left {
+                ui::hint(format!(
+                    "outside aas, {prov} {} signed in with that login, of which aas has no copy \
+                     now, so `aas switch` will not replace it. If you no longer need it, {give_up}",
+                    if prov == "claude" {
+                        "may still be"
+                    } else {
+                        "is still"
+                    }
                 ));
             }
         }

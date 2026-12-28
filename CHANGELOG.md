@@ -26,6 +26,9 @@ All notable user-facing changes are recorded here. The format follows
 - Signing in again to an account made by `aas load` no longer overwrites the login of another account
   that the agent's CLI is using, which could be its only working copy. The CLI gets the new login only
   if it was using that account.
+- `aas remove` says when the agent's own CLI is still signed in to the removed account and how to give
+  that login up, and so do the refusals of `aas switch`. Before, the next switch refused to replace it
+  and only told to store it again.
 - After signing in again to the active account, `aas login` says that the agent's own CLI gets the
   new login with `aas switch`.
 - `aas list` and `aas usage` keep marking the Antigravity account that is current in the system after
