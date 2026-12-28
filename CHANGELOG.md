@@ -5,6 +5,11 @@ All notable user-facing changes are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.2.16] - 2026-12-28
+
+Tested with made-up logins only, on macOS, Linux and Windows. Not tested yet: signing in again and
+signing out with real accounts, and a real Keychain.
+
 ### Changed
 
 - The first `aas switch` no longer leaves new users stuck. If the agent's CLI was already signed in
@@ -850,7 +855,8 @@ real Keychain and renewals of real logins have not been tested yet.
 - Hardened account storage, provider adapters, proxy authentication, retries, installers, and
   portable app packaging.
 
-[Unreleased]: https://github.com/Open330/aas/compare/v0.2.15...HEAD
+[Unreleased]: https://github.com/Open330/aas/compare/v0.2.16...HEAD
+[0.2.16]: https://github.com/Open330/aas/compare/v0.2.15...v0.2.16
 [0.2.15]: https://github.com/Open330/aas/compare/v0.2.14...v0.2.15
 [0.2.14]: https://github.com/Open330/aas/compare/v0.2.13...v0.2.14
 [0.2.13]: https://github.com/Open330/aas/compare/v0.2.12...v0.2.13
