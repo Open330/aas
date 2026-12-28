@@ -396,6 +396,25 @@ pub(crate) fn native_credentials() -> std::io::Result<Vec<(String, Option<PathBu
     Ok(found)
 }
 
+/// `signed_in` with the MCP server logins of the `earlier` credentials, the first one that has any
+/// of a kind winning. Claude Code keeps them beside its own login. `None` if there are none to add.
+pub(crate) fn with_mcp_logins(signed_in: &str, earlier: &[&String]) -> Option<String> {
+    let mut document: Value = serde_json::from_str(signed_in).ok()?;
+    let entries = document.as_object_mut()?;
+    let before = entries.len();
+    for raw in earlier {
+        let Ok(Value::Object(earlier)) = serde_json::from_str(raw) else {
+            continue;
+        };
+        for (key, value) in earlier {
+            if key.starts_with("mcp") {
+                entries.entry(key).or_insert(value);
+            }
+        }
+    }
+    (entries.len() > before).then(|| document.to_string())
+}
+
 /// asx `writeActiveCredentials`.
 fn write_active_credentials(raw: &str) -> anyhow::Result<()> {
     if cfg!(target_os = "macos") {

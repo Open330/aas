@@ -23,6 +23,9 @@ All notable user-facing changes are recorded here. The format follows
   workspace, Claude organization or Grok team. Without a name it now stores the login under its own.
   If that cannot be told, as for a Claude account whose stored login has expired, it stops and gives
   the command that renews the account by name.
+- Signing in again to an account made by `aas load` no longer overwrites the login of another account
+  that the agent's CLI is using, which could be its only working copy. The CLI gets the new login only
+  if it was using that account.
 - After signing in again to the active account, `aas login` says that the agent's own CLI gets the
   new login with `aas switch`.
 - `aas list` and `aas usage` keep marking the Antigravity account that is current in the system after

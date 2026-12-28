@@ -145,6 +145,11 @@ fn text<'a>(value: &'a Value, pointer: &str) -> Option<&'a str> {
         .filter(|text| !text.is_empty())
 }
 
+/// Whether `raw` holds a login at all, not only what the agent keeps beside it.
+pub(crate) fn is_login(provider: Provider, raw: &str) -> bool {
+    serde_json::from_str(raw).is_ok_and(|document| holds_login(provider, &document))
+}
+
 /// Whether the document signs anyone in. A signed-out CLI can leave a file without a login.
 fn holds_login(provider: Provider, document: &Value) -> bool {
     fn any_text(value: &Value) -> bool {
