@@ -10,9 +10,9 @@ All notable user-facing changes are recorded here. The format follows
 - `aas load <provider>` without a name no longer puts the login into a signed-out account that is of
   another organization or workspace, or while another account has this very login. If aas cannot tell, it
   stops and gives the commands to go on.
-- On macOS, aas looks at the Keychain again when its tool reports an error. `aas switch claude` no longer
-  reports a failure when the new login is in place, and says so if it cannot tell. A stored login that is
-  too long for the Keychain keeps its file unless the Keychain still has the earlier one.
+- On macOS, `aas switch claude` no longer reports a failure when the Keychain tool failed but the new login
+  is in place, and says so if it cannot tell. If the tool fails while aas stores a login that is too long
+  for the Keychain, the file with that login stays unless the Keychain still has the earlier one.
 
 ## [0.2.17] - 2026-12-28
 
