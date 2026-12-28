@@ -529,6 +529,15 @@ impl Provider {
     /// How `live` relates to the login stored for `account`: one email can have several Codex
     /// workspaces or Claude organizations, so the same email does not make it the same account.
     pub async fn relation(&self, account: &str, live: &str) -> Relation {
+        self.relate(account, live, false).await
+    }
+
+    /// The same for a sign-in that was just made in the current home.
+    pub async fn relation_of_sign_in(&self, account: &str, live: &str) -> Relation {
+        self.relate(account, live, true).await
+    }
+
+    async fn relate(&self, account: &str, live: &str, signed_in: bool) -> Relation {
         let Some(stored) = aas_core::secure_store::get_secret(self.id(), account) else {
             return Relation::Same; // nothing to lose
         };
@@ -542,21 +551,28 @@ impl Provider {
         if claude::is_long_lived(live) != claude::is_long_lived(&stored) {
             return Relation::OtherWorkspace;
         }
-        // Only Anthropic knows, and only while both logins are valid.
-        let Some(live) = claude::login_owner(live).await else {
-            return Relation::Unknown;
-        };
-        match claude::login_owner(&stored).await {
-            None => Relation::Unknown,
-            Some(stored) if !stored.email.eq_ignore_ascii_case(&live.email) => {
-                Relation::OtherPerson
-            }
-            Some(stored) if stored.organization != live.organization => Relation::OtherWorkspace,
-            Some(_) => Relation::Same,
-        }
+        claude::relation(account, live, &stored, signed_in).await
     }
 
-    async fn is_someone_elses(&self, account: &str, live: &str) -> bool {
+    /// Whether `live` is what the CLI leaves behind when signed out: no login to store.
+    pub fn is_signed_out(&self, live: &str) -> bool {
+        native_owner::is_signed_out(*self, live)
+    }
+
+    /// Whether `account` holds more than one sign-in, as a Grok file can.
+    pub fn has_several_logins(&self, account: &str) -> bool {
+        aas_core::secure_store::get_secret(self.id(), account)
+            .is_some_and(|stored| native_owner::holds_several(*self, &stored))
+    }
+
+    /// Whether `account` holds an API key or a long-lived token, which signing in would replace and
+    /// nobody could get back by signing in.
+    pub fn has_key(&self, account: &str) -> bool {
+        aas_core::secure_store::get_secret(self.id(), account)
+            .is_some_and(|stored| native_owner::is_key(*self, &stored))
+    }
+
+    pub(crate) async fn is_someone_elses(&self, account: &str, live: &str) -> bool {
         matches!(
             self.relation(account, live).await,
             Relation::OtherWorkspace | Relation::OtherPerson

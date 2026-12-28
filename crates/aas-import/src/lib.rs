@@ -187,7 +187,20 @@ pub fn import_bundle(bundle: &Bundle) -> RestoreReport {
             }
         }
 
-        match store.add(ba.record.clone()) {
+        let mut record = ba.record.clone();
+        if aas_core::naming::normalize_provider_key(&record.provider) == "claude" {
+            if ba.credential.is_none() || ba.credential == previous_secret {
+                // The login stays, and so does what is known of it.
+                record.omit_organization();
+            } else {
+                let organization = record.organization().map(String::from);
+                let here = aas_core::model::profile_organization(&record.name).map(|(_, id)| id);
+                if organization.is_some() || here.is_some() || previous_secret.is_some() {
+                    record.set_organization(organization.as_deref(), here.as_deref());
+                }
+            }
+        }
+        match store.add(record) {
             Ok(_) => {
                 report.accounts += 1;
                 if let Some(secret) = stored {

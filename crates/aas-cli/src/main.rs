@@ -188,6 +188,10 @@ enum Command {
         /// Keys are scoped to the platform that issued them.
         #[arg(long, value_name = "ID")]
         endpoint: Option<String>,
+        /// Replace the login or key the account has, even by one of another workspace of the same
+        /// email. The account's settings and sessions stay.
+        #[arg(long)]
+        replace: bool,
         #[command(flatten)]
         share: ShareArgs,
     },
@@ -364,6 +368,7 @@ async fn main() {
             long_lived,
             device_auth,
             endpoint,
+            replace,
             share,
         } => {
             cmd_login(
@@ -373,6 +378,7 @@ async fn main() {
                 long_lived,
                 device_auth,
                 endpoint.as_deref(),
+                replace,
                 &share,
             )
             .await
@@ -1134,17 +1140,8 @@ async fn reject_other_workspace(
     let Some(live) = live else {
         return Ok(());
     };
-    let refused = match adapter.relation(name, live).await {
-        Relation::Same | Relation::Unknown => false,
-        Relation::OtherWorkspace => true,
-        // Unless the account was handed over with `aas email`.
-        Relation::OtherPerson => {
-            let recorded = store.get(adapter.id(), name)?.and_then(|a| a.email);
-            !matches!((&recorded, email), (Some(a), Some(b)) if a.eq_ignore_ascii_case(b))
-        }
-    };
     anyhow::ensure!(
-        !refused,
+        !login::is_of_another(store, adapter, name, email, live).await?,
         "the current {0} login is not the one of {name}: it is of another person, workspace or \
          organization, or another kind of credential. {name} was left as it was. Store this one \
          under its own name: aas load {0} <new-name>",
@@ -1220,6 +1217,18 @@ async fn cmd_load(
                 continue;
             }
         }
+        if live
+            .as_deref()
+            .is_some_and(|live| adapter.is_signed_out(live))
+        {
+            if provider.is_none() {
+                continue;
+            }
+            anyhow::bail!(
+                "{0} is signed out, so there is no login to store",
+                adapter.id()
+            );
+        }
         let email = adapter.current_email().await;
         let named = match &explicit {
             Some(name) => Ok(name.clone()),
@@ -1262,6 +1271,7 @@ async fn cmd_load(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn cmd_login(
     store: &AccountStore,
     provider: Option<String>,
@@ -1269,6 +1279,7 @@ async fn cmd_login(
     long_lived: bool,
     device_auth: bool,
     endpoint: Option<&str>,
+    replace: bool,
     share: &ShareArgs,
 ) -> anyhow::Result<()> {
     // Resolve provider (explicit, or inferred from an existing account name).
@@ -1317,6 +1328,7 @@ async fn cmd_login(
         device_auth,
         system_home,
         endpoint,
+        replace,
     )
     .await?;
     if let Some(final_name) = final_name {
@@ -1681,7 +1693,8 @@ async fn cmd_refresh(
         let account = store.get(&prov, &name)?;
         let system_home = account.and_then(|item| item.profile_type) == Some(ProfileType::System);
         let relogged =
-            login::run_login_flow(adapter, Some(&name), false, false, system_home, None).await?;
+            login::run_login_flow(adapter, Some(&name), false, false, system_home, None, false)
+                .await?;
         if relogged.is_some() {
             warn_unreadable_claude_item(&prov, &name);
             return Ok(());

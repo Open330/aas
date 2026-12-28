@@ -69,6 +69,18 @@ pub(crate) fn store_account_secret(
     email: Option<String>,
     secret: &str,
 ) -> anyhow::Result<()> {
+    store_login(provider, name, label, email, None, secret)
+}
+
+/// `organization` is the Claude one, if it is known.
+pub(crate) fn store_login(
+    provider: &str,
+    name: &str,
+    label: Option<&str>,
+    email: Option<String>,
+    organization: Option<&str>,
+    secret: &str,
+) -> anyhow::Result<()> {
     let provider_key = aas_core::naming::normalize_provider_key(provider);
     // Adapters normally run under Provider's provider-wide lifecycle lock. Keep a narrower commit
     // lock as a safety net for internal/direct callers and tests without making the outer lock
@@ -84,12 +96,20 @@ pub(crate) fn store_account_secret(
     let mut record = AccountRecord::new(provider, name);
     record.label = Some(label.unwrap_or(name).to_string());
     record.email = email;
+    if provider_key == "claude" {
+        let here = aas_core::model::profile_organization(name).map(|(_, id)| id);
+        if organization.is_some() || here.is_some() || previous_secret.is_some() {
+            record.set_organization(organization, here.as_deref());
+        }
+    }
     store.add(record)?;
 
     if let Err(error) = secure_store::set_secret(provider, name, secret) {
         let mut rollback_errors = Vec::new();
         match previous_account {
-            Some(previous) => {
+            Some(mut previous) => {
+                // Without any, the note made above would stay.
+                previous.meta.get_or_insert_with(|| serde_json::json!({}));
                 if let Err(rollback) = store.add(previous) {
                     rollback_errors.push(format!("account={rollback}"));
                 }

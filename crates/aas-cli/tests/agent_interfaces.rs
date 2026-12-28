@@ -1,6 +1,21 @@
 use serde_json::{json, Value};
 use std::{path::PathBuf, process::Command};
 
+/// Never the real Keychain, which `AAS_NO_KEYCHAIN` leaves to Claude's own login.
+#[cfg(target_os = "macos")]
+fn no_keychain(command: &mut Command, dir: &std::path::Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let bin = dir.join("no-keychain");
+    let security = bin.join("security");
+    if !security.exists() {
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(&security, "#!/bin/sh\nexit 44\n").unwrap();
+        std::fs::set_permissions(&security, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let path = std::env::var("PATH").unwrap();
+    command.env("PATH", format!("{}:{path}", bin.display()));
+}
+
 struct Fixture(PathBuf);
 impl Fixture {
     fn new() -> Self {
@@ -42,6 +57,8 @@ impl Fixture {
             .env_remove("KIMI_KEY")
             .env_remove("MOONSHOT_API_KEY")
             .env_remove("MOONSHOT_KEY");
+        #[cfg(target_os = "macos")]
+        no_keychain(&mut cmd, &home);
         if cfg!(windows) {
             // Windows does not take the home from a variable.
             for (name, dir) in [
@@ -1464,7 +1481,10 @@ fn state_moves_from_the_old_directory_and_the_link_is_removed_on_finish() {
     )
     .unwrap();
     let aas = |args: &[&str]| {
-        Command::new(env!("CARGO_BIN_EXE_aas"))
+        let mut command = Command::new(env!("CARGO_BIN_EXE_aas"));
+        #[cfg(target_os = "macos")]
+        no_keychain(&mut command, &root);
+        command
             .env("HOME", &root)
             .env("AAS_NO_KEYCHAIN", "1")
             .env_remove("AAS_CONFIG_DIR")

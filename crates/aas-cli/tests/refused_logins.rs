@@ -95,7 +95,8 @@ fn serve(mut stream: TcpStream, dir: &Path, url: &str) {
             "200 OK",
             json!({"five_hour":{"utilization":used,"resets_at":reset}}),
         )
-    } else if request.contains("bearer replaced") {
+    } else if request.contains("bearer replaced") && request.starts_with("get /api/oauth/usage") {
+        // Only then: a sign-in asks for the profile of the login it replaces.
         let next: &[&str] = if request.contains("replaced-by-none") {
             &["remove", "my work"]
         } else {
@@ -174,8 +175,11 @@ impl Fixture {
             "claude",
             &format!(
                 "[ \"$1\" = setup-token ] && exit 0\n\
-                 printf '%s' '{}' > \"$CLAUDE_CONFIG_DIR/.credentials.json\"",
-                claude("new", FAR)
+                 printf '%s' '{}' > \"$CLAUDE_CONFIG_DIR/.credentials.json\"\n\
+                 printf '%s' '{}' > \"$CLAUDE_CONFIG_DIR/.claude.json\"",
+                claude("new", FAR),
+                json!({"oauthAccount":{"emailAddress":"me@home.example",
+                    "organizationUuid":"one"}})
             ),
         );
         f
@@ -591,4 +595,186 @@ fn a_login_does_not_suggest_loading_while_a_variable_hides_the_one_in_use() {
     assert!(output.status.success(), "{text}");
     assert!(text.contains("CLAUDE_CODE_OAUTH_TOKEN is set"), "{text}");
     assert!(!text.contains("aas load"), "{text}");
+}
+
+/// Claude's login does not name its organization, and has usually expired when one signs in again.
+#[test]
+fn signing_in_again_does_not_replace_the_login_of_another_organization() {
+    let f = Fixture::new();
+    let sign_in = |token: &str, args: &[&str]| {
+        let login = claude(token, FAR);
+        f.program(
+            "claude",
+            &format!(
+                "[ \"$1\" = setup-token ] && exit 0\n\
+                 printf '%s' '{login}' > \"$CLAUDE_CONFIG_DIR/.credentials.json\""
+            ),
+        );
+        let output = f.aas(&[&["login", "claude"], args].concat());
+        let text = String::from_utf8_lossy(&output.stderr).into_owned();
+        (output.status.success(), text)
+    };
+    let work = f.dir.join("aas/profiles/claude-work/.credentials.json");
+    let stored = || std::fs::read_to_string(&work).unwrap();
+    let run = |args: &[&str]| {
+        let output = f.aas(args);
+        assert!(output.status.success(), "{output:?}");
+    };
+    assert!(sign_in("one", &["work"]).0);
+    let (ok, text) = sign_in("two", &["work"]);
+    assert!(
+        !ok && text.contains("aas login claude <new-name>"),
+        "{text}"
+    );
+    assert_eq!(stored(), claude("one", FAR));
+
+    let expired = claude("one-old", 1);
+    std::fs::write(&work, &expired).unwrap();
+    let (ok, text) = sign_in("two", &["work"]);
+    assert!(!ok && stored() == expired, "{text}");
+    let (ok, text) = sign_in("one", &["work"]);
+    assert!(ok && stored() == claude("one", FAR), "{text}");
+
+    // An imported login may be of any organization, and so is the one of a new owner.
+    let bundle = f.dir.join("bundle.json");
+    let account = json!({"provider":"claude","name":"work","addedAt":"2026-01-01",
+        "email":"me@home.example","credential":expired});
+    let document = json!({"version":1,"accounts":[account]}).to_string();
+    std::fs::write(&bundle, document).unwrap();
+    run(&["import", bundle.to_str().unwrap()]);
+    let (ok, text) = sign_in("two", &["work"]);
+    assert!(ok && stored() == claude("two", FAR), "{text}");
+    std::fs::write(&work, &expired).unwrap();
+    run(&["email", "work", "someone@else.example"]);
+    run(&["email", "work", "me@home.example"]);
+    let (ok, text) = sign_in("one", &["work"]);
+    assert!(ok && stored() == claude("one", FAR), "{text}");
+
+    // A long-lived token is only replaced by another one.
+    let long = ["login", "claude", "server", "--long-lived"];
+    run(&long);
+    let server = f.dir.join("aas/profiles/claude-server/.credentials.json");
+    let token = std::fs::read_to_string(&server).unwrap();
+    let (ok, text) = sign_in("one", &["server"]);
+    assert!(
+        !ok && text.contains("aas login claude server --long-lived"),
+        "{text}"
+    );
+    assert_eq!(std::fs::read_to_string(&server).unwrap(), token);
+    run(&long);
+}
+
+/// Claude writes down in its home who signed in. In a profile that also tells of a `/login` made
+/// there; after a sign-in it tells what Anthropic could not be asked.
+#[test]
+fn what_claude_wrote_down_tells_the_organization_of_a_sign_in() {
+    let f = Fixture::new();
+    let written = |organization: &str| {
+        json!({"oauthAccount":{"emailAddress":"me@home.example","organizationUuid":organization}})
+            .to_string()
+    };
+    // `token` is one the server knows (`one`, `two`) or not.
+    let sign_in = |token: &str, config: &str, args: &[&str]| {
+        let login = claude(token, FAR);
+        f.program(
+            "claude",
+            &format!(
+                "printf '%s' '{login}' > \"$CLAUDE_CONFIG_DIR/.credentials.json\"\n\
+                 printf '%s' '{config}' > \"$CLAUDE_CONFIG_DIR/.claude.json\""
+            ),
+        );
+        let output = f.aas(&[&["login", "claude", "work"], args].concat());
+        let text = String::from_utf8_lossy(&output.stderr).into_owned();
+        (output.status.success(), text)
+    };
+    let home = f.dir.join("aas/profiles/claude-work");
+    let work = home.join(".credentials.json");
+    let stored = || std::fs::read_to_string(&work).unwrap();
+    let old = claude("old", 1);
+    let expire = || std::fs::write(&work, &old).unwrap();
+
+    // The profile request fails: Claude's own record decides, and without one nothing is replaced.
+    assert!(sign_in("one", "{}", &[]).0);
+    expire();
+    let (ok, text) = sign_in("unasked", &written("two"), &[]);
+    assert!(
+        !ok && text.contains("another organization") && stored() == old,
+        "{text}"
+    );
+    let (ok, text) = sign_in("unasked", "{}", &[]);
+    assert!(
+        !ok && text.contains("could not tell") && stored() == old,
+        "{text}"
+    );
+    let (ok, text) = sign_in("unasked", &written("one"), &[]);
+    assert!(ok, "{text}");
+    expire();
+    assert!(!sign_in("two", "{}", &[]).0, "the note was lost");
+
+    // `/login` inside `aas exec` changed the organization.
+    std::fs::write(home.join(".claude.json"), written("two")).unwrap();
+    let (ok, text) = sign_in("one", "{}", &[]);
+    assert!(!ok && stored() == old, "{text}");
+    let (ok, text) = sign_in("two", "{}", &[]);
+    assert!(ok, "{text}");
+
+    // Replaced on purpose. The profile still says `two`, which is no news.
+    expire();
+    std::fs::write(home.join("kept"), "").unwrap();
+    let (ok, text) = sign_in("one", "{}", &["--replace"]);
+    assert!(ok && home.join("kept").exists(), "{text}");
+    expire();
+    assert!(!sign_in("two", "{}", &[]).0);
+    let (ok, text) = sign_in("one", "{}", &[]);
+    assert!(ok, "{text}");
+
+    // A bundle without the login says nothing of the one that is there.
+    expire();
+    let bundle = f.dir.join("bundle.json");
+    let account = json!({"provider":"claude","name":"work","addedAt":"2026-01-01",
+        "email":"me@home.example","meta":{"organization":"two"}});
+    std::fs::write(
+        &bundle,
+        json!({"version":1,"accounts":[account]}).to_string(),
+    )
+    .unwrap();
+    assert!(f
+        .aas(&["import", bundle.to_str().unwrap()])
+        .status
+        .success());
+    let (ok, text) = sign_in("one", "{}", &[]);
+    assert!(ok, "{text}");
+
+    // Signed out in Claude's home: not even on purpose does that replace a login.
+    let left = r#"{"mcpOAuth":{"x":{"accessToken":"m"}}}"#;
+    f.program(
+        "claude",
+        &format!("printf '%s' '{left}' > \"$CLAUDE_CONFIG_DIR/.credentials.json\""),
+    );
+    let before = stored();
+    let r = f.aas(&["login", "claude", "work", "--replace"]);
+    assert!(!r.status.success() && stored() == before, "{r:?}");
+
+    // Signed out: there is no login to lose.
+    std::fs::write(&work, left).unwrap();
+    let (ok, text) = sign_in("two", "{}", &[]);
+    assert!(ok && stored() == claude("two", FAR), "{text}");
+}
+
+/// Claude's own login is offered in place of a sign-in only if `aas load` would take it.
+#[test]
+fn a_refused_renewal_does_not_offer_the_login_of_another_organization() {
+    let f = Fixture::new();
+    let native = f.dir.join("home/.claude/.credentials.json");
+    std::fs::create_dir_all(native.parent().unwrap()).unwrap();
+    std::fs::write(&native, claude("one", FAR)).unwrap();
+    assert!(f.aas(&["load", "claude", "work"]).status.success());
+    let stored = f.dir.join("aas/profiles/claude-work/.credentials.json");
+    std::fs::write(stored, claude("old", 1)).unwrap();
+    for (organization, offered) in [("two", false), ("one", true)] {
+        std::fs::write(&native, claude(organization, FAR)).unwrap();
+        let output = f.aas(&["refresh", "work", "--no-login"]);
+        let text = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(text.contains("aas load claude work"), offered, "{text}");
+    }
 }

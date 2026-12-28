@@ -4,8 +4,8 @@
 //! rateLimitTier,expiresAt(ms)}}` or long-lived `{type:"claude-code-oauth-token",token}`.
 //! Live credential lives in the macOS Keychain (or `~/.claude/.credentials.json` off mac).
 
-use crate::common::{http_client, now_ms, set_active, store_account_secret, usage_base};
-use crate::native_owner::Owner;
+use crate::common::{http_client, now_ms, set_active, store_login, usage_base};
+use crate::native_owner::{Owner, Relation};
 use crate::RefreshOutcome;
 use aas_core::keychain::{
     claude_keychain_service, credential_fits_security_cli, delete_credential, read_credential,
@@ -455,6 +455,61 @@ fn write_active_credentials(raw: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Who Claude wrote down in the home it has just signed in to. `None` in the normal installation.
+fn scoped_owner() -> Option<Owner> {
+    if !scoped_config() {
+        return None;
+    }
+    let config = claude_credentials_path().with_file_name(".claude.json");
+    let config = std::fs::read_to_string(config).ok()?;
+    let (email, organization) = aas_core::model::claude_config_organization(&config)?;
+    Some(Owner {
+        email: email?,
+        organization,
+    })
+}
+
+/// How the Claude login `live` relates to the one `account` has, when the credentials alone do not
+/// say. `signed_in` means that `live` was just made in the current home.
+pub(crate) async fn relation(account: &str, live: &str, stored: &str, signed_in: bool) -> Relation {
+    let mut owner = login_owner(live).await;
+    if owner.is_none() && signed_in {
+        owner = scoped_owner();
+    }
+    // Only Anthropic knows, and only while the login is valid. Most have expired when one signs in
+    // again: then it is what was noted.
+    let previous = if owner.is_some() || signed_in {
+        login_owner(stored).await
+    } else {
+        None
+    };
+    let noted = || {
+        let store = aas_core::store::AccountStore::open_default();
+        store
+            .get(PROVIDER, account)
+            .ok()
+            .flatten()?
+            .known_organization()
+    };
+    match (owner, previous) {
+        (Some(live), Some(stored)) if !stored.email.eq_ignore_ascii_case(&live.email) => {
+            Relation::OtherPerson
+        }
+        (Some(live), Some(stored)) if stored.organization != live.organization => {
+            Relation::OtherWorkspace
+        }
+        (Some(_), Some(_)) => Relation::Same,
+        (Some(live), None) => match noted() {
+            Some(organization) if organization != live.organization => Relation::OtherWorkspace,
+            _ => Relation::Unknown,
+        },
+        (None, previous) if signed_in && (previous.is_some() || noted().is_some()) => {
+            Relation::NotTold
+        }
+        (None, _) => Relation::Unknown,
+    }
+}
+
 /// asx `readScopedAccountEmail`: `<credDir>/.claude.json` `oauthAccount.emailAddress|email`.
 fn read_scoped_account_email() -> Option<String> {
     if !scoped_config() {
@@ -510,12 +565,12 @@ async fn extract_claude_email(cred_json: &str) -> Option<String> {
     if is_long_lived(cred_json) {
         return None;
     }
+    profile_email(&fetch_profile(cred_json).await?)
+}
+
+async fn fetch_profile(cred_json: &str) -> Option<Value> {
     let token = get_claude_code_oauth_token(cred_json)?;
-    let (status, data, _) = fetch_anthropic_json("/api/oauth/profile", &token).await;
-    if !(200..300).contains(&status) {
-        return None;
-    }
-    profile_email(&data?)
+    fetch_anthropic_json("/api/oauth/profile", &token).await.1
 }
 
 /// Who a login belongs to, organization included. `None` when that cannot be asked: a long-lived
@@ -524,17 +579,18 @@ pub(crate) async fn login_owner(raw: &str) -> Option<Owner> {
     if is_long_lived(raw) || is_expired_at(raw, now_ms()) {
         return None;
     }
-    let token = get_claude_code_oauth_token(raw)?;
-    let (_, profile, _) = fetch_anthropic_json("/api/oauth/profile", &token).await;
-    let profile = profile?;
+    let profile = fetch_profile(raw).await?;
     Some(Owner {
         email: profile_email(&profile)?,
-        organization: profile
-            .pointer("/organization/uuid")
-            .and_then(Value::as_str)
-            .filter(|id| !id.is_empty())?
-            .to_string(),
+        organization: profile_organization(&profile)?.to_string(),
     })
+}
+
+fn profile_organization(profile: &Value) -> Option<&str> {
+    profile
+        .pointer("/organization/uuid")
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty())
 }
 
 fn profile_email(d: &Value) -> Option<String> {
@@ -747,7 +803,12 @@ pub(crate) async fn load_current(account: &str, label: Option<&str>) -> anyhow::
             "No active Claude Code credentials found. Login with `claude` (or `claude auth login`) first, then run `aas load claude <name>`."
         )
     })?;
-    let email = extract_claude_email(&current).await;
+    let profile = if is_long_lived(&current) {
+        None
+    } else {
+        fetch_profile(&current).await
+    };
+    let email = profile.as_ref().and_then(profile_email);
     let scoped_email = read_scoped_account_email();
     if let (Some(email), Some(scoped)) = (&email, &scoped_email) {
         if email.to_lowercase() != scoped.to_lowercase() {
@@ -758,7 +819,19 @@ pub(crate) async fn load_current(account: &str, label: Option<&str>) -> anyhow::
     }
     // Claude records who signed in beside the credential, so a failed profile request does not
     // have to leave the account without an email.
-    store_account_secret(PROVIDER, account, label, email.or(scoped_email), &current)?;
+    let organization = match &profile {
+        Some(profile) => profile_organization(profile).map(String::from),
+        None if is_long_lived(&current) => None,
+        None => scoped_owner().map(|owner| owner.organization),
+    };
+    store_login(
+        PROVIDER,
+        account,
+        label,
+        email.or(scoped_email),
+        organization.as_deref(),
+        &current,
+    )?;
     Ok(())
 }
 
@@ -885,6 +958,8 @@ async fn own_login_matches(account: &str, used: &str) -> bool {
         && current_email()
             .await
             .is_some_and(|native| native.eq_ignore_ascii_case(&email))
+        // `aas load` would refuse it.
+        && !crate::Provider::Claude.is_someone_elses(account, &native).await
 }
 
 fn own_login_message(account: &str) -> String {
@@ -1130,7 +1205,7 @@ pub(crate) fn login_command() -> Option<Vec<String>> {
 pub(crate) async fn load_long_lived_token(account: &str, token: &str) -> anyhow::Result<()> {
     let raw = make_long_lived_token_credential(token);
     let email = extract_claude_email(&raw).await;
-    store_account_secret(PROVIDER, account, Some(account), email, &raw)?;
+    store_login(PROVIDER, account, Some(account), email, None, &raw)?;
     Ok(())
 }
 

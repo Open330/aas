@@ -150,6 +150,20 @@ pub(crate) fn is_login(provider: Provider, raw: &str) -> bool {
     serde_json::from_str(raw).is_ok_and(|document| holds_login(provider, &document))
 }
 
+/// Whether `raw` is what a signed-out CLI leaves behind.
+pub(crate) fn is_signed_out(provider: Provider, raw: &str) -> bool {
+    !is_key(provider, raw)
+        && stored_document(provider, raw).is_some_and(|document| !holds_login(provider, &document))
+}
+
+/// Whether a stored Grok file has more than one sign-in.
+pub(crate) fn holds_several(provider: Provider, stored: &str) -> bool {
+    provider == Provider::Grok
+        && stored_document(provider, stored).is_some_and(|document| {
+            grok_entry(&document).is_none() && holds_login(provider, &document)
+        })
+}
+
 /// Whether the document signs anyone in. A signed-out CLI can leave a file without a login.
 fn holds_login(provider: Provider, document: &Value) -> bool {
     fn any_text(value: &Value) -> bool {
@@ -157,7 +171,11 @@ fn holds_login(provider: Provider, document: &Value) -> bool {
             Value::String(text) => !text.is_empty(),
             Value::Array(items) => items.iter().any(any_text),
             Value::Object(entries) => entries.iter().any(|(key, value)| {
-                !matches!(key.as_str(), "auth_mode" | "last_refresh") && any_text(value)
+                // The last two only say whose the tokens were.
+                !matches!(
+                    key.as_str(),
+                    "auth_mode" | "last_refresh" | "account_id" | "id_token"
+                ) && any_text(value)
             }),
             _ => false,
         }
@@ -188,6 +206,68 @@ fn grok_entry(document: &Value) -> Option<&Value> {
     let mut entries = entries.values();
     let entry = entries.next()?;
     entries.next().is_none().then_some(entry)
+}
+
+/// Whether `stored` is an API key, a long-lived token or the like rather than a login.
+pub(crate) fn is_key(provider: Provider, stored: &str) -> bool {
+    if provider == Provider::Claude {
+        return crate::claude::is_long_lived(stored);
+    }
+    let Some(document) = stored_document(provider, stored) else {
+        return false;
+    };
+    match provider {
+        Provider::Codex => codex_key(&document),
+        Provider::Grok => grok_entry(&document).is_some_and(|entry| {
+            text(entry, "/refresh_token").is_none()
+                && text(entry, "/email").is_none()
+                && text(entry, "/key").is_some_and(|key| decode_jwt_claims(key).is_none())
+        }),
+        _ => false,
+    }
+}
+
+/// Codex has no sign-in but something else to work with, such as an API key.
+fn codex_key(document: &Value) -> bool {
+    let signed_in = ["/tokens/access_token", "/tokens/refresh_token"]
+        .iter()
+        .any(|pointer| text(document, pointer).is_some());
+    let mut rest = document.clone();
+    if let Some(rest) = rest.as_object_mut() {
+        rest.remove("tokens");
+    }
+    !signed_in && holds_login(Provider::Codex, &rest)
+}
+
+/// Whether each sign-in in the Grok file `stored` may also be in `live`.
+fn grok_keeps_all(live: &Value, stored: &Value) -> bool {
+    let entries = |document: &Value| -> Vec<Value> {
+        match (grok_entry(document), document.as_object()) {
+            (Some(entry), _) => vec![entry.clone()],
+            (None, Some(entries)) => entries.values().cloned().collect(),
+            (None, None) => Vec::new(),
+        }
+    };
+    let live = entries(live);
+    entries(stored).iter().all(|stored| {
+        live.iter()
+            .any(|live| compatible(live, stored, "/email") && grok_same_place(live, stored))
+    })
+}
+
+/// Whether two Grok logins may be of the same person in the same team.
+fn grok_same_place(a: &Value, b: &Value) -> bool {
+    let team = |entry: &Value| {
+        text(entry, "/team_id").map(String::from).or_else(|| {
+            let claims = decode_jwt_claims(text(entry, "/key")?)?;
+            text(&claims, "/team_id").map(String::from)
+        })
+    };
+    let same_team = !matches!((team(a), team(b)), (Some(a), Some(b)) if a != b);
+    same_team
+        && ["/user_id", "/principal_id", "/organization_id"]
+            .iter()
+            .all(|pointer| compatible(a, b, pointer))
 }
 
 /// The secret that stays the same while the CLI only renews its access token.
@@ -240,6 +320,8 @@ pub enum Relation {
     OtherWorkspace,
     /// Another email.
     OtherPerson,
+    /// Whose the stored login is can be told, but not whose the new one is.
+    NotTold,
     Unknown,
 }
 
@@ -252,6 +334,9 @@ pub(crate) fn relation(provider: Provider, live: &str, stored: &str) -> Relation
     let (Some(live), Some(stored)) = documents else {
         return Relation::Unknown;
     };
+    if !holds_login(provider, &stored) {
+        return Relation::Same; // nothing to lose
+    }
     let key = login_key(provider, &live);
     if live == stored || (key.is_some() && key == login_key(provider, &stored)) {
         return Relation::Same;
@@ -268,13 +353,12 @@ pub(crate) fn relation(provider: Provider, live: &str, stored: &str) -> Relation
     match provider {
         Provider::Codex => {
             let email = |document: &Value| crate::codex::extract_codex_email(&document.to_string());
-            let is_key = |document: &Value| text(document, "/tokens/access_token").is_none();
             let workspaces = (
                 crate::codex::codex_account_id(&live),
                 crate::codex::codex_account_id(&stored),
             );
             let (live_email, stored_email) = (email(&live), email(&stored));
-            if is_key(&live) != is_key(&stored) {
+            if codex_key(&live) != codex_key(&stored) {
                 Relation::OtherWorkspace
             } else if differ(live_email.as_deref(), stored_email.as_deref()) {
                 Relation::OtherPerson
@@ -292,15 +376,13 @@ pub(crate) fn relation(provider: Provider, live: &str, stored: &str) -> Relation
             (Some(live), Some(stored)) => {
                 if differ(text(live, "/email"), text(stored, "/email")) {
                     Relation::OtherPerson
-                } else if ["/user_id", "/team_id", "/principal_id", "/organization_id"]
-                    .iter()
-                    .any(|pointer| !compatible(live, stored, pointer))
-                {
+                } else if !grok_same_place(live, stored) {
                     Relation::OtherWorkspace
                 } else {
                     Relation::Unknown
                 }
             }
+            _ if !grok_keeps_all(&live, &stored) => Relation::OtherWorkspace,
             _ => Relation::Unknown,
         },
         _ => Relation::Unknown,
@@ -330,9 +412,7 @@ fn same_owner(
         Provider::Grok => match (grok_entry(native), grok_entry(stored)) {
             (Some(native), Some(stored)) => {
                 same_email(text(native, "/email"), text(stored, "/email"))
-                    && ["/user_id", "/team_id", "/principal_id", "/organization_id"]
-                        .iter()
-                        .all(|pointer| compatible(native, stored, pointer))
+                    && grok_same_place(native, stored)
             }
             _ => false,
         },
