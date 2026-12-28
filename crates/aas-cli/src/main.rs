@@ -1530,11 +1530,17 @@ fn cmd_remove(store: &AccountStore, args: &[String]) -> anyhow::Result<()> {
             if let Some(give_up) = left {
                 ui::hint(format!(
                     "outside aas, {prov} {} signed in with that login, of which aas has no copy \
-                     now, so `aas switch` will not replace it. If you no longer need it, {give_up}",
+                     now, so `aas switch` will not replace it. {}If you no longer need it, {give_up}",
                     if prov == "claude" {
                         "may still be"
                     } else {
                         "is still"
+                    },
+                    if prov == "claude" {
+                        "If you are not sure whose it is, keep it with: aas load claude \
+                         <new-name>. "
+                    } else {
+                        ""
                     }
                 ));
             }

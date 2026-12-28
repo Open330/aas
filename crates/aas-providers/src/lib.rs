@@ -466,10 +466,10 @@ impl Provider {
                 } else {
                     String::new()
                 };
-                let claude = Self::native_claude();
+                // Not `claude auth status` to see whose it is: it can name the account before.
                 format!(
-                    "{first}sign out for good with: {claude} auth logout (whose login it is: \
-                     {claude} auth status)"
+                    "{first}sign out for good with: {} auth logout",
+                    Self::native_claude()
                 )
             }
         }

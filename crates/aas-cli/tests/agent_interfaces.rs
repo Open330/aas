@@ -259,24 +259,25 @@ esac
             let text = in_shell(mac.command(&["remove", "claude", "work"]));
             let printed = text
                 .split_once("sign out for good with: ")
-                .and_then(|(_, rest)| rest.split_once(" (whose login it is: "))
-                .map(|(logout, rest)| [logout, rest.split_once(')').unwrap().0])
+                .and_then(|(_, rest)| rest.lines().next())
                 .unwrap_or_else(|| panic!("{text}"));
+            assert!(
+                text.contains("keep it with: aas load claude <new-name>"),
+                "{text}"
+            );
             let place = if managed {
                 "native".to_string()
             } else {
                 own_folder.display().to_string()
             };
-            for (command, action) in printed.into_iter().zip(["logout", "status"]) {
-                let mut shell = Command::new("/bin/sh");
-                shell
-                    .args(["-c", command])
-                    .env("PATH", format!("{}:/usr/bin:/bin", mac.bin.display()));
-                assert_eq!(
-                    in_shell(shell).trim(),
-                    format!("{place} none 1 auth {action}")
-                );
-            }
+            let mut shell = Command::new("/bin/sh");
+            shell
+                .args(["-c", printed])
+                .env("PATH", format!("{}:/usr/bin:/bin", mac.bin.display()));
+            assert_eq!(
+                in_shell(shell).trim(),
+                format!("{place} none 1 auth logout")
+            );
         }
     }
 
