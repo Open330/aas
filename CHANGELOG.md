@@ -29,6 +29,9 @@ real accounts, and a real Keychain.
   before the browser opens.
 - `aas load` no longer stores what a signed-out CLI leaves behind, neither over an account's login nor as
   a new account.
+- `aas load <provider>` without a name no longer puts the login into a signed-out account that is of
+  another organization or workspace, or while another account has this very login. If aas cannot tell, it
+  stops and gives the commands to go on.
 - `aas load` of a Grok login no longer replaces a stored file that holds several sign-ins if one of them
   would be lost.
 - `aas refresh` of a Grok API key says that it needs no refresh instead of asking you to sign in.

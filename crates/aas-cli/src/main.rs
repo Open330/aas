@@ -1096,6 +1096,7 @@ async fn account_to_load_into(
         return Ok(derived);
     };
     let mut unclear = None;
+    let mut signed_out = None;
     for account in store.list(Some(adapter.id()))? {
         let same_email = match (&account.email, email) {
             (Some(a), Some(b)) if a.eq_ignore_ascii_case(b) => true,
@@ -1105,6 +1106,23 @@ async fn account_to_load_into(
             _ if account.name == derived => false,
             _ => continue,
         };
+        if let Some(former) = adapter.relation_to_former(&account.name, live).await {
+            match former {
+                // A later account can have this very login.
+                Relation::Same => {
+                    signed_out.get_or_insert(account.name);
+                }
+                Relation::Unknown => {
+                    unclear.get_or_insert(account.name);
+                }
+                // The new name is not free, and the checks before storing would let it be used.
+                _ if account.name == derived => {
+                    unclear.get_or_insert(account.name);
+                }
+                _ => {}
+            }
+            continue;
+        }
         match adapter.relation(&account.name, live).await {
             Relation::Same => return Ok(account.name),
             Relation::Unknown => {
@@ -1117,9 +1135,10 @@ async fn account_to_load_into(
             _ => {}
         }
     }
-    match unclear {
-        None => Ok(derived),
-        Some(name) => anyhow::bail!(
+    match (signed_out, unclear) {
+        (Some(name), _) => Ok(name),
+        (None, None) => Ok(derived),
+        (None, Some(name)) => anyhow::bail!(
             "could not tell whether the current {0} login is the one of {name}, which was left as \
              it was. If it is, renew it with: aas load {0} {1}; otherwise store it under its own \
              name: aas load {0} <new-name>",

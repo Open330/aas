@@ -551,6 +551,16 @@ fn scoped_owner() -> Option<Owner> {
     })
 }
 
+/// The organization `account` is of, as far as this computer knows.
+pub(crate) fn noted_organization(account: &str) -> Option<String> {
+    let store = AccountStore::open_default();
+    store
+        .get(PROVIDER, account)
+        .ok()
+        .flatten()?
+        .known_organization()
+}
+
 /// How the Claude login `live` relates to the one `account` has, when the credentials alone do not
 /// say. `signed_in` means that `live` was just made in the current home.
 pub(crate) async fn relation(account: &str, live: &str, stored: &str, signed_in: bool) -> Relation {
@@ -565,14 +575,7 @@ pub(crate) async fn relation(account: &str, live: &str, stored: &str, signed_in:
     } else {
         None
     };
-    let noted = || {
-        let store = AccountStore::open_default();
-        store
-            .get(PROVIDER, account)
-            .ok()
-            .flatten()?
-            .known_organization()
-    };
+    let noted = || noted_organization(account);
     match (owner, previous) {
         (Some(live), Some(stored)) if !stored.email.eq_ignore_ascii_case(&live.email) => {
             Relation::OtherPerson

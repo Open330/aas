@@ -488,6 +488,62 @@ fn loading_does_not_replace_the_same_persons_login_of_another_organization() {
     assert_eq!(stored("server"), token);
 }
 
+/// Any login fits an account that was signed out, so whose it was has to be told another way.
+#[test]
+fn loading_without_a_name_does_not_pick_a_signed_out_account_of_another_organization() {
+    let f = Fixture::new();
+    let native = f.dir.join("home/.claude");
+    std::fs::create_dir_all(&native).unwrap();
+    let load = |token: &str, args: &[&str]| {
+        std::fs::write(native.join(".credentials.json"), claude(token, FAR)).unwrap();
+        let output = f.aas(&[&["load", "claude"], args].concat());
+        let text = String::from_utf8_lossy(&output.stderr).into_owned();
+        (output.status.success(), text)
+    };
+    let path = |name: &str| {
+        f.dir
+            .join(format!("aas/profiles/claude-{name}/.credentials.json"))
+    };
+    let stored = |name: &str| std::fs::read_to_string(path(name)).unwrap();
+    let left = r#"{"mcpOAuth":{"x":{"accessToken":"m"}}}"#;
+    let sign_out = |name: &str| std::fs::write(path(name), left).unwrap();
+
+    // Of the organization that was noted: it gets its login back.
+    assert!(load("one", &["work"]).0);
+    sign_out("work");
+    let (ok, text) = load("one", &[]);
+    assert!(ok && stored("work").contains("r-one"), "{text}");
+
+    // Of another one: a new account.
+    sign_out("work");
+    let (ok, text) = load("two", &[]);
+    assert!(ok, "{text}");
+    assert_eq!(stored("work"), left);
+    assert_eq!(stored("me.claude"), claude("two", FAR));
+
+    // The new name can be the one of the signed-out account.
+    sign_out("me.claude");
+    let (ok, text) = load("one", &["work"]);
+    assert!(ok, "{text}");
+    sign_out("work");
+    let r = f.aas(&["remove", "claude", "work"]);
+    assert!(r.status.success(), "{r:?}");
+    let (ok, text) = load("one", &[]);
+    assert!(!ok && text.contains("aas load claude me.claude"), "{text}");
+    assert_eq!(stored("me.claude"), left);
+
+    // The account that has this very login comes first, wherever it is in the list.
+    let (ok, text) = load("two", &["later"]);
+    assert!(ok, "{text}");
+    let (ok, text) = load("two", &[]);
+    assert!(ok, "{text}");
+    assert_eq!(stored("me.claude"), left);
+
+    // Its name says it is meant.
+    let (ok, text) = load("one", &["me.claude"]);
+    assert!(ok && stored("me.claude").contains("r-one"), "{text}");
+}
+
 /// The one in use can be the only copy that works: Claude renews its login without telling aas.
 #[test]
 fn signing_in_again_to_a_loaded_account_keeps_the_login_claude_uses() {

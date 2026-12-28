@@ -572,6 +572,41 @@ impl Provider {
         claude::relation(account, live, &stored, signed_in).await
     }
 
+    /// For an account without a login, which loses nothing to any: how `live` relates to the one it
+    /// had, as far as that was noted. `None` if the account has a login.
+    pub async fn relation_to_former(&self, account: &str, live: &str) -> Option<Relation> {
+        let stored = aas_core::secure_store::get_secret(self.id(), account);
+        if stored
+            .as_deref()
+            .is_some_and(|stored| !self.is_signed_out(stored))
+        {
+            return None;
+        }
+        let places = match self {
+            Provider::Claude => (
+                claude::login_owner(live)
+                    .await
+                    .map(|owner| owner.organization),
+                claude::noted_organization(account),
+            ),
+            Provider::Codex => {
+                let workspace = |raw: &str| {
+                    let document = serde_json::from_str(raw).ok()?;
+                    codex::codex_account_id(&document).map(String::from)
+                };
+                (workspace(live), stored.as_deref().and_then(workspace))
+            }
+            Provider::Grok => (None, None),
+            // One email is one account there.
+            _ => return Some(Relation::Same),
+        };
+        Some(match places {
+            (Some(live), Some(former)) if live == former => Relation::Same,
+            (Some(_), Some(_)) => Relation::OtherWorkspace,
+            _ => Relation::Unknown,
+        })
+    }
+
     /// Whether `live` is what the CLI leaves behind when signed out: no login to store.
     pub fn is_signed_out(&self, live: &str) -> bool {
         native_owner::is_signed_out(*self, live)
