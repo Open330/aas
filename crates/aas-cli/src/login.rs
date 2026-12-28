@@ -770,6 +770,7 @@ pub(crate) mod tests {
         let fake = bin.join("codex");
         std::fs::write(&fake, "#!/bin/sh\nexit 42\n").unwrap();
         std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o700)).unwrap();
+        crate::test_program::settle(&fake);
 
         let previous_path = std::env::var_os("PATH");
         std::env::set_var("PATH", &bin);

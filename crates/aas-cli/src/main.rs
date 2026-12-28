@@ -8,6 +8,9 @@ mod export;
 mod login;
 mod render;
 mod shim;
+#[cfg(all(test, unix))]
+#[path = "../../../tests/test_program.rs"]
+mod test_program;
 mod ui;
 mod update;
 

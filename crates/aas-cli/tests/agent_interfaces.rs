@@ -1,6 +1,9 @@
 use serde_json::{json, Value};
 use std::{path::PathBuf, process::Command};
 
+#[cfg(unix)]
+#[path = "../../../tests/test_program.rs"]
+mod test_program;
 /// Never the real Keychain, which `AAS_NO_KEYCHAIN` leaves to Claude's own login.
 #[cfg(target_os = "macos")]
 fn no_keychain(command: &mut Command, dir: &std::path::Path) {
@@ -11,6 +14,7 @@ fn no_keychain(command: &mut Command, dir: &std::path::Path) {
         std::fs::create_dir_all(&bin).unwrap();
         std::fs::write(&security, "#!/bin/sh\nexit 44\n").unwrap();
         std::fs::set_permissions(&security, std::fs::Permissions::from_mode(0o700)).unwrap();
+        crate::test_program::settle(&security);
     }
     let path = std::env::var("PATH").unwrap();
     command.env("PATH", format!("{}:{path}", bin.display()));
@@ -170,6 +174,7 @@ esac
             let security = bin.join("security");
             std::fs::write(&security, SECURITY).unwrap();
             std::fs::set_permissions(&security, std::fs::Permissions::from_mode(0o700)).unwrap();
+            crate::test_program::settle(&security);
             Self { fixture, bin }
         }
         fn item(&self, name: &str) -> PathBuf {
@@ -275,6 +280,7 @@ esac
             )
             .unwrap();
             std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o700)).unwrap();
+            crate::test_program::settle(&claude);
 
             let in_shell = |mut command: Command| {
                 command.env("CLAUDE_CONFIG_DIR", &folder);
@@ -488,6 +494,7 @@ esac
         )
         .unwrap();
         std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o700)).unwrap();
+        crate::test_program::settle(&claude);
 
         let folder = mac.fixture.0.join("profiles/claude-home");
         let output = mac
@@ -678,6 +685,7 @@ esac
                 let agent = mac.bin.join("claude");
                 std::fs::write(&agent, "#!/bin/sh\necho the agent runs >&2\n").unwrap();
                 std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o700)).unwrap();
+                crate::test_program::settle(&agent);
                 let active = json!({"claude":"work"}).to_string();
                 std::fs::write(mac.fixture.0.join(".active.json"), active).unwrap();
                 let server = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -756,6 +764,7 @@ esac
         );
         std::fs::write(&claude, script).unwrap();
         std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o700)).unwrap();
+        crate::test_program::settle(&claude);
         mac.command(&["login", "claude", "work"])
             // The profile lookup must not reach the network.
             .env("HTTPS_PROXY", "http://127.0.0.1:9")
@@ -1083,6 +1092,7 @@ fn shim_selection_and_status_follow_the_pinned_launcher() {
     let release = fixture.0.join("release");
     std::fs::write(&release, "#!/bin/sh\necho chosen-version\n").unwrap();
     std::fs::set_permissions(&release, std::fs::Permissions::from_mode(0o755)).unwrap();
+    crate::test_program::settle(&release);
     let launcher = fixture.0.join("codex");
     symlink(&release, &launcher).unwrap();
     let output = fixture
@@ -1305,6 +1315,7 @@ fn codex_long_profile_launch_uses_supported_fallback_without_moving_home() {
         "#!/bin/sh\nif [ \"$1\" = --help ]; then\n  printf '  --no-daemon  Run without server\\n'\nelse\n  printf '%s\\n' \"$CODEX_HOME\" \"$@\"\nfi\n",
     ).unwrap();
     std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o700)).unwrap();
+    crate::test_program::settle(&bin);
     let native = fixture.0.join("native");
     std::fs::create_dir(&native).unwrap();
     let output = fixture
@@ -1410,6 +1421,7 @@ fn timed_out_auto_pick_exits_while_usage_locks_are_still_held() {
     let mock = fixture.0.join("codex");
     std::fs::write(&mock, "#!/bin/sh\nprintf '%s\\n' \"$CODEX_HOME\"\n").unwrap();
     std::fs::set_permissions(&mock, std::fs::Permissions::from_mode(0o700)).unwrap();
+    crate::test_program::settle(&mock);
     let mut child = fixture
         .command()
         .env("AAS_SHIM_BIN", mock)
@@ -1449,6 +1461,7 @@ fn provider_exec_auto_picks_the_best_paced_account_unless_told_active() {
     let bin = fixture.0.join("codex");
     std::fs::write(&bin, "#!/bin/sh\nprintf '%s\\n' \"$CODEX_HOME\" \"$@\"\n").unwrap();
     std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o700)).unwrap();
+    crate::test_program::settle(&bin);
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
@@ -1529,6 +1542,7 @@ fn hidden_accounts_run_only_when_named() {
     let bin = fixture.0.join("codex");
     std::fs::write(&bin, "#!/bin/sh\nprintf '%s\\n' \"$CODEX_HOME\"\n").unwrap();
     std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o700)).unwrap();
+    crate::test_program::settle(&bin);
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
@@ -1638,6 +1652,7 @@ fn update_runs_the_pinned_cli_outside_profiles_and_prunes_superseded_releases() 
         std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
         std::fs::write(&bin, &script).unwrap();
         std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::test_program::settle(&bin);
     }
     symlink(releases.join("1.0.0/bin/codex"), &launcher).unwrap();
     let pin = fixture
@@ -1773,6 +1788,7 @@ fn fake_cli(fixture: &Fixture, name: &str, script: &str) -> PathBuf {
     let path = bin.join(name);
     std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    crate::test_program::settle(&path);
     bin
 }
 

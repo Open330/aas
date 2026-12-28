@@ -1367,6 +1367,7 @@ mod tests {
         let answer = |code: i32| {
             std::fs::write(&security, format!("#!/bin/sh\nexit {code}\n")).unwrap();
             std::fs::set_permissions(&security, std::fs::Permissions::from_mode(0o700)).unwrap();
+            crate::test_program::settle(&security);
         };
         let path = std::env::var("PATH").unwrap();
         std::env::set_var("PATH", format!("{}:{path}", dir.display()));

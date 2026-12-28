@@ -1,6 +1,9 @@
 //! Credential maintenance regressions. Every CLI and token is a local fixture; no network/login.
 #![cfg(unix)]
 
+#[path = "../../../tests/test_program.rs"]
+mod test_program;
+
 use serde_json::json;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
@@ -21,7 +24,8 @@ impl Fixture {
         // Never the real Keychain, which `AAS_NO_KEYCHAIN` leaves to Claude's own login.
         let security = f.0.join("bin/security");
         std::fs::write(&security, "#!/bin/sh\nexit 44\n").unwrap();
-        std::fs::set_permissions(security, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::set_permissions(&security, std::fs::Permissions::from_mode(0o700)).unwrap();
+        crate::test_program::settle(&security);
         f
     }
     fn auth(&self, token: &str) {
@@ -30,7 +34,8 @@ impl Fixture {
     fn cli(&self, body: &str) {
         let p = self.0.join("bin/codex");
         std::fs::write(&p, format!("#!/bin/sh\n{body}")).unwrap();
-        std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o700)).unwrap();
+        crate::test_program::settle(&p);
     }
     fn command(&self) -> Command {
         let mut c = Command::new(env!("CARGO_BIN_EXE_aas"));
@@ -779,6 +784,7 @@ fn signing_in_again_does_not_replace_the_login_of_another_workspace() {
         .unwrap();
         let mode = std::os::unix::fs::PermissionsExt::from_mode(0o700);
         std::fs::set_permissions(&cli, mode).unwrap();
+        crate::test_program::settle(&cli);
         let mut command = f.command();
         for name in ["GROK_HOME", "GROK_API_KEY", "GROK_KEY", "XAI_API_KEY"] {
             command.env_remove(name);

@@ -18,6 +18,9 @@ mod key_adapter;
 mod native_owner;
 mod pi;
 mod snapshot;
+#[cfg(all(test, unix))]
+#[path = "../../../tests/test_program.rs"]
+mod test_program;
 
 pub use agy::FILE_TOKEN_STORAGE_ENV as AGY_FILE_TOKEN_STORAGE_ENV;
 pub use agy::LOGIN_FILE_STORAGE_ENV as AGY_LOGIN_FILE_STORAGE_ENV;

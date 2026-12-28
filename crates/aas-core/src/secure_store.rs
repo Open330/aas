@@ -926,6 +926,7 @@ mod tests {
         )
         .unwrap();
         std::fs::set_permissions(&security, std::fs::Permissions::from_mode(0o700)).unwrap();
+        crate::test_program::settle(&security);
         let path = std::env::var("PATH").unwrap();
         std::env::set_var("PATH", format!("{}:{path}", dir.display()));
         std::env::set_var("AAS_CONFIG_DIR", dir.join("aas"));
@@ -979,6 +980,7 @@ cat "$dir/item"
         let security = dir.join("security");
         std::fs::write(&security, SECURITY).unwrap();
         std::fs::set_permissions(&security, std::fs::Permissions::from_mode(0o700)).unwrap();
+        crate::test_program::settle(&security);
         let path = std::env::var("PATH").unwrap();
         std::env::set_var("PATH", format!("{}:{path}", dir.display()));
         std::env::set_var("AAS_CONFIG_DIR", dir.join("aas"));
@@ -1047,6 +1049,7 @@ cat "$dir/item"
             let security = bin.join("security");
             std::fs::write(&security, "#!/bin/sh\nexit 44\n").unwrap();
             std::fs::set_permissions(&security, std::fs::Permissions::from_mode(0o700)).unwrap();
+            crate::test_program::settle(&security);
             let path = std::env::var("PATH").unwrap();
             std::env::set_var("PATH", format!("{}:{path}", bin.display()));
             path

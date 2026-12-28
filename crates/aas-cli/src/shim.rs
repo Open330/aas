@@ -442,6 +442,7 @@ mod tests {
         std::fs::create_dir_all(real.parent().unwrap()).unwrap();
         std::fs::write(&real, "#!/bin/sh\n").unwrap();
         std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::test_program::settle(&real);
 
         assert_eq!(pinned_in(&shims, "codex"), None, "no shim, no pin");
         std::fs::write(

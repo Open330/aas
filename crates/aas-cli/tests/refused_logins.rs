@@ -2,6 +2,9 @@
 //! is a local fixture.
 #![cfg(all(unix, debug_assertions))]
 
+#[path = "../../../tests/test_program.rs"]
+mod test_program;
+
 use serde_json::{json, Value};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -187,7 +190,8 @@ impl Fixture {
     fn program(&self, name: &str, body: &str) {
         let path = self.dir.join("bin").join(name);
         std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        crate::test_program::settle(&path);
     }
     fn aas(&self, args: &[&str]) -> Output {
         aas(&self.dir, &self.url, args)
