@@ -199,6 +199,26 @@ esac
         serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
     }
 
+    /// Signing out may clear both places.
+    #[test]
+    fn a_login_in_the_file_is_moved_aside_before_signing_out_of_the_keychain() {
+        let service = aas_core::keychain::claude_keychain_service(None);
+        for in_file in [true, false] {
+            let mac = Mac::new();
+            mac.import("work", &document("first"));
+            std::fs::write(mac.bin.join("items").join(&service), document("first")).unwrap();
+            let file = mac.fixture.0.join("home/.claude/.credentials.json");
+            if in_file {
+                std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+                std::fs::write(&file, document("another")).unwrap();
+            }
+            let text = mac.run(&["remove", "claude", "work"]);
+            assert!(text.contains("AAS_SHIM=1 claude auth logout"), "{text}");
+            let first = format!("first move this file aside: {}", file.display());
+            assert_eq!(text.contains(&first), in_file, "{text}");
+        }
+    }
+
     #[test]
     fn follows_a_new_login_and_keeps_the_rest() {
         let mac = Mac::new();

@@ -266,7 +266,7 @@ request is blocked. Start with `--fallback` to handle that case at the proxy lay
 | `export [name]` or `export <provider> <name>` `--all`, `--vault`, `-o <file>`, `--shell posix\|fish\|powershell` | Print shell env to use a profile in the current shell (`eval "$(aas export <name>)"`), or `--all` for a portable bundle of **every account + credential**. `--vault` encrypts it with an age/scrypt passphrase. |
 | `sharing <name>` *share flags* | Show or change which state (sessions/skills/agents/hooks/settings) an isolated profile shares from the provider's home. |
 | `rename <from> <to>` | Rename an account, moving its profile home + markers. Codex rollout index paths follow the move; close its sessions and daemon first. |
-| `remove [provider] <name>` (alias `rm`) | Remove a stored account. |
+| `remove [provider] <name>` (alias `rm`) | Remove a stored account. The agent's own CLI stays signed in if it was using that account; the command then says how to give that login up. |
 | `refresh <provider> <name>` or `refresh <account>` `--no-login` | Request credential renewal (falls back to login when required unless `--no-login`). Codex verifies the resulting token expiration and reports an unchanged credential separately. |
 | `proxy <name> <frontend>` | Start a standalone aas proxy for `<name>`'s backend and print env to point a `<frontend>` agent at it. |
 | `import <file>` | Restore a bundle from `export --all` on another host (a file, or `-` for stdin). |

@@ -394,9 +394,10 @@ impl Provider {
                         if let Some((email, load)) = self.new_login(raw, owner.as_ref()).await? {
                             anyhow::bail!(
                                 "switching would replace the current {} login ({email}), which is \
-                                 not stored in aas yet. Nothing was changed. Store it first, then \
-                                 switch again: {load}",
-                                self.id()
+                                 not stored in aas yet. Nothing was changed. If you no longer \
+                                 need it, {}. Otherwise store it first, then switch again: {load}",
+                                self.id(),
+                                Self::give_up(path.as_deref())
                             )
                         }
                     }
@@ -422,6 +423,52 @@ impl Provider {
             names.push(name);
         }
         Ok((!names.is_empty()).then(|| names.join(", ")))
+    }
+
+    /// If the agent's own CLI is, or for Claude may be, signed in to `account` and aas would have no
+    /// copy of that login without it: how to give the login up. `aas remove` leaves it there, and a
+    /// switch would refuse to replace it.
+    pub fn left_after_removing(&self, account: &str) -> Option<String> {
+        let (own, others): (Vec<_>, Vec<_>) = self
+            .stored_logins()
+            .ok()?
+            .into_iter()
+            .partition(|candidate| candidate.name == account);
+        let unowned = |raw: &str, candidates: &[native_owner::Candidate]| {
+            native_owner::decide(*self, raw, None, candidates)
+                == native_owner::Verdict::Unknown(native_owner::NO_OWNER)
+        };
+        // Claude's own renewal leaves nothing that tells whose the login is, except that the
+        // account was switched to. A long-lived token never gets there.
+        let may_be_renewed = *self == Provider::Claude
+            && own.iter().any(|own| !claude::is_long_lived(&own.secret))
+            && aas_core::store::AccountStore::open_default()
+                .get_active(self.id())
+                .is_ok_and(|active| active.as_deref() == Some(account));
+        self.native_logins()
+            .ok()?
+            .iter()
+            .find(|(raw, _)| unowned(raw, &others) && (may_be_renewed || !unowned(raw, &own)))
+            .map(|(_, path)| Self::give_up(path.as_deref()))
+    }
+
+    /// How to go on without a native login. Moving the file can be undone and, unlike `logout`,
+    /// does not go through a shim, which would sign out the active account instead. Only Claude's
+    /// Keychain item has no file.
+    fn give_up(path: Option<&std::path::Path>) -> String {
+        match path {
+            Some(path) => format!("move this file aside: {}", path.display()),
+            None => {
+                // The logout may clear the file too, and its login can be another one.
+                let file = aas_core::platform::claude_credentials_path();
+                let first = if file.exists() {
+                    format!("first move this file aside: {}, then ", file.display())
+                } else {
+                    String::new()
+                };
+                format!("{first}sign out for good with: AAS_SHIM=1 claude auth logout")
+            }
+        }
     }
 
     /// The email of a native login that is certainly none of the stored accounts', and the command
@@ -581,13 +628,15 @@ impl Provider {
                     *self == Provider::Claude && claude::is_expired_at(raw, common::now_ms());
                 format!(
                     "{}If you know it is a stored account's, keep it with: aas load {id} \
-                     <account>; otherwise: aas load {id} <new-name>",
+                     <account>; if you no longer need it, {}; otherwise: aas load {id} \
+                     <new-name>",
                     if expired {
                         "It has expired, so its owner cannot be looked up: start `claude` once to \
                          renew it and try again. "
                     } else {
                         ""
-                    }
+                    },
+                    Self::give_up(path)
                 )
             }
         }
