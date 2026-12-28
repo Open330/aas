@@ -63,7 +63,17 @@ fn serve(mut stream: TcpStream, dir: &Path, url: &str) {
     let known = ["bearer new".to_string(), format!("bearer {}", jwt(FAR))]
         .iter()
         .any(|token| request.contains(&token.to_lowercase()));
-    let (status, body) = if request.starts_with("post /token") {
+    let organization = ["one", "two"]
+        .into_iter()
+        .find(|name| request.contains(&format!("bearer {name}\r")));
+    let (status, body) = if let Some(organization) = organization {
+        // One person in two organizations.
+        (
+            "200 OK",
+            json!({"account":{"email_address":"me@home.example"},
+                "organization":{"uuid":organization}}),
+        )
+    } else if request.starts_with("post /token") {
         ("400 Bad Request", json!({"error":"invalid_grant"}))
     } else if known {
         (
@@ -420,4 +430,85 @@ fn a_first_claude_login_does_not_suggest_its_own_name_for_the_one_in_use() {
         let text = String::from_utf8_lossy(&output.stderr);
         assert!(output.status.success() && text.contains(load), "{text}");
     }
+}
+
+#[test]
+fn loading_does_not_replace_the_same_persons_login_of_another_organization() {
+    let f = Fixture::new();
+    let native = f.dir.join("home/.claude");
+    std::fs::create_dir_all(&native).unwrap();
+    let load = |token: &str, args: &[&str]| {
+        std::fs::write(native.join(".credentials.json"), claude(token, FAR)).unwrap();
+        let output = f.aas(&[&["load", "claude"], args].concat());
+        let text = String::from_utf8_lossy(&output.stderr).into_owned();
+        (output.status.success(), text)
+    };
+    let stored = |name: &str| {
+        let home = f.dir.join(format!("aas/profiles/claude-{name}"));
+        std::fs::read_to_string(home.join(".credentials.json")).unwrap()
+    };
+    assert!(load("one", &["work"]).0);
+    let (ok, text) = load("two", &["work"]);
+    assert!(!ok && text.contains("aas load claude <new-name>"), "{text}");
+    let (ok, text) = load("two", &[]);
+    assert!(ok, "{text}");
+    assert_eq!(stored("work"), claude("one", FAR));
+    assert_eq!(stored("me.claude"), claude("two", FAR));
+
+    // Nobody can say anymore whose an expired login was, so only its name lets it be replaced.
+    let work = f.dir.join("aas/profiles/claude-work/.credentials.json");
+    std::fs::write(&work, claude("old", 1)).unwrap();
+    let (ok, text) = load("one", &[]);
+    assert!(!ok && text.contains("aas load claude work"), "{text}");
+    assert_eq!(stored("work"), claude("old", 1));
+    // The account that has this very login is the one, wherever it is in the list.
+    let (ok, text) = load("two", &[]);
+    assert!(ok, "{text}");
+    assert_eq!(stored("work"), claude("old", 1));
+    let (ok, text) = load("one", &["work"]);
+    assert!(ok, "{text}");
+    assert_eq!(stored("work"), claude("one", FAR));
+
+    // A long-lived token cannot be had back by signing in, so not even its name lets it go.
+    let r = f.aas(&["login", "claude", "server", "--long-lived"]);
+    assert!(r.status.success(), "{r:?}");
+    let r = f.aas(&["email", "server", "me@home.example"]);
+    assert!(r.status.success(), "{r:?}");
+    let token = stored("server");
+    let (ok, text) = load("one", &["server"]);
+    assert!(!ok && text.contains("aas load claude <new-name>"), "{text}");
+    let r = f.aas(&["remove", "claude", "work"]);
+    assert!(r.status.success(), "{r:?}");
+    let (_, text) = load("one", &[]);
+    assert!(!text.contains("aas load claude server"), "{text}");
+    assert_eq!(stored("server"), token);
+}
+
+/// The variable outlives the login in the user's shell, where `aas load` would store what it holds.
+#[test]
+fn a_login_does_not_suggest_loading_while_a_variable_hides_the_one_in_use() {
+    let f = Fixture::new();
+    let native = f.dir.join("home/.claude");
+    std::fs::create_dir_all(&native).unwrap();
+    std::fs::write(native.join(".credentials.json"), claude("mine", FAR)).unwrap();
+    f.program("with-token", "CLAUDE_CODE_OAUTH_TOKEN=other exec \"$@\"");
+    let output = Command::new(f.dir.join("bin/with-token"))
+        .args([env!("CARGO_BIN_EXE_aas"), "login", "claude", "work"])
+        .env_clear()
+        .env(
+            "PATH",
+            format!("{}:/usr/bin:/bin", f.dir.join("bin").display()),
+        )
+        .env("HOME", f.dir.join("home"))
+        .env("AAS_CONFIG_DIR", f.dir.join("aas"))
+        .env("AAS_NO_KEYCHAIN", "1")
+        .env("AAS_TEST_USAGE_BASE", &f.url)
+        .env("HTTPS_PROXY", "http://127.0.0.1:9")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{text}");
+    assert!(text.contains("CLAUDE_CODE_OAUTH_TOKEN is set"), "{text}");
+    assert!(!text.contains("aas load"), "{text}");
 }

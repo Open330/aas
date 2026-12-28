@@ -226,6 +226,82 @@ fn compatible(a: &Value, b: &Value, pointer: &str) -> bool {
     }
 }
 
+/// How a login relates to the one an account has stored.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Relation {
+    /// The same login, or another one of the same person in the same place.
+    Same,
+    /// The same email in another workspace, organization or team, or another kind of credential.
+    OtherWorkspace,
+    /// Another email.
+    OtherPerson,
+    Unknown,
+}
+
+/// For Claude, whose credential does not name its owner, this tells only the same login.
+pub(crate) fn relation(provider: Provider, live: &str, stored: &str) -> Relation {
+    let documents = (
+        serde_json::from_str::<Value>(live).ok(),
+        stored_document(provider, stored),
+    );
+    let (Some(live), Some(stored)) = documents else {
+        return Relation::Unknown;
+    };
+    let key = login_key(provider, &live);
+    if live == stored || (key.is_some() && key == login_key(provider, &stored)) {
+        return Relation::Same;
+    }
+    let candidate = Candidate {
+        name: String::new(),
+        secret: String::new(),
+        owner: None,
+    };
+    if same_owner(provider, &live, None, &candidate, &stored) {
+        return Relation::Same;
+    }
+    let differ = |a: Option<&str>, b: Option<&str>| a.is_some() && b.is_some() && !same_email(a, b);
+    match provider {
+        Provider::Codex => {
+            let email = |document: &Value| crate::codex::extract_codex_email(&document.to_string());
+            let is_key = |document: &Value| text(document, "/tokens/access_token").is_none();
+            let workspaces = (
+                crate::codex::codex_account_id(&live),
+                crate::codex::codex_account_id(&stored),
+            );
+            let (live_email, stored_email) = (email(&live), email(&stored));
+            if is_key(&live) != is_key(&stored) {
+                Relation::OtherWorkspace
+            } else if differ(live_email.as_deref(), stored_email.as_deref()) {
+                Relation::OtherPerson
+            } else {
+                match workspaces {
+                    (Some(live), Some(stored)) if live != stored => Relation::OtherWorkspace,
+                    (None, None) if live_email.is_some() && stored_email.is_some() => {
+                        Relation::Same
+                    }
+                    _ => Relation::Unknown,
+                }
+            }
+        }
+        Provider::Grok => match (grok_entry(&live), grok_entry(&stored)) {
+            (Some(live), Some(stored)) => {
+                if differ(text(live, "/email"), text(stored, "/email")) {
+                    Relation::OtherPerson
+                } else if ["/user_id", "/team_id", "/principal_id", "/organization_id"]
+                    .iter()
+                    .any(|pointer| !compatible(live, stored, pointer))
+                {
+                    Relation::OtherWorkspace
+                } else {
+                    Relation::Unknown
+                }
+            }
+            _ => Relation::Unknown,
+        },
+        _ => Relation::Unknown,
+    }
+}
+
 fn same_owner(
     provider: Provider,
     native: &Value,

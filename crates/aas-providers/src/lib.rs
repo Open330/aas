@@ -26,6 +26,7 @@ pub use claude::{
 };
 pub use hold_signals::{finish_renewals, stop_if_asked};
 pub use key_adapter::{trusted_endpoint_base, KeyEndpoint};
+pub use native_owner::Relation;
 pub use snapshot::{
     resolve_scope, snapshot, snapshot_sorted, snapshot_sorted_with_cache, AccountUsage,
     UsageCacheMode, STALE_MAX_AGE_MS,
@@ -424,27 +425,68 @@ impl Provider {
             (Provider::Claude, owner) => owner.map(|owner| owner.email.clone()),
             _ => self.current_email().await,
         };
-        let Some(email) = email else {
+        // It is printed, and whatever the credential holds must not reach the terminal raw.
+        let Some(email) = email.filter(|email| !email.contains(char::is_control)) else {
             return Ok(None);
         };
-        let nobodys = aas_core::store::AccountStore::open_default()
-            .list(Some(self.id()))?
-            .iter()
-            .all(|account| {
-                let recorded = account.email.as_deref();
-                recorded.is_some_and(|recorded| !recorded.eq_ignore_ascii_case(&email))
-            });
-        Ok(nobodys.then(|| {
-            let load = self.load_command(Some(&email));
-            (email, load)
-        }))
+        for account in aas_core::store::AccountStore::open_default().list(Some(self.id()))? {
+            let Some(recorded) = account.email else {
+                return Ok(None);
+            };
+            if recorded.eq_ignore_ascii_case(&email)
+                && !self.is_someone_elses(&account.name, raw).await
+            {
+                return Ok(None);
+            }
+        }
+        let load = self.load_command(Some(&email));
+        Ok(Some((email, load)))
+    }
+
+    /// How `live` relates to the login stored for `account`: one email can have several Codex
+    /// workspaces or Claude organizations, so the same email does not make it the same account.
+    pub async fn relation(&self, account: &str, live: &str) -> Relation {
+        let Some(stored) = aas_core::secure_store::get_secret(self.id(), account) else {
+            return Relation::Same; // nothing to lose
+        };
+        if stored == live {
+            return Relation::Same;
+        }
+        let relation = native_owner::relation(*self, live, &stored);
+        if *self != Provider::Claude || relation == Relation::Same {
+            return relation;
+        }
+        if claude::is_long_lived(live) != claude::is_long_lived(&stored) {
+            return Relation::OtherWorkspace;
+        }
+        // Only Anthropic knows, and only while both logins are valid.
+        let Some(live) = claude::login_owner(live).await else {
+            return Relation::Unknown;
+        };
+        match claude::login_owner(&stored).await {
+            None => Relation::Unknown,
+            Some(stored) if !stored.email.eq_ignore_ascii_case(&live.email) => {
+                Relation::OtherPerson
+            }
+            Some(stored) if stored.organization != live.organization => Relation::OtherWorkspace,
+            Some(_) => Relation::Same,
+        }
+    }
+
+    async fn is_someone_elses(&self, account: &str, live: &str) -> bool {
+        matches!(
+            self.relation(account, live).await,
+            Relation::OtherWorkspace | Relation::OtherPerson
+        )
     }
 
     /// The command that stores the current native login under a name no account has.
     fn load_command(&self, email: Option<&str>) -> String {
         let store = aas_core::store::AccountStore::open_default();
         let name = aas_core::naming::derive_account_name(email, self.id());
-        let free = matches!(store.get_by_name(&name), Ok(None))
+        // A leading dash would be read as an option.
+        let free = !name.starts_with('-')
+            && matches!(store.get_by_name(&name), Ok(None))
             && store.validate_account_identity(self.id(), &name).is_ok();
         let name = if free {
             aas_core::naming::shell_arg(&name)
@@ -476,12 +518,16 @@ impl Provider {
             return None;
         }
         let email = self.current_email().await;
-        // Claude's credential does not say that it is another login of the same person.
+        // Claude's credential does not say that it is another login of the same person. The other
+        // providers' do, and were compared above.
         let same = |email: &String| {
             let added = account.email.as_deref();
             added.is_some_and(|added| added.eq_ignore_ascii_case(email))
         };
-        if email.as_ref().is_some_and(same) {
+        if *self == Provider::Claude
+            && email.as_ref().is_some_and(same)
+            && !self.is_someone_elses(added, raw).await
+        {
             return None;
         }
         Some(self.load_command(email.as_deref()))

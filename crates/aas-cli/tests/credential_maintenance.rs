@@ -495,3 +495,150 @@ fn the_name_given_for_a_first_login_is_never_one_that_is_taken() {
         "{text}"
     );
 }
+
+/// `codex_login`, in one of the workspaces of that address.
+fn in_workspace(email: &str, workspace: &str) -> String {
+    let mut login: serde_json::Value =
+        serde_json::from_str(&codex_login(email, workspace, 4_000_000_000)).unwrap();
+    login["tokens"]["account_id"] = json!(workspace);
+    login.to_string()
+}
+
+#[test]
+fn loading_does_not_replace_the_same_persons_login_of_another_workspace() {
+    let team = in_workspace("me@home.example", "team");
+    let own = in_workspace("me@home.example", "own");
+    let f = Fixture::new();
+    std::fs::remove_file(f.0.join("accounts.json")).unwrap();
+    let live = f.0.join("native/auth.json");
+    let run = |args: &[&str]| {
+        let r = f.command().args(args).output().unwrap();
+        let text = String::from_utf8_lossy(&r.stderr).into_owned();
+        (r.status.success(), text)
+    };
+    let stored = |name: &str| {
+        std::fs::read_to_string(f.0.join(format!("profiles/codex-{name}/auth.json"))).unwrap()
+    };
+    std::fs::write(&live, &own).unwrap();
+    f.cli(&format!("printf '%s' '{team}' > \"$CODEX_HOME/auth.json\""));
+
+    // The hint, the refusal and the plain command all keep both.
+    let (ok, text) = run(&["login", "codex", "team"]);
+    assert!(ok && text.contains("aas load codex me.codex"), "{text}");
+    let (ok, text) = run(&["switch", "team"]);
+    assert!(!ok && text.contains("aas load codex me.codex"), "{text}");
+    let (ok, text) = run(&["load", "codex", "team"]);
+    assert!(!ok && text.contains("aas load codex <new-name>"), "{text}");
+    let (ok, text) = run(&["load"]);
+    assert!(ok, "{text}");
+    assert_eq!((stored("team"), stored("me.codex")), (team, own));
+
+    // An API key has no email, and must not take an account's place either.
+    std::fs::write(&live, json!({"OPENAI_API_KEY":"key"}).to_string()).unwrap();
+    let (ok, text) = run(&["load", "codex", "team"]);
+    assert!(!ok, "{text}");
+    // A renewed login of the same workspace still does.
+    let renewed = in_workspace("me@home.example", "own")
+        .replace(r#""refresh_token":"own""#, r#""refresh_token":"own2""#);
+    assert_ne!(renewed, stored("me.codex"));
+    std::fs::write(&live, &renewed).unwrap();
+    let (ok, text) = run(&["load", "codex"]);
+    assert!(ok, "{text}");
+    assert_eq!(stored("me.codex"), renewed);
+}
+
+#[test]
+fn loading_replaces_a_key_or_another_persons_login_only_when_told_to() {
+    let f = Fixture::new();
+    std::fs::remove_file(f.0.join("accounts.json")).unwrap();
+    let key = |key: &str| json!({"OPENAI_API_KEY": key}).to_string();
+    let load = |login: &str, args: &[&str]| {
+        std::fs::write(f.0.join("native/auth.json"), login).unwrap();
+        let r = f.command().args(["load", "codex"]).args(args).output();
+        let r = r.unwrap();
+        let text = String::from_utf8_lossy(&r.stderr).into_owned();
+        (r.status.success(), text)
+    };
+    let stored = |name: &str| {
+        std::fs::read_to_string(f.0.join(format!("profiles/codex-{name}/auth.json"))).unwrap()
+    };
+
+    // A key does not say whose it is.
+    let (ok, text) = load(&key("k1"), &[]);
+    assert!(ok, "{text}");
+    let (ok, text) = load(&key("k2"), &[]);
+    assert!(
+        !ok && text.contains("aas load codex personal.codex"),
+        "{text}"
+    );
+    assert_eq!(stored("personal.codex"), key("k1"));
+    let me = in_workspace("me@home.example", "own");
+    let (ok, text) = load(&me, &["personal.codex"]);
+    assert!(!ok && text.contains("aas load codex <new-name>"), "{text}");
+    assert_eq!(stored("personal.codex"), key("k1"));
+    let (ok, text) = load(&key("k2"), &["personal.codex"]);
+    assert!(ok, "{text}");
+    assert_eq!(stored("personal.codex"), key("k2"));
+
+    // The advice for an account that is now someone else's works.
+    let (ok, text) = load(&me, &["work"]);
+    assert!(ok, "{text}");
+    let new = in_workspace("new@home.example", "new");
+    let (ok, text) = load(&new, &["work"]);
+    assert!(
+        !ok && text.contains("aas email") && stored("work") == me,
+        "{text}"
+    );
+    let email = ["email", "work", "new@home.example"];
+    let r = f.command().args(email).output().unwrap();
+    assert!(r.status.success(), "{r:?}");
+    let (ok, text) = load(&new, &["work"]);
+    assert!(ok && stored("work") == new, "{text}");
+}
+
+#[test]
+fn what_a_credential_holds_does_not_reach_the_terminal_raw() {
+    let odd = codex_login(
+        "\u{1b}]0;x\u{7}me\n  aas load codex work@x",
+        "x1",
+        4_100_000_000,
+    );
+    let (f, _, _, _) = two_accounts(&odd);
+    let accounts = json!({"version":1,"accounts":[
+        {"provider":"codex","name":"work","email":"work@example.com","addedAt":"2026-01-01",
+         "profileType":"isolated"}]});
+    std::fs::write(f.0.join("accounts.json"), accounts.to_string()).unwrap();
+    for args in [&["switch", "work"][..], &["load", "codex", "work"]] {
+        let r = f.command().args(args).output().unwrap();
+        let text = String::from_utf8_lossy(&r.stderr);
+        assert!(!r.status.success(), "{text}");
+        assert!(!text.trim_end().contains(char::is_control), "{text:?}");
+    }
+
+    // A name with a leading dash would be taken for an option.
+    let dash = codex_login("-x@example.com", "x1", 4_100_000_000);
+    std::fs::write(f.0.join("native/auth.json"), dash).unwrap();
+    let r = f.command().args(["switch", "work"]).output().unwrap();
+    let text = String::from_utf8_lossy(&r.stderr);
+    assert!(text.contains("aas load codex <new-name>"), "{text}");
+}
+
+#[test]
+fn signing_in_again_to_the_active_account_says_how_the_cli_gets_the_new_login() {
+    let f = Fixture::new();
+    std::fs::remove_file(f.0.join("accounts.json")).unwrap();
+    for (command, hint) in [
+        ("login codex w --long-lived", true), // the flag means nothing to codex
+        ("switch w", false),
+        ("login codex w", true),
+    ] {
+        let login = codex_login("me@work.example", command, 4_000_000_000);
+        f.cli(&format!(
+            "printf '%s' '{login}' > \"$CODEX_HOME/auth.json\""
+        ));
+        let r = f.command().args(command.split(' ')).output().unwrap();
+        let text = String::from_utf8_lossy(&r.stderr);
+        assert!(r.status.success(), "{text}");
+        assert_eq!(text.contains("aas switch codex w"), hint, "{text}");
+    }
+}
