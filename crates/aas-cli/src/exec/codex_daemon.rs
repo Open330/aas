@@ -124,8 +124,10 @@ mod tests {
             assert_eq!(args, original);
         }
         std::fs::write(&program, "#!/bin/sh\nprintf 'Old Codex help\\n'\n").unwrap();
+        crate::test_program::settle(&program);
         assert!(!avoid_long_socket_path(&program, &env, &mut vec![]).await);
         std::fs::write(&program, "#!/bin/sh\nprintf '  --no-daemon\\n'\nexit 1\n").unwrap();
+        crate::test_program::settle(&program);
         assert!(!avoid_long_socket_path(&program, &env, &mut vec![]).await);
         env.insert("CODEX_HOME".into(), "/tmp/short".into());
         assert!(!avoid_long_socket_path(&program, &env, &mut vec![]).await);

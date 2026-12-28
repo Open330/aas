@@ -529,9 +529,11 @@ mod tests {
         let real = dir.join("codex");
         std::fs::write(&real, "#!/bin/sh\nprintf '%s\\n' selected \"$@\"\n").unwrap();
         set_executable(&real).unwrap();
+        crate::test_program::settle(&real);
         let aas = dir.join("aas");
         std::fs::write(&aas, "#!/bin/sh\nif [ \"$1\" = active ]; then\n  test -n \"${TEST_ACTIVE:-}\" || exit 1\n  echo test-account\nelse\n  shift 3\n  exec \"$AAS_SHIM_BIN\" \"$@\"\nfi\n").unwrap();
         set_executable(&aas).unwrap();
+        crate::test_program::settle(&aas);
         let shim = dir.join("shim");
         std::fs::write(&shim, shim_body("codex", &real, &aas)).unwrap();
         for route in [
@@ -565,6 +567,7 @@ mod tests {
         let real = dir.join("agy");
         std::fs::write(&real, "#!/bin/sh\necho real\n").unwrap();
         set_executable(&real).unwrap();
+        crate::test_program::settle(&real);
         let aas = dir.join("aas");
         std::fs::write(
             &aas,
@@ -572,6 +575,7 @@ mod tests {
         )
         .unwrap();
         set_executable(&aas).unwrap();
+        crate::test_program::settle(&aas);
         let shim = dir.join("shim");
         std::fs::write(&shim, shim_body("agy", &real, &aas)).unwrap();
         let run = |real_home: Option<&str>| {
