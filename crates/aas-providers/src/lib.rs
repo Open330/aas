@@ -592,7 +592,7 @@ impl Provider {
             Provider::Codex => {
                 let workspace = |raw: &str| {
                     let document = serde_json::from_str(raw).ok()?;
-                    codex::codex_account_id(&document).map(String::from)
+                    codex::codex_account_id(&document)
                 };
                 (workspace(live), stored.as_deref().and_then(workspace))
             }

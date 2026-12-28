@@ -544,6 +544,53 @@ fn loading_without_a_name_does_not_pick_a_signed_out_account_of_another_organiza
     assert!(ok && stored("me.claude").contains("r-one"), "{text}");
 }
 
+#[test]
+fn loading_without_a_name_does_not_pick_a_signed_out_account_of_another_workspace() {
+    let codex = |workspace: &str| {
+        use base64::Engine;
+        let claims = json!({"exp":FAR,"email":"me@home.example"}).to_string();
+        let body = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(claims);
+        let token = format!("e30.{body}.sig");
+        json!({"tokens":{"access_token":token,"id_token":token,"account_id":workspace,
+            "refresh_token":format!("r-{workspace}")}})
+        .to_string()
+    };
+    let left = r#"{"tokens":{"account_id":"one"}}"#;
+    // Signed out, Codex deletes its file, and then nothing tells the workspace.
+    for (after, workspace, taken) in [
+        (Some(left), "one", Some(true)),
+        (Some(left), "two", Some(false)),
+        (None, "one", None),
+    ] {
+        let f = Fixture::new();
+        let native = f.dir.join("home/.codex");
+        std::fs::create_dir_all(&native).unwrap();
+        let load = |workspace: &str, args: &[&str]| {
+            std::fs::write(native.join("auth.json"), codex(workspace)).unwrap();
+            f.aas(&[&["load", "codex"], args].concat())
+        };
+        let r = load("one", &["work"]);
+        assert!(r.status.success(), "{r:?}");
+        let work = f.dir.join("aas/profiles/codex-work/auth.json");
+        match after {
+            Some(left) => std::fs::write(&work, left).unwrap(),
+            None => std::fs::remove_file(&work).unwrap(),
+        }
+        let r = load(workspace, &[]);
+        assert_eq!(r.status.success(), taken.is_some(), "{r:?}");
+        let now = std::fs::read_to_string(&work).ok();
+        if taken == Some(true) {
+            assert_eq!(now, Some(codex("one")), "{r:?}");
+        } else {
+            assert_eq!(now.as_deref(), after, "{r:?}");
+        }
+        if taken.is_none() {
+            let text = String::from_utf8_lossy(&r.stderr);
+            assert!(text.contains("aas load codex work"), "{text}");
+        }
+    }
+}
+
 /// The one in use can be the only copy that works: Claude renews its login without telling aas.
 #[test]
 fn signing_in_again_to_a_loaded_account_keeps_the_login_claude_uses() {
