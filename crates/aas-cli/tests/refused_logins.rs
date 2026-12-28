@@ -592,3 +592,70 @@ fn a_login_does_not_suggest_loading_while_a_variable_hides_the_one_in_use() {
     assert!(text.contains("CLAUDE_CODE_OAUTH_TOKEN is set"), "{text}");
     assert!(!text.contains("aas load"), "{text}");
 }
+
+/// Claude's login does not name its organization, and has usually expired when one signs in again.
+#[test]
+fn signing_in_again_does_not_replace_the_login_of_another_organization() {
+    let f = Fixture::new();
+    let sign_in = |token: &str, args: &[&str]| {
+        let login = claude(token, FAR);
+        f.program(
+            "claude",
+            &format!(
+                "[ \"$1\" = setup-token ] && exit 0\n\
+                 printf '%s' '{login}' > \"$CLAUDE_CONFIG_DIR/.credentials.json\""
+            ),
+        );
+        let output = f.aas(&[&["login", "claude"], args].concat());
+        let text = String::from_utf8_lossy(&output.stderr).into_owned();
+        (output.status.success(), text)
+    };
+    let work = f.dir.join("aas/profiles/claude-work/.credentials.json");
+    let stored = || std::fs::read_to_string(&work).unwrap();
+    let run = |args: &[&str]| {
+        let output = f.aas(args);
+        assert!(output.status.success(), "{output:?}");
+    };
+    assert!(sign_in("one", &["work"]).0);
+    let (ok, text) = sign_in("two", &["work"]);
+    assert!(
+        !ok && text.contains("aas login claude <new-name>"),
+        "{text}"
+    );
+    assert_eq!(stored(), claude("one", FAR));
+
+    let expired = claude("one-old", 1);
+    std::fs::write(&work, &expired).unwrap();
+    let (ok, text) = sign_in("two", &["work"]);
+    assert!(!ok && stored() == expired, "{text}");
+    let (ok, text) = sign_in("one", &["work"]);
+    assert!(ok && stored() == claude("one", FAR), "{text}");
+
+    // An imported login may be of any organization, and so is the one of a new owner.
+    let bundle = f.dir.join("bundle.json");
+    let account = json!({"provider":"claude","name":"work","addedAt":"2026-01-01",
+        "email":"me@home.example","credential":expired});
+    let document = json!({"version":1,"accounts":[account]}).to_string();
+    std::fs::write(&bundle, document).unwrap();
+    run(&["import", bundle.to_str().unwrap()]);
+    let (ok, text) = sign_in("two", &["work"]);
+    assert!(ok && stored() == claude("two", FAR), "{text}");
+    std::fs::write(&work, &expired).unwrap();
+    run(&["email", "work", "someone@else.example"]);
+    run(&["email", "work", "me@home.example"]);
+    let (ok, text) = sign_in("one", &["work"]);
+    assert!(ok && stored() == claude("one", FAR), "{text}");
+
+    // A long-lived token is only replaced by another one.
+    let long = ["login", "claude", "server", "--long-lived"];
+    run(&long);
+    let server = f.dir.join("aas/profiles/claude-server/.credentials.json");
+    let token = std::fs::read_to_string(&server).unwrap();
+    let (ok, text) = sign_in("one", &["server"]);
+    assert!(
+        !ok && text.contains("aas login claude server --long-lived"),
+        "{text}"
+    );
+    assert_eq!(std::fs::read_to_string(&server).unwrap(), token);
+    run(&long);
+}

@@ -104,6 +104,21 @@ impl AccountRecord {
         }
     }
 
+    /// The Claude organization the stored login was made in. Its credential does not say, and
+    /// Anthropic tells only while it is valid.
+    pub fn organization(&self) -> Option<&str> {
+        self.meta.as_ref()?.get("organization")?.as_str()
+    }
+
+    /// `None` is written down as well: a missing entry would leave the earlier one in place when
+    /// this record is stored over it.
+    pub fn set_organization(&mut self, organization: Option<&str>) {
+        let meta = self.meta.get_or_insert_with(|| serde_json::json!({}));
+        if let Some(meta) = meta.as_object_mut() {
+            meta.insert("organization".into(), serde_json::json!(organization));
+        }
+    }
+
     pub fn new(provider: impl Into<String>, name: impl Into<String>) -> Self {
         Self {
             provider: provider.into(),

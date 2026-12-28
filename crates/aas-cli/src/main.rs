@@ -1134,17 +1134,8 @@ async fn reject_other_workspace(
     let Some(live) = live else {
         return Ok(());
     };
-    let refused = match adapter.relation(name, live).await {
-        Relation::Same | Relation::Unknown => false,
-        Relation::OtherWorkspace => true,
-        // Unless the account was handed over with `aas email`.
-        Relation::OtherPerson => {
-            let recorded = store.get(adapter.id(), name)?.and_then(|a| a.email);
-            !matches!((&recorded, email), (Some(a), Some(b)) if a.eq_ignore_ascii_case(b))
-        }
-    };
     anyhow::ensure!(
-        !refused,
+        !login::is_of_another(store, adapter, name, email, live).await?,
         "the current {0} login is not the one of {name}: it is of another person, workspace or \
          organization, or another kind of credential. {name} was left as it was. Store this one \
          under its own name: aas load {0} <new-name>",

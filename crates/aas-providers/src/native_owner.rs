@@ -190,6 +190,43 @@ fn grok_entry(document: &Value) -> Option<&Value> {
     entries.next().is_none().then_some(entry)
 }
 
+/// Whether `stored` is an API key or a long-lived token rather than a login.
+pub(crate) fn is_key(provider: Provider, stored: &str) -> bool {
+    if provider == Provider::Claude {
+        return crate::claude::is_long_lived(stored);
+    }
+    let Some(document) = stored_document(provider, stored) else {
+        return false;
+    };
+    match provider {
+        Provider::Codex => {
+            text(&document, "/OPENAI_API_KEY").is_some()
+                && text(&document, "/tokens/access_token").is_none()
+        }
+        Provider::Grok => grok_entry(&document).is_some_and(|entry| {
+            text(entry, "/refresh_token").is_none()
+                && text(entry, "/email").is_none()
+                && text(entry, "/key").is_some_and(|key| decode_jwt_claims(key).is_none())
+        }),
+        _ => false,
+    }
+}
+
+/// Whether two Grok logins may be of the same person in the same team.
+fn grok_same_place(a: &Value, b: &Value) -> bool {
+    let team = |entry: &Value| {
+        text(entry, "/team_id").map(String::from).or_else(|| {
+            let claims = decode_jwt_claims(text(entry, "/key")?)?;
+            text(&claims, "/team_id").map(String::from)
+        })
+    };
+    let same_team = !matches!((team(a), team(b)), (Some(a), Some(b)) if a != b);
+    same_team
+        && ["/user_id", "/principal_id", "/organization_id"]
+            .iter()
+            .all(|pointer| compatible(a, b, pointer))
+}
+
 /// The secret that stays the same while the CLI only renews its access token.
 fn login_key(provider: Provider, document: &Value) -> Option<&str> {
     match provider {
@@ -292,10 +329,7 @@ pub(crate) fn relation(provider: Provider, live: &str, stored: &str) -> Relation
             (Some(live), Some(stored)) => {
                 if differ(text(live, "/email"), text(stored, "/email")) {
                     Relation::OtherPerson
-                } else if ["/user_id", "/team_id", "/principal_id", "/organization_id"]
-                    .iter()
-                    .any(|pointer| !compatible(live, stored, pointer))
-                {
+                } else if !grok_same_place(live, stored) {
                     Relation::OtherWorkspace
                 } else {
                     Relation::Unknown
@@ -330,9 +364,7 @@ fn same_owner(
         Provider::Grok => match (grok_entry(native), grok_entry(stored)) {
             (Some(native), Some(stored)) => {
                 same_email(text(native, "/email"), text(stored, "/email"))
-                    && ["/user_id", "/team_id", "/principal_id", "/organization_id"]
-                        .iter()
-                        .all(|pointer| compatible(native, stored, pointer))
+                    && grok_same_place(native, stored)
             }
             _ => false,
         },

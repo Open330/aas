@@ -5,6 +5,16 @@ All notable user-facing changes are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- `aas login` with an existing account no longer replaces its login if you signed in to another Codex
+  workspace, Claude organization or Grok team of the same email. It stops, leaves the account as it
+  was and gives the command for a new name. `aas load` already did so.
+- For Claude, aas now notes the organization when it stores a login, and can compare it after that
+  login has expired. For accounts stored by an earlier version this works after the next sign-in.
+- Signing in to an account that has an API key or a long-lived token no longer replaces it. aas says so
+  before the browser opens.
+
 ## [0.2.16] - 2026-12-28
 
 Tested with made-up logins only, on macOS, Linux and Windows. Not tested yet: signing in again and

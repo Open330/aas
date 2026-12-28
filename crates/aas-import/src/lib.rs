@@ -187,7 +187,18 @@ pub fn import_bundle(bundle: &Bundle) -> RestoreReport {
             }
         }
 
-        match store.add(ba.record.clone()) {
+        let mut record = ba.record.clone();
+        // What was known of the replaced login does not hold for this one.
+        if ba.credential.is_some()
+            && ba.credential != previous_secret
+            && record.organization().is_none()
+            && previous_account
+                .as_ref()
+                .is_some_and(|previous| previous.organization().is_some())
+        {
+            record.set_organization(None);
+        }
+        match store.add(record) {
             Ok(_) => {
                 report.accounts += 1;
                 if let Some(secret) = stored {

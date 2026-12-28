@@ -6,7 +6,7 @@ use aas_core::naming::{derive_account_name, normalize_provider_key, profile_home
 use aas_core::platform;
 use aas_core::secure_store;
 use aas_core::store::AccountStore;
-use aas_providers::Provider;
+use aas_providers::{Provider, Relation};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
@@ -326,6 +326,53 @@ pub(crate) fn reject_unknown_identity(
     )
 }
 
+/// Whether the credential `live` is certainly not of the person and place, such as a workspace, whose
+/// login `name` has.
+pub(crate) async fn is_of_another(
+    store: &AccountStore,
+    provider: Provider,
+    name: &str,
+    email: Option<&str>,
+    live: &str,
+) -> anyhow::Result<bool> {
+    Ok(match provider.relation(name, live).await {
+        Relation::Same | Relation::Unknown => false,
+        Relation::OtherWorkspace => true,
+        // Unless the account was handed over with `aas email`.
+        Relation::OtherPerson => {
+            let recorded = store.get(provider.id(), name)?.and_then(|a| a.email);
+            !matches!((&recorded, email), (Some(a), Some(b)) if a.eq_ignore_ascii_case(b))
+        }
+    })
+}
+
+/// Store the sign-in that was just made in the current home, unless it is not `target`'s. One address
+/// can be in several workspaces, and the browser signs in to the one used last.
+async fn store_sign_in(provider: Provider, target: &str) -> anyhow::Result<()> {
+    let email = provider.current_email().await;
+    let signed_in = async { email.clone() };
+    reject_other_identity(provider, target, signed_in, "login").await?;
+    let store = AccountStore::open_default();
+    if let Some(live) = provider.loadable_credential().await {
+        if is_of_another(&store, provider, target, email.as_deref(), &live).await? {
+            let place = match provider {
+                Provider::Claude => "organization",
+                Provider::Grok => "team",
+                _ => "workspace",
+            };
+            let name = aas_core::naming::shell_arg(target);
+            anyhow::bail!(
+                "this sign-in is of another {place} or person than {target}, which was left as it \
+                 was. Sign in again and choose the {place} of {target}, or store this one under its \
+                 own name: aas login {0} <new-name>. To use {target} for this one instead, run \
+                 `aas remove {0} {name}` first.",
+                provider.id()
+            );
+        }
+    }
+    provider.load_current(target, None).await
+}
+
 async fn login_in_home(
     provider: Provider,
     target: &str,
@@ -373,11 +420,7 @@ async fn login_in_home(
     if let Some((ev, home)) = env {
         platform::set_home_override(ev, home);
     }
-    let res = match reject_other_identity(provider, target, provider.current_email(), "login").await
-    {
-        Ok(()) => provider.load_current(target, None).await,
-        Err(error) => Err(error),
-    };
+    let res = store_sign_in(provider, target).await;
     if let Some((ev, _)) = env {
         platform::clear_home_override(ev);
     }
@@ -438,6 +481,25 @@ pub async fn run_login_flow(
              To sign in to it again: aas login {0} {1}",
             provider.id(),
             aas_core::naming::shell_arg(&target)
+        );
+    }
+
+    if !(long_lived && provider == Provider::Claude) && provider.has_key(&target) {
+        let (kind, renew) = match provider {
+            Provider::Claude => ("a long-lived token", " --long-lived"),
+            _ => ("an API key", ""),
+        };
+        let name = aas_core::naming::shell_arg(&target);
+        let renew = if renew.is_empty() {
+            String::new()
+        } else {
+            format!(" To renew it: aas login {} {name}{renew}.", provider.id())
+        };
+        anyhow::bail!(
+            "{target} has {kind}, which signing in would replace. It was left as it was.{renew} To \
+             add the login as another account: aas login {0} <new-name>. To replace it, run \
+             `aas remove {0} {name}` first.",
+            provider.id()
         );
     }
 

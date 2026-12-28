@@ -547,13 +547,32 @@ impl Provider {
             return Relation::Unknown;
         };
         match claude::login_owner(&stored).await {
-            None => Relation::Unknown,
+            // Expired, as most are when signing in again: what was noted when it was stored.
+            None => {
+                let recorded = aas_core::store::AccountStore::open_default()
+                    .get(self.id(), account)
+                    .ok()
+                    .flatten();
+                match recorded.as_ref().and_then(|account| account.organization()) {
+                    Some(organization) if organization != live.organization => {
+                        Relation::OtherWorkspace
+                    }
+                    _ => Relation::Unknown,
+                }
+            }
             Some(stored) if !stored.email.eq_ignore_ascii_case(&live.email) => {
                 Relation::OtherPerson
             }
             Some(stored) if stored.organization != live.organization => Relation::OtherWorkspace,
             Some(_) => Relation::Same,
         }
+    }
+
+    /// Whether `account` holds an API key or a long-lived token, which signing in would replace and
+    /// nobody could get back by signing in.
+    pub fn has_key(&self, account: &str) -> bool {
+        aas_core::secure_store::get_secret(self.id(), account)
+            .is_some_and(|stored| native_owner::is_key(*self, &stored))
     }
 
     async fn is_someone_elses(&self, account: &str, live: &str) -> bool {

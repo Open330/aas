@@ -751,3 +751,152 @@ fn removing_the_account_the_cli_uses_says_how_to_switch_afterwards() {
     let text = String::from_utf8(run(&["remove", "codex", "work"]).stderr).unwrap();
     assert!(!text.contains("aside"), "{text}");
 }
+
+/// The browser signs in to the workspace used last, which need not be the account's.
+#[test]
+fn signing_in_again_does_not_replace_the_login_of_another_workspace() {
+    let f = Fixture::new();
+    std::fs::remove_file(f.0.join("accounts.json")).unwrap();
+    let stored = |provider: &str, name: &str| {
+        let home = f.0.join(format!("profiles/{provider}-{name}"));
+        std::fs::read_to_string(home.join("auth.json")).unwrap_or_default()
+    };
+    let sign_in = |provider: &str, login: &str, name: &str| {
+        let home = if provider == "codex" {
+            "CODEX_HOME"
+        } else {
+            "GROK_HOME"
+        };
+        let cli = f.0.join("bin").join(provider);
+        std::fs::write(
+            &cli,
+            format!("#!/bin/sh\nprintf '%s' '{login}' > \"${home}/auth.json\"\n"),
+        )
+        .unwrap();
+        let mode = std::os::unix::fs::PermissionsExt::from_mode(0o700);
+        std::fs::set_permissions(&cli, mode).unwrap();
+        let mut command = f.command();
+        for name in ["GROK_HOME", "GROK_API_KEY", "GROK_KEY", "XAI_API_KEY"] {
+            command.env_remove(name);
+        }
+        let r = command.args(["login", provider, name]).output().unwrap();
+        let text = String::from_utf8_lossy(&r.stderr).into_owned();
+        (r.status.success(), text)
+    };
+    let grok = |team: &str, refresh: &str| {
+        json!({"issuer":{"key":format!("k-{refresh}"),"refresh_token":refresh,"team_id":team,
+            "email":"me@home.example"}})
+        .to_string()
+    };
+    // A team that only the token names.
+    let grok_token = |team: &str, refresh: &str| {
+        json!({"issuer":{"key":jwt(json!({"team_id":team,"n":refresh})),"refresh_token":refresh,
+            "email":"me@home.example"}})
+        .to_string()
+    };
+    let codex = |workspace: &str, refresh: &str| {
+        let mut login: serde_json::Value =
+            serde_json::from_str(&in_workspace("me@home.example", workspace)).unwrap();
+        login["tokens"]["refresh_token"] = json!(refresh);
+        login.to_string()
+    };
+    for (provider, name, first, renewed, other) in [
+        (
+            "codex",
+            "c",
+            codex("own", "a"),
+            codex("own", "b"),
+            codex("team", "c"),
+        ),
+        (
+            "grok",
+            "g",
+            grok("own", "a"),
+            grok("own", "b"),
+            grok("team", "c"),
+        ),
+        (
+            "grok",
+            "t",
+            grok_token("own", "a"),
+            grok_token("own", "b"),
+            grok_token("team", "c"),
+        ),
+    ] {
+        let (ok, text) = sign_in(provider, &first, name);
+        assert!(ok, "{text}");
+        let (ok, text) = sign_in(provider, &renewed, name);
+        assert!(ok && stored(provider, name) == renewed, "{text}");
+        let (ok, text) = sign_in(provider, &other, name);
+        assert!(!ok && stored(provider, name) == renewed, "{text}");
+        assert!(
+            text.contains(&format!("aas login {provider} <new-name>")),
+            "{text}"
+        );
+
+        // Both ways out that it names.
+        let (ok, text) = sign_in(provider, &other, &format!("{name}2"));
+        assert!(
+            ok && stored(provider, &format!("{name}2")) == other,
+            "{text}"
+        );
+        assert_eq!(stored(provider, name), renewed);
+        let r = f
+            .command()
+            .args(["remove", provider, name])
+            .output()
+            .unwrap();
+        assert!(r.status.success(), "{r:?}");
+        let (ok, text) = sign_in(provider, &other, name);
+        assert!(ok && stored(provider, name) == other, "{text}");
+    }
+    let left = std::fs::read_dir(f.0.join("profiles")).unwrap().flatten();
+    let left: Vec<_> = left.map(|entry| entry.file_name()).collect();
+    assert!(
+        left.iter()
+            .all(|name| !name.to_string_lossy().contains("stage")),
+        "{left:?}"
+    );
+}
+
+/// Nobody gets an API key back by signing in.
+#[test]
+fn signing_in_does_not_replace_an_api_key() {
+    let f = Fixture::new();
+    let key = |provider: &str, key: serde_json::Value| {
+        json!({"provider":provider,"name":format!("{provider}-key"),"addedAt":"2026-01-01",
+            "profileType":"isolated","credential":key.to_string()})
+    };
+    let accounts = [
+        key("codex", json!({"OPENAI_API_KEY":"sk"})),
+        key("grok", json!({"key":"xai"})),
+    ];
+    let bundle = f.0.join("bundle.json");
+    std::fs::write(
+        &bundle,
+        json!({"version":1,"accounts":accounts}).to_string(),
+    )
+    .unwrap();
+    let import = ["import", bundle.to_str().unwrap()];
+    assert!(f.command().args(import).output().unwrap().status.success());
+    f.cli("touch \"$CODEX_HOME/../../started\"");
+    for (provider, secret) in [("codex", "sk"), ("grok", "xai")] {
+        let name = format!("{provider}-key");
+        let r = f
+            .command()
+            .args(["login", provider, &name])
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&r.stderr);
+        assert!(
+            !r.status.success() && text.contains("has an API key"),
+            "{text}"
+        );
+        let stored = f.0.join(format!("profiles/{provider}-{name}/auth.json"));
+        assert!(std::fs::read_to_string(stored).unwrap().contains(secret));
+    }
+    assert!(
+        !f.0.join("started").exists(),
+        "said before the browser opens"
+    );
+}
