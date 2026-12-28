@@ -24,7 +24,8 @@ fn commands(readme: &str) -> Vec<Vec<&str>> {
 
 #[test]
 fn every_account_the_readme_uses_can_be_added_and_was() {
-    let readme = include_str!("../../../README.md");
+    // Git may check it out with CRLF on Windows.
+    let readme = include_str!("../../../README.md").replace('\r', "");
     // Only the examples from here on stand for the reader's own accounts.
     let readme = &readme[readme.find("\n## Quick start\n").unwrap()..];
     let quick_start = &readme[..readme.find("## Agent skill").unwrap()];
