@@ -30,8 +30,8 @@ All notable user-facing changes are recorded here. The format follows
 - `aas switch claude` leaves the logins of MCP servers in place, as Claude Code's own `/login` does. It
   used to put back the ones the account was stored with, and could lose newer ones. A server that you are
   not signed in to gets the login the account has, if any. A stored account keeps its own MCP logins when
-  a switch or `aas load` updates its login, and does not get those that are in use. An account with its own
-  profile therefore needs its own sign-in to such a server in `aas exec`.
+  a switch, `aas load` or a new sign-in updates its login, and does not get those that are in use. An
+  account with its own profile therefore needs its own sign-in to such a server in `aas exec`.
 - `aas exec` of a loaded Claude account no longer stops with "not current in system" after you sign in to an
   MCP server in Claude.
 - Renewing a stored Claude login also renews the CLI's own copy when only its MCP logins differ.

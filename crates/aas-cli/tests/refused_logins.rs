@@ -672,7 +672,7 @@ fn an_mcp_token_in_use_is_neither_printed_nor_stored() {
         }
         let mut found = Vec::new();
         holders(&f.dir, &mut found);
-        assert_eq!(found, [native.clone()], "after {args:?}");
+        assert_eq!(found, std::slice::from_ref(&native), "after {args:?}");
     };
     put(&claude("one", FAR + 1));
     // The Keychain of this fixture refuses to be written on macOS. Going back then changes nothing.
@@ -907,10 +907,14 @@ fn what_claude_wrote_down_tells_the_organization_of_a_sign_in() {
     let r = f.aas(&["login", "claude", "work", "--replace"]);
     assert!(!r.status.success() && stored() == before, "{r:?}");
 
-    // Signed out: there is no login to lose.
+    // Signed out: there is no login to lose. The account's logins of MCP servers stay.
     std::fs::write(&work, left).unwrap();
     let (ok, text) = sign_in("two", "{}", &[]);
-    assert!(ok && stored() == claude("two", FAR), "{text}");
+    let mut kept: Value = serde_json::from_str(left).unwrap();
+    let login: Value = serde_json::from_str(&claude("two", FAR)).unwrap();
+    kept["claudeAiOauth"] = login["claudeAiOauth"].clone();
+    assert!(ok, "{text}");
+    assert_eq!(serde_json::from_str::<Value>(&stored()).unwrap(), kept);
 }
 
 /// Claude's own login is offered in place of a sign-in only if `aas load` would take it.
