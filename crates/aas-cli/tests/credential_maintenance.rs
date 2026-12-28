@@ -642,3 +642,70 @@ fn signing_in_again_to_the_active_account_says_how_the_cli_gets_the_new_login() 
         assert_eq!(text.contains("aas switch codex w"), hint, "{text}");
     }
 }
+
+/// The agent renews its login on its own, so the one it uses can be the only copy that works.
+#[test]
+fn signing_in_again_to_a_loaded_account_keeps_the_login_the_cli_uses() {
+    let me = |refresh: &str, exp| codex_login("me@home.example", refresh, exp);
+    let other = |refresh: &str, exp| codex_login("other@work.example", refresh, exp);
+    let f = Fixture::new();
+    std::fs::remove_file(f.0.join("accounts.json")).unwrap();
+    let live = f.0.join("native/auth.json");
+    let read = |path: PathBuf| std::fs::read_to_string(path).unwrap_or_default();
+    let stored = |name: &str| read(f.0.join(format!("profiles/codex-{name}/auth.json")));
+    let run = |args: &[&str]| {
+        let r = f.command().args(args).output().unwrap();
+        let text = String::from_utf8_lossy(&r.stderr).into_owned();
+        assert!(r.status.success(), "{args:?}: {text}");
+        text
+    };
+    let sign_in = |login: &str| {
+        f.cli(&format!(
+            "printf '%s' '{login}' > \"$CODEX_HOME/auth.json\""
+        ));
+        run(&["login", "codex", "me"])
+    };
+    std::fs::write(&live, other("o1", 4_000_000_000)).unwrap();
+    run(&["load", "codex", "other"]);
+    std::fs::write(&live, me("m1", 4_000_000_000)).unwrap();
+    run(&["load", "codex", "me"]);
+
+    // The CLI uses this very account, renewed or not, so it gets the new login.
+    for (before, new) in [("m1", "m2"), ("renewed", "m3")] {
+        std::fs::write(&live, me(before, 4_000_000_000)).unwrap();
+        let text = sign_in(&me(new, 4_100_000_000));
+        assert!(!text.contains("aas switch"), "{text}");
+        assert_eq!(read(live.clone()), me(new, 4_100_000_000));
+        assert_eq!(stored("me"), read(live.clone()));
+        assert!(!read(f.0.join(".active.json")).contains("me"), "{text}");
+    }
+
+    // It has renewed the login of another account, which has only the older one.
+    std::fs::write(&live, other("o2", 4_100_000_000)).unwrap();
+    let text = sign_in(&me("m4", 4_200_000_000));
+    assert!(text.contains("aas switch codex me"), "{text}");
+    assert_eq!(read(live.clone()), other("o2", 4_100_000_000));
+    assert_eq!(stored("me"), me("m4", 4_200_000_000));
+    // The command it gives saves that one first.
+    run(&["switch", "codex", "me"]);
+    assert_eq!(stored("other"), other("o2", 4_100_000_000));
+    assert_eq!(read(live.clone()), me("m4", 4_200_000_000));
+
+    // With this account active, the CLI gets the login, and the other one is saved all the same.
+    std::fs::write(&live, other("o3", 4_200_000_000)).unwrap();
+    sign_in(&me("m5", 4_300_000_000));
+    assert_eq!(stored("other"), other("o3", 4_200_000_000));
+    assert_eq!(read(live.clone()), me("m5", 4_300_000_000));
+
+    // A login nobody has stored stays.
+    let unknown = codex_login("new@else.example", "n1", 4_000_000_000);
+    std::fs::write(&live, &unknown).unwrap();
+    sign_in(&me("m6", 4_400_000_000));
+    assert_eq!(read(live.clone()), unknown);
+    assert_eq!(stored("me"), me("m6", 4_400_000_000));
+
+    // Signed out, the CLI gets it.
+    std::fs::remove_file(&live).unwrap();
+    sign_in(&me("m7", 4_500_000_000));
+    assert_eq!(read(live), me("m7", 4_500_000_000));
+}

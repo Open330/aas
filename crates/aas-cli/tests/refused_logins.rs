@@ -484,6 +484,86 @@ fn loading_does_not_replace_the_same_persons_login_of_another_organization() {
     assert_eq!(stored("server"), token);
 }
 
+/// The one in use can be the only copy that works: Claude renews its login without telling aas.
+#[test]
+fn signing_in_again_to_a_loaded_account_keeps_the_login_claude_uses() {
+    let f = Fixture::new();
+    let native = f.dir.join("home/.claude/.credentials.json");
+    std::fs::create_dir_all(native.parent().unwrap()).unwrap();
+    std::fs::write(&native, claude("one", FAR)).unwrap();
+    let loaded = f.aas(&["load", "claude", "work"]);
+    assert!(loaded.status.success(), "{loaded:?}");
+    std::fs::write(&native, claude("two", FAR)).unwrap();
+    let output = f.aas(&["login", "claude", "work"]);
+    let text = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{text}");
+    assert!(text.contains("aas switch claude work"), "{text}");
+    let read = |path: PathBuf| std::fs::read_to_string(path).unwrap();
+    let stored = f.dir.join("aas/profiles/claude-work/.credentials.json");
+    assert_eq!(read(stored), claude("new", FAR));
+    assert_eq!(read(native), claude("two", FAR));
+}
+
+/// Claude keeps the logins of MCP servers beside its own, and a new sign-in has none of them.
+#[test]
+fn signing_in_again_to_a_loaded_account_keeps_its_mcp_logins() {
+    let with_mcp = |login: String, server: &str| {
+        let mut login: Value = serde_json::from_str(&login).unwrap();
+        login["mcpOAuth"] = json!({ "server": server });
+        login
+    };
+    for another_in_use in [false, true] {
+        let f = Fixture::new();
+        let native = f.dir.join("home/.claude/.credentials.json");
+        std::fs::create_dir_all(native.parent().unwrap()).unwrap();
+        let old = with_mcp(claude("one", FAR), "kept").to_string();
+        std::fs::write(&native, &old).unwrap();
+        let loaded = f.aas(&["load", "claude", "work"]);
+        assert!(loaded.status.success(), "{loaded:?}");
+        if another_in_use {
+            let two = with_mcp(claude("two", FAR), "another").to_string();
+            std::fs::write(&native, two).unwrap();
+        }
+        let output = f.aas(&["login", "claude", "work"]);
+        assert!(output.status.success(), "{output:?}");
+        let stored = f.dir.join("aas/profiles/claude-work/.credentials.json");
+        let read = |path: &Path| -> Value {
+            serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+        };
+        let new = with_mcp(claude("new", FAR), "kept");
+        assert_eq!(read(&stored), new);
+        // Here the Keychain refuses to be written, and then the CLI keeps what it had.
+        if another_in_use {
+            assert_eq!(read(&native)["mcpOAuth"]["server"], "another");
+        } else if cfg!(not(target_os = "macos")) {
+            assert_eq!(read(&native), new);
+        }
+    }
+}
+
+#[test]
+fn what_another_account_left_behind_is_not_taken_over() {
+    let f = Fixture::new();
+    let native = f.dir.join("home/.claude/.credentials.json");
+    std::fs::create_dir_all(native.parent().unwrap()).unwrap();
+    std::fs::write(&native, claude("one", FAR)).unwrap();
+    for name in ["work", "other"] {
+        let loaded = f.aas(&["load", "claude", name]);
+        assert!(loaded.status.success(), "{loaded:?}");
+    }
+    let left = json!({"mcpOAuth":{"server":"another"}}).to_string();
+    let stored = f.dir.join("aas/profiles/claude-work/.credentials.json");
+    for (active, taken) in [("other", false), ("work", true)] {
+        let marker = json!({ "claude": active }).to_string();
+        std::fs::write(f.dir.join("aas/.active.json"), marker).unwrap();
+        std::fs::write(&native, &left).unwrap();
+        let output = f.aas(&["login", "claude", "work"]);
+        assert!(output.status.success(), "{output:?}");
+        let stored = std::fs::read_to_string(&stored).unwrap();
+        assert_eq!(stored.contains("another"), taken, "{stored}");
+    }
+}
+
 /// The variable outlives the login in the user's shell, where `aas load` would store what it holds.
 #[test]
 fn a_login_does_not_suggest_loading_while_a_variable_hides_the_one_in_use() {

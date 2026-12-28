@@ -153,6 +153,19 @@ fn unchecked_owner(
     })
 }
 
+/// The logins there were before a new sign-in to an account.
+pub struct LoginsBefore {
+    /// What the native store held, if all of it was the account's or it held no login at all.
+    own_native: Option<Vec<(String, Option<std::path::PathBuf>)>>,
+    stored: Option<String>,
+}
+
+impl LoginsBefore {
+    pub fn native_was_its_own(&self) -> bool {
+        self.own_native.is_some()
+    }
+}
+
 impl Provider {
     async fn lifecycle_lock(&self) -> Result<File, String> {
         common::acquire_lock("credential-lifecycle", self.id())
@@ -594,6 +607,80 @@ impl Provider {
         }
         let saved = self.keep_native_login(account).await?;
         self.write_native(account).await?;
+        Ok(saved)
+    }
+
+    pub fn logins_before_sign_in(&self, account: &str) -> LoginsBefore {
+        let own: Vec<_> = self
+            .stored_logins()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|candidate| candidate.name == account)
+            .collect();
+        let is_own = |raw: &str| {
+            !matches!(
+                native_owner::decide(*self, raw, None, &own),
+                native_owner::Verdict::Unknown(_)
+            )
+        };
+        LoginsBefore {
+            own_native: self
+                .native_logins()
+                .ok()
+                .filter(|native| native.iter().all(|(raw, _)| is_own(raw))),
+            stored: aas_core::secure_store::get_secret(self.id(), account),
+        }
+    }
+
+    /// Complete a new sign-in to `account`, which was made in an empty home: keep the MCP server
+    /// logins it had, and with `update` give the native store its login as well. The sign-in
+    /// replaced what was there before if that was the account's own. Anything else is kept as in a
+    /// switch, and the account it was saved to is returned.
+    pub async fn finish_sign_in(
+        &self,
+        account: &str,
+        before: LoginsBefore,
+        update: bool,
+    ) -> anyhow::Result<Option<String>> {
+        use aas_core::secure_store::{get_secret, set_secret};
+        let _lock = self.lifecycle_lock().await.map_err(anyhow::Error::msg)?;
+        let store = aas_core::store::AccountStore::open_default();
+        let active = store.get_active(self.id())?;
+        if *self == Provider::Claude {
+            let native = before.own_native.iter().flatten().map(|(raw, _)| raw);
+            let mut earlier: Vec<&String> = native.collect();
+            // Signed out, what is left does not say whose it is: another account may have been
+            // switched to.
+            let left_by_another = !earlier.iter().any(|raw| native_owner::is_login(*self, raw))
+                && active.as_deref().is_some_and(|active| active != account);
+            if earlier.is_empty() || left_by_another {
+                earlier.clear();
+                earlier.extend(&before.stored);
+            }
+            if let Some(signed_in) = get_secret(self.id(), account) {
+                let complete = claude::with_mcp_logins(&signed_in, &earlier);
+                if let Some(complete) = complete {
+                    set_secret(self.id(), account, &complete)?;
+                }
+            }
+        }
+        if !update {
+            return Ok(None);
+        }
+        let replaced = match before.own_native {
+            Some(own) => self.native_logins().is_ok_and(|now| now == own),
+            None => false,
+        };
+        let saved = if replaced {
+            None
+        } else {
+            self.keep_native_login(account).await?
+        };
+        self.write_native(account).await?;
+        // This is no switch: `aas exec` and the shims keep the account they use.
+        if active.as_deref() != Some(account) {
+            store.restore_active(self.id(), active.as_deref())?;
+        }
         Ok(saved)
     }
 

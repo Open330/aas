@@ -616,6 +616,18 @@ impl AccountStore {
         })
     }
 
+    /// Undo a `set_active` that came with something else: `active` is what was marked before.
+    pub fn restore_active(&self, provider: &str, active: Option<&str>) -> Result<(), StoreError> {
+        if let Some(name) = active {
+            return self.set_active(provider, name);
+        }
+        self.with_exclusive(|| {
+            let mut active = self.load_active_unlocked()?;
+            active.remove(&canonical_provider(provider));
+            self.save_active_unlocked(&active)
+        })
+    }
+
     /// asx `renameAccount`: rename in the store and fix any active markers pointing at `old`.
     pub fn rename(&self, old: &str, new: &str) -> Result<(), StoreError> {
         self.with_exclusive(|| {

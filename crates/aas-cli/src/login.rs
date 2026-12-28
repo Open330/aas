@@ -329,7 +329,7 @@ pub(crate) fn reject_unknown_identity(
 async fn login_in_home(
     provider: Provider,
     target: &str,
-    home: Option<&Path>,
+    home: &Path,
     device_auth: bool,
 ) -> anyhow::Result<Option<String>> {
     let key = normalize_provider_key(provider.id());
@@ -342,10 +342,7 @@ async fn login_in_home(
         std::env::remove_var(name);
     }
 
-    let env = match (home, env_var) {
-        (Some(h), Some(ev)) => Some((ev, h)),
-        _ => None,
-    };
+    let env = env_var.map(|ev| (ev, home));
     ui::step(format!(
         "Signing in to {} as \"{target}\"{}",
         provider.id(),
@@ -353,17 +350,14 @@ async fn login_in_home(
     ));
     if provider == Provider::Agy {
         ui::hint("open the URL agy prints, sign in, then paste the code it shows back here");
-        let home = home
-            .map(Path::to_path_buf)
-            .unwrap_or_else(platform::home_dir);
-        run_agy_login(&home).await?;
+        run_agy_login(home).await?;
     } else {
         if device_auth {
             ui::hint("follow the device-code prompt below");
         } else {
             ui::hint("a browser will open — finish the sign-in there");
         }
-        let status = run_native(&cmd, env_var, home)?;
+        let status = run_native(&cmd, env_var, Some(home))?;
         if !status.success() {
             let message = match status.code() {
                 Some(code) => format!("native login exited with code {code}"),
@@ -389,6 +383,36 @@ async fn login_in_home(
     }
     res?;
     Ok(Some(target.to_string()))
+}
+
+/// After a new sign-in to an account made by `aas load`: the CLI gets it as well if it was using
+/// this account. The sign-in is stored already, so nothing here makes it fail.
+async fn finish_loaded_account(
+    provider: Provider,
+    target: &str,
+    before: aas_providers::LoginsBefore,
+    is_active: bool,
+) {
+    let update = before.native_was_its_own() || is_active;
+    match provider.finish_sign_in(target, before, update).await {
+        Ok(Some(owner)) => ui::success(format!(
+            "Saved the login that was in use to {}/{owner}, which held an older copy",
+            provider.id()
+        )),
+        Ok(None) => {}
+        Err(error) => ui::warn(format!(
+            "the new login is stored in aas, but outside aas {} keeps the one it had: {error}",
+            provider.id()
+        )),
+    }
+    if !update {
+        ui::hint(format!(
+            "the current {0} login may be another account's and was left as it was. To use \
+             {target} there:  aas switch {0} {1}",
+            provider.id(),
+            aas_core::naming::shell_arg(target)
+        ));
+    }
 }
 
 /// Returns the final account name on success, or `None` if the flow was aborted.
@@ -517,12 +541,13 @@ pub async fn run_login_flow(
         );
     }
 
-    // 5. system profile → login into the provider's normal home.
-    if system_home {
-        return login_in_home(provider, &target, None, device_auth).await;
-    }
+    // 5. An account made by `aas load` shares the native home, which may hold another account's
+    // login by now, possibly its only copy. So it signs in to a fresh home like any other, and the
+    // native login follows only if it was this account's.
+    let before = system_home.then(|| provider.logins_before_sign_in(&target));
+    let is_active = store.get_active(provider.id())?.as_deref() == Some(target.as_str());
 
-    // 6. Isolated agent profile → authenticate in a fresh sibling home. The existing profile is
+    // 6. Authenticate in a fresh sibling home. The existing profile is
     // never touched until provider.load_current has validated the new credential and atomically
     // committed it under `target`.
     remove_abandoned_stages();
@@ -535,8 +560,11 @@ pub async fn run_login_flow(
     let dir: PathBuf = profile_home(provider.id(), &stage_name);
     ensure_700(&dir)?;
     seed_agent_home(&key, &dir)?;
-    let login_result = login_in_home(provider, &target, Some(&dir), device_auth).await;
+    let login_result = login_in_home(provider, &target, &dir, device_auth).await;
     let cleanup_result = secure_store::delete_secret(provider.id(), &stage_name);
+    if let (Some(before), Ok(Some(_))) = (before, &login_result) {
+        finish_loaded_account(provider, &target, before, is_active).await;
+    }
     match (login_result, cleanup_result) {
         (Ok(account), Ok(())) => Ok(account),
         (Ok(account), Err(cleanup)) => {
