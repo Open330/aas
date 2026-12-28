@@ -101,6 +101,7 @@ mod tests {
         let program = dir.join("codex");
         std::fs::write(&program, "#!/bin/sh\n[ \"$1\" = --help ] || exit 1\nprintf '  --no-daemon  Run without server\\n'\n").unwrap();
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+        crate::test_program::settle(&program);
         let mut env = HashMap::from([("CODEX_HOME".into(), format!("/{}", "x".repeat(120)))]);
         for original in [
             vec![],
@@ -123,8 +124,10 @@ mod tests {
             assert_eq!(args, original);
         }
         std::fs::write(&program, "#!/bin/sh\nprintf 'Old Codex help\\n'\n").unwrap();
+        crate::test_program::settle(&program);
         assert!(!avoid_long_socket_path(&program, &env, &mut vec![]).await);
         std::fs::write(&program, "#!/bin/sh\nprintf '  --no-daemon\\n'\nexit 1\n").unwrap();
+        crate::test_program::settle(&program);
         assert!(!avoid_long_socket_path(&program, &env, &mut vec![]).await);
         env.insert("CODEX_HOME".into(), "/tmp/short".into());
         assert!(!avoid_long_socket_path(&program, &env, &mut vec![]).await);

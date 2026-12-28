@@ -525,7 +525,12 @@ fn write_active_credentials(raw: &str) -> anyhow::Result<()> {
             }
             return Ok(());
         }
-        write_credential(&svc, raw)?;
+        if let Err(error) = write_credential(&svc, raw) {
+            // Interrupted, the tool can have written it all the same.
+            if read_credential(&svc).as_deref() != Some(raw) {
+                return Err(error.into());
+            }
+        }
         match std::fs::remove_file(&file) {
             Ok(()) => {}
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -551,6 +556,16 @@ fn scoped_owner() -> Option<Owner> {
     })
 }
 
+/// The organization `account` is of, as far as this computer knows.
+pub(crate) fn noted_organization(account: &str) -> Option<String> {
+    let store = AccountStore::open_default();
+    store
+        .get(PROVIDER, account)
+        .ok()
+        .flatten()?
+        .known_organization()
+}
+
 /// How the Claude login `live` relates to the one `account` has, when the credentials alone do not
 /// say. `signed_in` means that `live` was just made in the current home.
 pub(crate) async fn relation(account: &str, live: &str, stored: &str, signed_in: bool) -> Relation {
@@ -565,14 +580,7 @@ pub(crate) async fn relation(account: &str, live: &str, stored: &str, signed_in:
     } else {
         None
     };
-    let noted = || {
-        let store = AccountStore::open_default();
-        store
-            .get(PROVIDER, account)
-            .ok()
-            .flatten()?
-            .known_organization()
-    };
+    let noted = || noted_organization(account);
     match (owner, previous) {
         (Some(live), Some(stored)) if !stored.email.eq_ignore_ascii_case(&live.email) => {
             Relation::OtherPerson
@@ -938,7 +946,21 @@ pub(crate) async fn switch_to(account: &str) -> anyhow::Result<()> {
         .map_err(anyhow::Error::from)
         .and_then(|current| {
             let current: Vec<_> = current.into_iter().map(|(raw, _)| raw).collect();
-            write_active_credentials(&with_current_mcp_logins(&stored, &current))
+            write_active_credentials(&with_current_mcp_logins(&stored, &current)).or_else(|error| {
+                match native_credentials() {
+                    // Only a step after the write failed: this is the login Claude uses now.
+                    Ok(now) if now.first().is_some_and(|(raw, _)| same_login(raw, &stored)) => {
+                        Ok(())
+                    }
+                    Ok(_) => Err(error),
+                    Err(_) => Err(anyhow::anyhow!(
+                        "{error}. The login Claude uses now could not be read back: it can be the \
+                         one of {account} already. Once the Keychain is unlocked, run: aas switch \
+                         {PROVIDER} {}",
+                        aas_core::naming::shell_arg(account)
+                    )),
+                }
+            })
         });
     if let Err(error) = &written {
         if let Err(marker) = store.restore_active(PROVIDER, before.as_deref()) {
@@ -1345,6 +1367,7 @@ mod tests {
         let answer = |code: i32| {
             std::fs::write(&security, format!("#!/bin/sh\nexit {code}\n")).unwrap();
             std::fs::set_permissions(&security, std::fs::Permissions::from_mode(0o700)).unwrap();
+            crate::test_program::settle(&security);
         };
         let path = std::env::var("PATH").unwrap();
         std::env::set_var("PATH", format!("{}:{path}", dir.display()));

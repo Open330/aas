@@ -2,6 +2,9 @@
 //! is a local fixture.
 #![cfg(all(unix, debug_assertions))]
 
+#[path = "../../../tests/test_program.rs"]
+mod test_program;
+
 use serde_json::{json, Value};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -187,7 +190,8 @@ impl Fixture {
     fn program(&self, name: &str, body: &str) {
         let path = self.dir.join("bin").join(name);
         std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        crate::test_program::settle(&path);
     }
     fn aas(&self, args: &[&str]) -> Output {
         aas(&self.dir, &self.url, args)
@@ -486,6 +490,119 @@ fn loading_does_not_replace_the_same_persons_login_of_another_organization() {
     let (_, text) = load("one", &[]);
     assert!(!text.contains("aas load claude server"), "{text}");
     assert_eq!(stored("server"), token);
+}
+
+/// Any login fits an account that was signed out, so whose it was has to be told another way.
+#[test]
+fn loading_without_a_name_does_not_pick_a_signed_out_account_of_another_organization() {
+    let f = Fixture::new();
+    let native = f.dir.join("home/.claude");
+    std::fs::create_dir_all(&native).unwrap();
+    let load = |token: &str, args: &[&str]| {
+        std::fs::write(native.join(".credentials.json"), claude(token, FAR)).unwrap();
+        let output = f.aas(&[&["load", "claude"], args].concat());
+        let text = String::from_utf8_lossy(&output.stderr).into_owned();
+        (output.status.success(), text)
+    };
+    let path = |name: &str| {
+        f.dir
+            .join(format!("aas/profiles/claude-{name}/.credentials.json"))
+    };
+    let stored = |name: &str| std::fs::read_to_string(path(name)).unwrap();
+    let left = r#"{"mcpOAuth":{"x":{"accessToken":"m"}}}"#;
+    let sign_out = |name: &str| std::fs::write(path(name), left).unwrap();
+
+    // Of the organization that was noted: it gets its login back.
+    assert!(load("one", &["work"]).0);
+    sign_out("work");
+    let (ok, text) = load("one", &[]);
+    assert!(ok && stored("work").contains("r-one"), "{text}");
+
+    // Of another one: a new account.
+    sign_out("work");
+    let (ok, text) = load("two", &[]);
+    assert!(ok, "{text}");
+    assert_eq!(stored("work"), left);
+    assert_eq!(stored("me.claude"), claude("two", FAR));
+
+    // The new name can be the one of the signed-out account.
+    sign_out("me.claude");
+    let (ok, text) = load("one", &["work"]);
+    assert!(ok, "{text}");
+    sign_out("work");
+    let r = f.aas(&["remove", "claude", "work"]);
+    assert!(r.status.success(), "{r:?}");
+    let (ok, text) = load("one", &[]);
+    assert!(!ok && text.contains("aas load claude me.claude"), "{text}");
+    assert_eq!(stored("me.claude"), left);
+
+    // The account that has this very login comes first, wherever it is in the list.
+    let (ok, text) = load("two", &["later"]);
+    assert!(ok, "{text}");
+    let (ok, text) = load("two", &[]);
+    assert!(ok, "{text}");
+    assert_eq!(stored("me.claude"), left);
+
+    // Its name says it is meant.
+    let (ok, text) = load("one", &["me.claude"]);
+    assert!(ok && stored("me.claude").contains("r-one"), "{text}");
+
+    // Not even its name is enough if nothing tells whose the login is.
+    assert!(load("one", &["personal.claude"]).0);
+    sign_out("personal.claude");
+    let (ok, text) = load("nobody", &[]);
+    assert!(
+        !ok && !text.contains("aas load claude personal.claude"),
+        "{text}"
+    );
+    assert_eq!(stored("personal.claude"), left);
+}
+
+#[test]
+fn loading_without_a_name_does_not_pick_a_signed_out_account_of_another_workspace() {
+    let codex = |workspace: &str| {
+        use base64::Engine;
+        let claims = json!({"exp":FAR,"email":"me@home.example"}).to_string();
+        let body = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(claims);
+        let token = format!("e30.{body}.sig");
+        json!({"tokens":{"access_token":token,"id_token":token,"account_id":workspace,
+            "refresh_token":format!("r-{workspace}")}})
+        .to_string()
+    };
+    let left = r#"{"tokens":{"account_id":"one"}}"#;
+    // Signed out, Codex deletes its file, and then nothing tells the workspace.
+    for (after, workspace, taken) in [
+        (Some(left), "one", Some(true)),
+        (Some(left), "two", Some(false)),
+        (None, "one", None),
+    ] {
+        let f = Fixture::new();
+        let native = f.dir.join("home/.codex");
+        std::fs::create_dir_all(&native).unwrap();
+        let load = |workspace: &str, args: &[&str]| {
+            std::fs::write(native.join("auth.json"), codex(workspace)).unwrap();
+            f.aas(&[&["load", "codex"], args].concat())
+        };
+        let r = load("one", &["work"]);
+        assert!(r.status.success(), "{r:?}");
+        let work = f.dir.join("aas/profiles/codex-work/auth.json");
+        match after {
+            Some(left) => std::fs::write(&work, left).unwrap(),
+            None => std::fs::remove_file(&work).unwrap(),
+        }
+        let r = load(workspace, &[]);
+        assert_eq!(r.status.success(), taken.is_some(), "{r:?}");
+        let now = std::fs::read_to_string(&work).ok();
+        if taken == Some(true) {
+            assert_eq!(now, Some(codex("one")), "{r:?}");
+        } else {
+            assert_eq!(now.as_deref(), after, "{r:?}");
+        }
+        if taken.is_none() {
+            let text = String::from_utf8_lossy(&r.stderr);
+            assert!(text.contains("aas load codex work"), "{text}");
+        }
+    }
 }
 
 /// The one in use can be the only copy that works: Claude renews its login without telling aas.

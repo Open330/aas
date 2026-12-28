@@ -737,14 +737,7 @@ esac
                 )
                 .unwrap();
                 std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
-                // Linux refuses to run a file somebody holds open for writing, and a process another
-                // test started meanwhile holds this one until it runs its own program.
-                while std::process::Command::new(&program)
-                    .status()
-                    .is_err_and(|error| error.kind() == std::io::ErrorKind::ExecutableFileBusy)
-                {
-                    std::thread::sleep(std::time::Duration::from_millis(5));
-                }
+                crate::test_program::settle(&program);
                 Self {
                     dir,
                     program,

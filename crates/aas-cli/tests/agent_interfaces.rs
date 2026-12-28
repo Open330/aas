@@ -1,6 +1,9 @@
 use serde_json::{json, Value};
 use std::{path::PathBuf, process::Command};
 
+#[cfg(unix)]
+#[path = "../../../tests/test_program.rs"]
+mod test_program;
 /// Never the real Keychain, which `AAS_NO_KEYCHAIN` leaves to Claude's own login.
 #[cfg(target_os = "macos")]
 fn no_keychain(command: &mut Command, dir: &std::path::Path) {
@@ -11,6 +14,7 @@ fn no_keychain(command: &mut Command, dir: &std::path::Path) {
         std::fs::create_dir_all(&bin).unwrap();
         std::fs::write(&security, "#!/bin/sh\nexit 44\n").unwrap();
         std::fs::set_permissions(&security, std::fs::Permissions::from_mode(0o700)).unwrap();
+        crate::test_program::settle(&security);
     }
     let path = std::env::var("PATH").unwrap();
     command.env("PATH", format!("{}:{path}", bin.display()));
@@ -135,11 +139,22 @@ echo "$*" >> "$dir/../arguments"
 if [ "$1" = -q ]; then
   read -r line
   service=$(printf '%s' "$line" | sed 's/^add-generic-password -s "\([^"]*\)".*/\1/')
+  then=
+  [ -e "$dir/unwritable" ] && then=$(cat "$dir/unwritable")
+  [ "$then" = refused ] && exit 36
   printf '%s' "$line" | sed 's/.* -X //' | xxd -r -p > "$dir/$service"
+  [ "$then" = locked ] && : > "$dir/locked"
+  [ -z "$then" ] || exit 36
   exit
 fi
 [ -e "$dir/$3" ] || exit 44
-[ "$1" = delete-generic-password ] && [ -e "$dir/undeletable" ] && exit 36
+if [ "$1" = delete-generic-password ] && [ -e "$dir/undeletable" ]; then
+  case $(cat "$dir/undeletable") in
+    gone) rm "$dir/$3" ;;
+    locked) : > "$dir/locked" ;;
+  esac
+  exit 36
+fi
 case $1 in
   find-generic-password) cat "$dir/$3" ;;
   delete-generic-password) rm "$dir/$3" ;;
@@ -159,6 +174,7 @@ esac
             let security = bin.join("security");
             std::fs::write(&security, SECURITY).unwrap();
             std::fs::set_permissions(&security, std::fs::Permissions::from_mode(0o700)).unwrap();
+            crate::test_program::settle(&security);
             Self { fixture, bin }
         }
         fn item(&self, name: &str) -> PathBuf {
@@ -264,6 +280,7 @@ esac
             )
             .unwrap();
             std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o700)).unwrap();
+            crate::test_program::settle(&claude);
 
             let in_shell = |mut command: Command| {
                 command.env("CLAUDE_CONFIG_DIR", &folder);
@@ -368,6 +385,92 @@ esac
         }
     }
 
+    /// The Keychain tool can fail after it deleted the item, or leave it unknown whether it did.
+    #[test]
+    fn a_switch_that_cannot_tell_whether_the_item_is_left_keeps_the_file() {
+        let service = aas_core::keychain::claude_keychain_service(None);
+        for (then, succeeds) in [("gone", true), ("locked", false)] {
+            let mac = Mac::new();
+            mac.import("work", &document("first"));
+            mac.import("home", &document("other"));
+            let item = mac.bin.join("items").join(&service);
+            let file = mac.fixture.0.join("home/.claude/.credentials.json");
+            let logins = json!({"item":{"accessToken":"m".repeat(4000)}});
+            let in_item = json!({"claudeAiOauth":login("first"),"mcpOAuth":logins});
+            std::fs::write(&item, in_item.to_string()).unwrap();
+            std::fs::write(mac.bin.join("items/undeletable"), then).unwrap();
+            let output = mac
+                .command(&["switch", "claude", "home"])
+                .stdin(std::process::Stdio::null())
+                .output()
+                .unwrap();
+            assert_eq!(output.status.success(), succeeds, "{output:?}");
+            // It can be the only copy of the MCP logins.
+            assert_eq!(
+                read(&file),
+                json!({"claudeAiOauth":login("other"),"mcpOAuth":logins}),
+                "{output:?}"
+            );
+            assert_eq!(item.exists(), !succeeds);
+            let marker = read(&mac.fixture.0.join(".active.json"));
+            let active = marker.get("claude").and_then(Value::as_str);
+            assert_eq!(active, succeeds.then_some("home"), "{marker}");
+        }
+    }
+
+    /// The active account is the one whose login Claude uses, also when a step of the switch fails.
+    #[test]
+    fn a_switch_that_reports_an_error_marks_the_account_claude_uses() {
+        use std::os::unix::fs::PermissionsExt;
+        let service = aas_core::keychain::claude_keychain_service(None);
+        let mut wrong = Vec::new();
+        for (then, switched, file_stays) in [
+            ("written", true, false),
+            ("undeletable file", true, true),
+            ("refused", false, true),
+            ("locked", false, true),
+        ] {
+            let mac = Mac::new();
+            mac.import("work", &document("first"));
+            mac.import("home", &document("other"));
+            mac.run(&["switch", "claude", "work"]);
+            let item = mac.bin.join("items").join(&service);
+            let file = mac.fixture.0.join("home/.claude/.credentials.json");
+            let folder = file.parent().unwrap();
+            std::fs::create_dir_all(folder).unwrap();
+            std::fs::write(&file, document("first")).unwrap();
+            let mode = |mode| {
+                std::fs::set_permissions(folder, std::fs::Permissions::from_mode(mode)).unwrap()
+            };
+            if then == "undeletable file" {
+                mode(0o500);
+            } else {
+                std::fs::write(mac.bin.join("items/unwritable"), then).unwrap();
+            }
+            let output = mac
+                .command(&["switch", "claude", "home"])
+                .stdin(std::process::Stdio::null())
+                .output()
+                .unwrap();
+            mode(0o700);
+
+            let in_item = if then == "refused" { "first" } else { "other" };
+            assert_eq!(read(&item)["claudeAiOauth"], login(in_item), "{then}");
+            let marker = read(&mac.fixture.0.join(".active.json"));
+            let text = String::from_utf8(output.stderr).unwrap();
+            // Only with the Keychain locked can nobody tell which login Claude uses.
+            let unsure = text.contains("could not be read back");
+            if output.status.success() != switched
+                || marker["claude"] != if switched { "home" } else { "work" }
+                || file.exists() != file_stays
+                || unsure != (then == "locked")
+            {
+                wrong.push(format!("{then}: {marker} {text}"));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
     /// Inside `aas exec`, a plain `claude` would renew that account and not the expired login.
     #[test]
     fn the_printed_renewal_starts_claude_on_the_native_login() {
@@ -391,6 +494,7 @@ esac
         )
         .unwrap();
         std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o700)).unwrap();
+        crate::test_program::settle(&claude);
 
         let folder = mac.fixture.0.join("profiles/claude-home");
         let output = mac
@@ -581,6 +685,7 @@ esac
                 let agent = mac.bin.join("claude");
                 std::fs::write(&agent, "#!/bin/sh\necho the agent runs >&2\n").unwrap();
                 std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o700)).unwrap();
+                crate::test_program::settle(&agent);
                 let active = json!({"claude":"work"}).to_string();
                 std::fs::write(mac.fixture.0.join(".active.json"), active).unwrap();
                 let server = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -659,6 +764,7 @@ esac
         );
         std::fs::write(&claude, script).unwrap();
         std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o700)).unwrap();
+        crate::test_program::settle(&claude);
         mac.command(&["login", "claude", "work"])
             // The profile lookup must not reach the network.
             .env("HTTPS_PROXY", "http://127.0.0.1:9")
@@ -986,6 +1092,7 @@ fn shim_selection_and_status_follow_the_pinned_launcher() {
     let release = fixture.0.join("release");
     std::fs::write(&release, "#!/bin/sh\necho chosen-version\n").unwrap();
     std::fs::set_permissions(&release, std::fs::Permissions::from_mode(0o755)).unwrap();
+    crate::test_program::settle(&release);
     let launcher = fixture.0.join("codex");
     symlink(&release, &launcher).unwrap();
     let output = fixture
@@ -1208,6 +1315,7 @@ fn codex_long_profile_launch_uses_supported_fallback_without_moving_home() {
         "#!/bin/sh\nif [ \"$1\" = --help ]; then\n  printf '  --no-daemon  Run without server\\n'\nelse\n  printf '%s\\n' \"$CODEX_HOME\" \"$@\"\nfi\n",
     ).unwrap();
     std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o700)).unwrap();
+    crate::test_program::settle(&bin);
     let native = fixture.0.join("native");
     std::fs::create_dir(&native).unwrap();
     let output = fixture
@@ -1313,6 +1421,7 @@ fn timed_out_auto_pick_exits_while_usage_locks_are_still_held() {
     let mock = fixture.0.join("codex");
     std::fs::write(&mock, "#!/bin/sh\nprintf '%s\\n' \"$CODEX_HOME\"\n").unwrap();
     std::fs::set_permissions(&mock, std::fs::Permissions::from_mode(0o700)).unwrap();
+    crate::test_program::settle(&mock);
     let mut child = fixture
         .command()
         .env("AAS_SHIM_BIN", mock)
@@ -1352,6 +1461,7 @@ fn provider_exec_auto_picks_the_best_paced_account_unless_told_active() {
     let bin = fixture.0.join("codex");
     std::fs::write(&bin, "#!/bin/sh\nprintf '%s\\n' \"$CODEX_HOME\" \"$@\"\n").unwrap();
     std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o700)).unwrap();
+    crate::test_program::settle(&bin);
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
@@ -1432,6 +1542,7 @@ fn hidden_accounts_run_only_when_named() {
     let bin = fixture.0.join("codex");
     std::fs::write(&bin, "#!/bin/sh\nprintf '%s\\n' \"$CODEX_HOME\"\n").unwrap();
     std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o700)).unwrap();
+    crate::test_program::settle(&bin);
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
@@ -1541,6 +1652,7 @@ fn update_runs_the_pinned_cli_outside_profiles_and_prunes_superseded_releases() 
         std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
         std::fs::write(&bin, &script).unwrap();
         std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::test_program::settle(&bin);
     }
     symlink(releases.join("1.0.0/bin/codex"), &launcher).unwrap();
     let pin = fixture
@@ -1676,6 +1788,7 @@ fn fake_cli(fixture: &Fixture, name: &str, script: &str) -> PathBuf {
     let path = bin.join(name);
     std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    crate::test_program::settle(&path);
     bin
 }
 

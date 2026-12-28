@@ -18,6 +18,9 @@ mod key_adapter;
 mod native_owner;
 mod pi;
 mod snapshot;
+#[cfg(all(test, unix))]
+#[path = "../../../tests/test_program.rs"]
+mod test_program;
 
 pub use agy::FILE_TOKEN_STORAGE_ENV as AGY_FILE_TOKEN_STORAGE_ENV;
 pub use agy::LOGIN_FILE_STORAGE_ENV as AGY_LOGIN_FILE_STORAGE_ENV;
@@ -570,6 +573,41 @@ impl Provider {
             return Relation::OtherWorkspace;
         }
         claude::relation(account, live, &stored, signed_in).await
+    }
+
+    /// For an account without a login, which loses nothing to any: how `live` relates to the one it
+    /// had, as far as that was noted. `None` if the account has a login.
+    pub async fn relation_to_former(&self, account: &str, live: &str) -> Option<Relation> {
+        let stored = aas_core::secure_store::get_secret(self.id(), account);
+        if stored
+            .as_deref()
+            .is_some_and(|stored| !self.is_signed_out(stored))
+        {
+            return None;
+        }
+        let places = match self {
+            Provider::Claude => (
+                claude::login_owner(live)
+                    .await
+                    .map(|owner| owner.organization),
+                claude::noted_organization(account),
+            ),
+            Provider::Codex => {
+                let workspace = |raw: &str| {
+                    let document = serde_json::from_str(raw).ok()?;
+                    codex::codex_account_id(&document)
+                };
+                (workspace(live), stored.as_deref().and_then(workspace))
+            }
+            Provider::Grok => (None, None),
+            // One email is one account there.
+            _ => return Some(Relation::Same),
+        };
+        Some(match places {
+            (Some(live), Some(former)) if live == former => Relation::Same,
+            (Some(_), Some(_)) => Relation::OtherWorkspace,
+            _ => Relation::Unknown,
+        })
     }
 
     /// Whether `live` is what the CLI leaves behind when signed out: no login to store.

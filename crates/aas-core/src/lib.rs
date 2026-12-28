@@ -23,6 +23,9 @@ pub mod share;
 mod shared_file;
 pub mod shell_startup;
 pub mod store;
+#[cfg(all(test, unix))]
+#[path = "../../../tests/test_program.rs"]
+mod test_program;
 pub mod usage;
 pub mod usage_cache;
 
