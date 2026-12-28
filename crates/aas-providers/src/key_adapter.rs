@@ -571,6 +571,13 @@ pub(crate) async fn refresh_grok(account: &str) -> RefreshOutcome {
             needs_relogin: false,
         };
     };
+    if crate::native_owner::is_key(crate::Provider::Grok, &raw) {
+        return RefreshOutcome {
+            ok: true,
+            message: "API key does not need refresh".into(),
+            needs_relogin: false,
+        };
+    }
     let Some(stored) = grok_stored_entry(&raw) else {
         return RefreshOutcome {
             ok: false,

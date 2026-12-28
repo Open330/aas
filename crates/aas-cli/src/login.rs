@@ -313,9 +313,7 @@ pub(crate) fn reject_unknown_identity(
     if stored.is_none_or(|stored| provider.same_credential(&stored, live)) {
         return Ok(());
     }
-    let long_lived = provider == Provider::Claude
-        && serde_json::from_str::<serde_json::Value>(live)
-            .is_ok_and(|live| live["type"] == "claude-code-oauth-token");
+    let long_lived = provider == Provider::Claude && provider.has_key(target);
     anyhow::bail!(
         "could not tell whose {0} credential this is, and {target} belongs to {recorded}; {target} \
          was left as it was. Store this one under its own name: aas load {0} <new-name>. To renew \
@@ -335,8 +333,19 @@ pub(crate) async fn is_of_another(
     email: Option<&str>,
     live: &str,
 ) -> anyhow::Result<bool> {
-    Ok(match provider.relation(name, live).await {
-        Relation::Same | Relation::Unknown => false,
+    let relation = provider.relation(name, live).await;
+    is_other(store, provider, name, email, relation)
+}
+
+fn is_other(
+    store: &AccountStore,
+    provider: Provider,
+    name: &str,
+    email: Option<&str>,
+    relation: Relation,
+) -> anyhow::Result<bool> {
+    Ok(match relation {
+        Relation::Same | Relation::Unknown | Relation::NotTold => false,
         Relation::OtherWorkspace => true,
         // Unless the account was handed over with `aas email`.
         Relation::OtherPerson => {
@@ -347,26 +356,41 @@ pub(crate) async fn is_of_another(
 }
 
 /// Store the sign-in that was just made in the current home, unless it is not `target`'s. One address
-/// can be in several workspaces, and the browser signs in to the one used last.
-async fn store_sign_in(provider: Provider, target: &str) -> anyhow::Result<()> {
+/// can be in several workspaces, and the browser signs in to the one used last. `replace` stores it
+/// even then, as long as the email is the same.
+async fn store_sign_in(provider: Provider, target: &str, replace: bool) -> anyhow::Result<()> {
     let email = provider.current_email().await;
     let signed_in = async { email.clone() };
     reject_other_identity(provider, target, signed_in, "login").await?;
-    let store = AccountStore::open_default();
-    if let Some(live) = provider.loadable_credential().await {
-        if is_of_another(&store, provider, target, email.as_deref(), &live).await? {
-            let place = match provider {
-                Provider::Claude => "organization",
-                Provider::Grok => "team",
-                _ => "workspace",
-            };
-            let name = aas_core::naming::shell_arg(target);
+    let live = match replace {
+        true => None,
+        false => provider.loadable_credential().await,
+    };
+    if let Some(live) = live {
+        let store = AccountStore::open_default();
+        let place = match provider {
+            Provider::Claude => "organization",
+            Provider::Grok => "team",
+            _ => "workspace",
+        };
+        let relation = provider.relation_of_sign_in(target, &live).await;
+        let ways_out = format!(
+            "store this one under its own name: aas login {0} <new-name>. To put it in the place of \
+             the login {target} has: aas login {0} {1} --replace",
+            provider.id(),
+            aas_core::naming::shell_arg(target)
+        );
+        if relation == Relation::NotTold {
             anyhow::bail!(
-                "this sign-in is of another {place} or person than {target}, which was left as it \
-                 was. Sign in again and choose the {place} of {target}, or store this one under its \
-                 own name: aas login {0} <new-name>. To use {target} for this one instead, run \
-                 `aas remove {0} {name}` first.",
-                provider.id()
+                "could not tell which {place} this sign-in is of, so {target} was left as it was. \
+                 Try again later, or {ways_out}"
+            );
+        }
+        if is_other(&store, provider, target, email.as_deref(), relation)? {
+            anyhow::bail!(
+                "as far as aas can tell, this sign-in is of another {place} or person than {target}, \
+                 which was left as it was. Sign in again and choose the {place} of {target}, or \
+                 {ways_out}"
             );
         }
     }
@@ -378,6 +402,7 @@ async fn login_in_home(
     target: &str,
     home: &Path,
     device_auth: bool,
+    replace: bool,
 ) -> anyhow::Result<Option<String>> {
     let key = normalize_provider_key(provider.id());
     let env_var = home_env_var(&key);
@@ -420,7 +445,7 @@ async fn login_in_home(
     if let Some((ev, home)) = env {
         platform::set_home_override(ev, home);
     }
-    let res = store_sign_in(provider, target).await;
+    let res = store_sign_in(provider, target, replace).await;
     if let Some((ev, _)) = env {
         platform::clear_home_override(ev);
     }
@@ -466,6 +491,7 @@ pub async fn run_login_flow(
     device_auth: bool,
     system_home: bool,
     endpoint: Option<&str>,
+    replace: bool,
 ) -> anyhow::Result<Option<String>> {
     let key = normalize_provider_key(provider.id());
     let target = name
@@ -484,10 +510,10 @@ pub async fn run_login_flow(
         );
     }
 
-    if !(long_lived && provider == Provider::Claude) && provider.has_key(&target) {
+    if !replace && !(long_lived && provider == Provider::Claude) && provider.has_key(&target) {
         let (kind, renew) = match provider {
             Provider::Claude => ("a long-lived token", " --long-lived"),
-            _ => ("an API key", ""),
+            _ => ("an API key or another credential without a sign-in", ""),
         };
         let name = aas_core::naming::shell_arg(&target);
         let renew = if renew.is_empty() {
@@ -497,8 +523,8 @@ pub async fn run_login_flow(
         };
         anyhow::bail!(
             "{target} has {kind}, which signing in would replace. It was left as it was.{renew} To \
-             add the login as another account: aas login {0} <new-name>. To replace it, run \
-             `aas remove {0} {name}` first.",
+             add the login as another account: aas login {0} <new-name>. To replace it: aas login {0} \
+             {name} --replace",
             provider.id()
         );
     }
@@ -622,7 +648,7 @@ pub async fn run_login_flow(
     let dir: PathBuf = profile_home(provider.id(), &stage_name);
     ensure_700(&dir)?;
     seed_agent_home(&key, &dir)?;
-    let login_result = login_in_home(provider, &target, &dir, device_auth).await;
+    let login_result = login_in_home(provider, &target, &dir, device_auth, replace).await;
     let cleanup_result = secure_store::delete_secret(provider.id(), &stage_name);
     if let (Some(before), Ok(Some(_))) = (before, &login_result) {
         finish_loaded_account(provider, &target, before, is_active).await;
@@ -739,9 +765,17 @@ pub(crate) mod tests {
         let home = profile_home("codex", "existing");
         std::fs::write(home.join("settings.json"), "keep-settings").unwrap();
 
-        let error = run_login_flow(Provider::Codex, Some("existing"), false, false, false, None)
-            .await
-            .unwrap_err();
+        let error = run_login_flow(
+            Provider::Codex,
+            Some("existing"),
+            false,
+            false,
+            false,
+            None,
+            false,
+        )
+        .await
+        .unwrap_err();
         assert!(error.to_string().contains("exited with code 42"));
         assert_eq!(
             secure_store::get_secret("codex", "existing").as_deref(),

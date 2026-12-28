@@ -96,11 +96,11 @@ pub(crate) fn store_login(
     let mut record = AccountRecord::new(provider, name);
     record.label = Some(label.unwrap_or(name).to_string());
     record.email = email;
-    let had_organization = previous_account
-        .as_ref()
-        .is_some_and(|previous| previous.organization().is_some());
-    if organization.is_some() || had_organization {
-        record.set_organization(organization);
+    if provider_key == "claude" {
+        let here = aas_core::model::profile_organization(name).map(|(_, id)| id);
+        if organization.is_some() || here.is_some() || previous_secret.is_some() {
+            record.set_organization(organization, here.as_deref());
+        }
     }
     store.add(record)?;
 
@@ -108,9 +108,8 @@ pub(crate) fn store_login(
         let mut rollback_errors = Vec::new();
         match previous_account {
             Some(mut previous) => {
-                if organization.is_some() && !had_organization {
-                    previous.set_organization(None);
-                }
+                // Without any, the note made above would stay.
+                previous.meta.get_or_insert_with(|| serde_json::json!({}));
                 if let Err(rollback) = store.add(previous) {
                     rollback_errors.push(format!("account={rollback}"));
                 }

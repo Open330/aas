@@ -111,11 +111,52 @@ impl AccountRecord {
     }
 
     /// `None` is written down as well: a missing entry would leave the earlier one in place when
-    /// this record is stored over it.
-    pub fn set_organization(&mut self, organization: Option<&str>) {
+    /// this record is stored over it. `in_profile` is what [`profile_organization`] says now, which
+    /// tells later whether Claude has signed in there since.
+    pub fn set_organization(&mut self, organization: Option<&str>, in_profile: Option<&str>) {
         let meta = self.meta.get_or_insert_with(|| serde_json::json!({}));
         if let Some(meta) = meta.as_object_mut() {
             meta.insert("organization".into(), serde_json::json!(organization));
+            meta.insert("profileOrganization".into(), serde_json::json!(in_profile));
+        }
+    }
+
+    /// The login is someone else's from now on.
+    pub fn clear_organization(&mut self) {
+        if let Some(noted) = self.meta.as_mut().and_then(|m| m.get_mut("organization")) {
+            *noted = serde_json::Value::Null;
+        }
+    }
+
+    /// Leave out what is noted, so that storing this record keeps what the account has.
+    pub fn omit_organization(&mut self) {
+        if let Some(meta) = self.meta.as_mut().and_then(|m| m.as_object_mut()) {
+            meta.remove("organization");
+            meta.remove("profileOrganization");
+            if meta.is_empty() {
+                self.meta = None;
+            }
+        }
+    }
+
+    /// The Claude organization the stored login is of, as far as this computer knows. A `/login`
+    /// inside `aas exec` changes the login without aas, so a profile that says something else than
+    /// when the note was made is right.
+    pub fn known_organization(&self) -> Option<String> {
+        let in_profile = match self.profile_type {
+            Some(ProfileType::System) => None, // Claude does not run in its profile
+            _ => profile_organization(&self.name),
+        };
+        let current = in_profile.filter(|(email, _)| match (email, &self.email) {
+            (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
+            _ => true,
+        });
+        let meta = self.meta.as_ref();
+        let noted = meta.is_some_and(|meta| meta.get("organization").is_some());
+        let seen = meta.and_then(|meta| meta.get("profileOrganization")?.as_str());
+        match current {
+            Some((_, current)) if !noted || seen != Some(&current) => Some(current),
+            _ => self.organization().map(String::from),
         }
     }
 
@@ -132,6 +173,29 @@ impl AccountRecord {
             hidden: false,
         }
     }
+}
+
+/// The email and organization Claude wrote down in the profile of the Claude account `name`.
+pub fn profile_organization(name: &str) -> Option<(Option<String>, String)> {
+    let path = crate::naming::profile_home("claude", name).join(".claude.json");
+    // A link leads to another installation's login.
+    if !std::fs::symlink_metadata(&path).ok()?.is_file() {
+        return None;
+    }
+    claude_config_organization(&std::fs::read_to_string(path).ok()?)
+}
+
+/// The email and organization in a `.claude.json`.
+pub fn claude_config_organization(config: &str) -> Option<(Option<String>, String)> {
+    let config: serde_json::Value = serde_json::from_str(config).ok()?;
+    let text = |key: &str| {
+        let text = config.get("oauthAccount")?.get(key)?.as_str()?;
+        (!text.is_empty()).then(|| text.to_string())
+    };
+    Some((
+        text("emailAddress").or_else(|| text("email")),
+        text("organizationUuid")?,
+    ))
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]

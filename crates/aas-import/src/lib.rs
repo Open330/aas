@@ -188,15 +188,17 @@ pub fn import_bundle(bundle: &Bundle) -> RestoreReport {
         }
 
         let mut record = ba.record.clone();
-        // What was known of the replaced login does not hold for this one.
-        if ba.credential.is_some()
-            && ba.credential != previous_secret
-            && record.organization().is_none()
-            && previous_account
-                .as_ref()
-                .is_some_and(|previous| previous.organization().is_some())
-        {
-            record.set_organization(None);
+        if aas_core::naming::normalize_provider_key(&record.provider) == "claude" {
+            if ba.credential.is_none() || ba.credential == previous_secret {
+                // The login stays, and so does what is known of it.
+                record.omit_organization();
+            } else {
+                let organization = record.organization().map(String::from);
+                let here = aas_core::model::profile_organization(&record.name).map(|(_, id)| id);
+                if organization.is_some() || here.is_some() || previous_secret.is_some() {
+                    record.set_organization(organization.as_deref(), here.as_deref());
+                }
+            }
         }
         match store.add(record) {
             Ok(_) => {

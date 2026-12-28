@@ -190,7 +190,7 @@ fn grok_entry(document: &Value) -> Option<&Value> {
     entries.next().is_none().then_some(entry)
 }
 
-/// Whether `stored` is an API key or a long-lived token rather than a login.
+/// Whether `stored` is an API key, a long-lived token or the like rather than a login.
 pub(crate) fn is_key(provider: Provider, stored: &str) -> bool {
     if provider == Provider::Claude {
         return crate::claude::is_long_lived(stored);
@@ -199,10 +199,7 @@ pub(crate) fn is_key(provider: Provider, stored: &str) -> bool {
         return false;
     };
     match provider {
-        Provider::Codex => {
-            text(&document, "/OPENAI_API_KEY").is_some()
-                && text(&document, "/tokens/access_token").is_none()
-        }
+        Provider::Codex => codex_key(&document),
         Provider::Grok => grok_entry(&document).is_some_and(|entry| {
             text(entry, "/refresh_token").is_none()
                 && text(entry, "/email").is_none()
@@ -210,6 +207,34 @@ pub(crate) fn is_key(provider: Provider, stored: &str) -> bool {
         }),
         _ => false,
     }
+}
+
+/// Codex has no sign-in but something else to work with, such as an API key.
+fn codex_key(document: &Value) -> bool {
+    let signed_in = ["/tokens/access_token", "/tokens/refresh_token"]
+        .iter()
+        .any(|pointer| text(document, pointer).is_some());
+    let mut rest = document.clone();
+    if let Some(rest) = rest.as_object_mut() {
+        rest.remove("tokens");
+    }
+    !signed_in && holds_login(Provider::Codex, &rest)
+}
+
+/// Whether each sign-in in the Grok file `stored` may also be in `live`.
+fn grok_keeps_all(live: &Value, stored: &Value) -> bool {
+    let entries = |document: &Value| -> Vec<Value> {
+        match (grok_entry(document), document.as_object()) {
+            (Some(entry), _) => vec![entry.clone()],
+            (None, Some(entries)) => entries.values().cloned().collect(),
+            (None, None) => Vec::new(),
+        }
+    };
+    let live = entries(live);
+    entries(stored).iter().all(|stored| {
+        live.iter()
+            .any(|live| compatible(live, stored, "/email") && grok_same_place(live, stored))
+    })
 }
 
 /// Whether two Grok logins may be of the same person in the same team.
@@ -277,6 +302,8 @@ pub enum Relation {
     OtherWorkspace,
     /// Another email.
     OtherPerson,
+    /// Whose the stored login is can be told, but not whose the new one is.
+    NotTold,
     Unknown,
 }
 
@@ -289,6 +316,9 @@ pub(crate) fn relation(provider: Provider, live: &str, stored: &str) -> Relation
     let (Some(live), Some(stored)) = documents else {
         return Relation::Unknown;
     };
+    if !holds_login(provider, &stored) {
+        return Relation::Same; // nothing to lose
+    }
     let key = login_key(provider, &live);
     if live == stored || (key.is_some() && key == login_key(provider, &stored)) {
         return Relation::Same;
@@ -305,13 +335,12 @@ pub(crate) fn relation(provider: Provider, live: &str, stored: &str) -> Relation
     match provider {
         Provider::Codex => {
             let email = |document: &Value| crate::codex::extract_codex_email(&document.to_string());
-            let is_key = |document: &Value| text(document, "/tokens/access_token").is_none();
             let workspaces = (
                 crate::codex::codex_account_id(&live),
                 crate::codex::codex_account_id(&stored),
             );
             let (live_email, stored_email) = (email(&live), email(&stored));
-            if is_key(&live) != is_key(&stored) {
+            if codex_key(&live) != codex_key(&stored) {
                 Relation::OtherWorkspace
             } else if differ(live_email.as_deref(), stored_email.as_deref()) {
                 Relation::OtherPerson
@@ -335,6 +364,7 @@ pub(crate) fn relation(provider: Provider, live: &str, stored: &str) -> Relation
                     Relation::Unknown
                 }
             }
+            _ if !grok_keeps_all(&live, &stored) => Relation::OtherWorkspace,
             _ => Relation::Unknown,
         },
         _ => Relation::Unknown,

@@ -529,6 +529,15 @@ impl Provider {
     /// How `live` relates to the login stored for `account`: one email can have several Codex
     /// workspaces or Claude organizations, so the same email does not make it the same account.
     pub async fn relation(&self, account: &str, live: &str) -> Relation {
+        self.relate(account, live, false).await
+    }
+
+    /// The same for a sign-in that was just made in the current home.
+    pub async fn relation_of_sign_in(&self, account: &str, live: &str) -> Relation {
+        self.relate(account, live, true).await
+    }
+
+    async fn relate(&self, account: &str, live: &str, signed_in: bool) -> Relation {
         let Some(stored) = aas_core::secure_store::get_secret(self.id(), account) else {
             return Relation::Same; // nothing to lose
         };
@@ -542,30 +551,7 @@ impl Provider {
         if claude::is_long_lived(live) != claude::is_long_lived(&stored) {
             return Relation::OtherWorkspace;
         }
-        // Only Anthropic knows, and only while both logins are valid.
-        let Some(live) = claude::login_owner(live).await else {
-            return Relation::Unknown;
-        };
-        match claude::login_owner(&stored).await {
-            // Expired, as most are when signing in again: what was noted when it was stored.
-            None => {
-                let recorded = aas_core::store::AccountStore::open_default()
-                    .get(self.id(), account)
-                    .ok()
-                    .flatten();
-                match recorded.as_ref().and_then(|account| account.organization()) {
-                    Some(organization) if organization != live.organization => {
-                        Relation::OtherWorkspace
-                    }
-                    _ => Relation::Unknown,
-                }
-            }
-            Some(stored) if !stored.email.eq_ignore_ascii_case(&live.email) => {
-                Relation::OtherPerson
-            }
-            Some(stored) if stored.organization != live.organization => Relation::OtherWorkspace,
-            Some(_) => Relation::Same,
-        }
+        claude::relation(account, live, &stored, signed_in).await
     }
 
     /// Whether `account` holds an API key or a long-lived token, which signing in would replace and
@@ -575,7 +561,7 @@ impl Provider {
             .is_some_and(|stored| native_owner::is_key(*self, &stored))
     }
 
-    async fn is_someone_elses(&self, account: &str, live: &str) -> bool {
+    pub(crate) async fn is_someone_elses(&self, account: &str, live: &str) -> bool {
         matches!(
             self.relation(account, live).await,
             Relation::OtherWorkspace | Relation::OtherPerson

@@ -5,15 +5,26 @@ All notable user-facing changes are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `aas login <provider> <account> --replace` puts another login or key of the same email in the place of
+  the one the account has. The account's settings and sessions stay.
+
 ### Fixed
 
-- `aas login` with an existing account no longer replaces its login if you signed in to another Codex
-  workspace, Claude organization or Grok team of the same email. It stops, leaves the account as it
-  was and gives the command for a new name. `aas load` already did so.
-- For Claude, aas now notes the organization when it stores a login, and can compare it after that
-  login has expired. For accounts stored by an earlier version this works after the next sign-in.
+- `aas login` with an existing account no longer replaces its login if aas can tell that you signed in to
+  another Codex workspace, Claude organization or Grok team of the same email. It stops, leaves the
+  account as it was and gives the commands to go on. `aas load` already did so. aas cannot tell if one of
+  the two logins does not name its workspace or team.
+- For Claude, aas now notes the organization when it stores a login, and also reads what Claude wrote down
+  in the account's profile, so it can compare them after the login has expired. An account with neither is
+  compared from its next sign-in on. If an older aas version replaces the login later, the note can be
+  wrong; `--replace` gets past it.
 - Signing in to an account that has an API key or a long-lived token no longer replaces it. aas says so
   before the browser opens.
+- `aas load` of a Grok login no longer replaces a stored file that holds several sign-ins if one of them
+  would be lost.
+- `aas refresh` of a Grok API key says that it needs no refresh instead of asking you to sign in.
 
 ## [0.2.16] - 2026-12-28
 

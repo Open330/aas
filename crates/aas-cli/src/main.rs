@@ -188,6 +188,10 @@ enum Command {
         /// Keys are scoped to the platform that issued them.
         #[arg(long, value_name = "ID")]
         endpoint: Option<String>,
+        /// Replace the login or key the account has, even by one of another workspace of the same
+        /// email. The account's settings and sessions stay.
+        #[arg(long)]
+        replace: bool,
         #[command(flatten)]
         share: ShareArgs,
     },
@@ -364,6 +368,7 @@ async fn main() {
             long_lived,
             device_auth,
             endpoint,
+            replace,
             share,
         } => {
             cmd_login(
@@ -373,6 +378,7 @@ async fn main() {
                 long_lived,
                 device_auth,
                 endpoint.as_deref(),
+                replace,
                 &share,
             )
             .await
@@ -1253,6 +1259,7 @@ async fn cmd_load(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn cmd_login(
     store: &AccountStore,
     provider: Option<String>,
@@ -1260,6 +1267,7 @@ async fn cmd_login(
     long_lived: bool,
     device_auth: bool,
     endpoint: Option<&str>,
+    replace: bool,
     share: &ShareArgs,
 ) -> anyhow::Result<()> {
     // Resolve provider (explicit, or inferred from an existing account name).
@@ -1308,6 +1316,7 @@ async fn cmd_login(
         device_auth,
         system_home,
         endpoint,
+        replace,
     )
     .await?;
     if let Some(final_name) = final_name {
@@ -1672,7 +1681,8 @@ async fn cmd_refresh(
         let account = store.get(&prov, &name)?;
         let system_home = account.and_then(|item| item.profile_type) == Some(ProfileType::System);
         let relogged =
-            login::run_login_flow(adapter, Some(&name), false, false, system_home, None).await?;
+            login::run_login_flow(adapter, Some(&name), false, false, system_home, None, false)
+                .await?;
         if relogged.is_some() {
             warn_unreadable_claude_item(&prov, &name);
             return Ok(());

@@ -534,8 +534,8 @@ impl AccountStore {
             // Handed over to someone else, whose organization is another one.
             let same =
                 matches!((&acc.email, &email), (Some(a), Some(b)) if a.eq_ignore_ascii_case(b));
-            if !same && acc.organization().is_some() {
-                acc.set_organization(None);
+            if !same {
+                acc.clear_organization();
             }
             acc.email = email;
             self.save_unlocked(&store)

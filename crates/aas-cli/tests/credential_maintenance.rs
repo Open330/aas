@@ -779,7 +779,8 @@ fn signing_in_again_does_not_replace_the_login_of_another_workspace() {
         for name in ["GROK_HOME", "GROK_API_KEY", "GROK_KEY", "XAI_API_KEY"] {
             command.env_remove(name);
         }
-        let r = command.args(["login", provider, name]).output().unwrap();
+        command.args(["login", provider]).args(name.split(' '));
+        let r = command.output().unwrap();
         let text = String::from_utf8_lossy(&r.stderr).into_owned();
         (r.status.success(), text)
     };
@@ -841,15 +842,39 @@ fn signing_in_again_does_not_replace_the_login_of_another_workspace() {
             "{text}"
         );
         assert_eq!(stored(provider, name), renewed);
-        let r = f
-            .command()
-            .args(["remove", provider, name])
-            .output()
-            .unwrap();
-        assert!(r.status.success(), "{r:?}");
-        let (ok, text) = sign_in(provider, &other, name);
+        let kept = f.0.join(format!("profiles/{provider}-{name}/kept"));
+        std::fs::write(&kept, "").unwrap();
+        let (ok, text) = sign_in(provider, &other, &format!("{name} --replace"));
         assert!(ok && stored(provider, name) == other, "{text}");
+        assert!(kept.exists());
     }
+
+    // One of the sign-ins in this file would be lost.
+    let several =
+        json!({"a":{"key":"k","refresh_token":"a","team_id":"own","email":"me@home.example"},
+        "b":{"key":"l","refresh_token":"b","team_id":"team","email":"me@home.example"}})
+        .to_string();
+    let auth =
+        |provider: &str, name: &str| f.0.join(format!("profiles/{provider}-{name}/auth.json"));
+    std::fs::write(auth("grok", "g"), &several).unwrap();
+    let (ok, text) = sign_in("grok", &grok("own", "d"), "g");
+    assert!(!ok && stored("grok", "g") == several, "{text}");
+
+    // Nothing to lose, and one without an access token is still of its workspace.
+    for signed_out in ["{}", r#"{"tokens":null}"#] {
+        std::fs::write(auth("codex", "c"), signed_out).unwrap();
+        let (ok, text) = sign_in("codex", &codex("own", "e"), "c");
+        assert!(ok && stored("codex", "c") == codex("own", "e"), "{text}");
+    }
+    let mut half: serde_json::Value = serde_json::from_str(&codex("own", "f")).unwrap();
+    half["tokens"]["access_token"] = json!("");
+    let half = half.to_string();
+    std::fs::write(auth("codex", "c"), &half).unwrap();
+    let (ok, text) = sign_in("codex", &codex("team", "g"), "c");
+    assert!(!ok && stored("codex", "c") == half, "{text}");
+    let (ok, text) = sign_in("codex", &codex("own", "g"), "c");
+    assert!(ok, "{text}");
+
     let left = std::fs::read_dir(f.0.join("profiles")).unwrap().flatten();
     let left: Vec<_> = left.map(|entry| entry.file_name()).collect();
     assert!(
@@ -899,4 +924,13 @@ fn signing_in_does_not_replace_an_api_key() {
         !f.0.join("started").exists(),
         "said before the browser opens"
     );
+    let refresh = f.command().args(["refresh", "grok-key"]).output().unwrap();
+    assert!(refresh.status.success(), "{refresh:?}");
+
+    f.cli("printf '%s' '{\"tokens\":{\"access_token\":\"new\"}}' > \"$CODEX_HOME/auth.json\"");
+    let args = ["login", "codex", "codex-key", "--replace"];
+    let r = f.command().args(args).output().unwrap();
+    assert!(r.status.success(), "{r:?}");
+    let stored = std::fs::read_to_string(f.0.join("profiles/codex-codex-key/auth.json")).unwrap();
+    assert!(!stored.contains("sk"), "{stored}");
 }
