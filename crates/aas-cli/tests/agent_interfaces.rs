@@ -139,7 +139,13 @@ if [ "$1" = -q ]; then
   exit
 fi
 [ -e "$dir/$3" ] || exit 44
-[ "$1" = delete-generic-password ] && [ -e "$dir/undeletable" ] && exit 36
+if [ "$1" = delete-generic-password ] && [ -e "$dir/undeletable" ]; then
+  case $(cat "$dir/undeletable") in
+    gone) rm "$dir/$3" ;;
+    locked) : > "$dir/locked" ;;
+  esac
+  exit 36
+fi
 case $1 in
   find-generic-password) cat "$dir/$3" ;;
   delete-generic-password) rm "$dir/$3" ;;
@@ -365,6 +371,39 @@ esac
                 let marker = read(&mac.fixture.0.join(".active.json"));
                 assert!(marker.get("claude").is_none(), "{marker}");
             }
+        }
+    }
+
+    /// The Keychain tool can fail after it deleted the item, or leave it unknown whether it did.
+    #[test]
+    fn a_switch_that_cannot_tell_whether_the_item_is_left_keeps_the_file() {
+        let service = aas_core::keychain::claude_keychain_service(None);
+        for (then, succeeds) in [("gone", true), ("locked", false)] {
+            let mac = Mac::new();
+            mac.import("work", &document("first"));
+            mac.import("home", &document("other"));
+            let item = mac.bin.join("items").join(&service);
+            let file = mac.fixture.0.join("home/.claude/.credentials.json");
+            let logins = json!({"item":{"accessToken":"m".repeat(4000)}});
+            let in_item = json!({"claudeAiOauth":login("first"),"mcpOAuth":logins});
+            std::fs::write(&item, in_item.to_string()).unwrap();
+            std::fs::write(mac.bin.join("items/undeletable"), then).unwrap();
+            let output = mac
+                .command(&["switch", "claude", "home"])
+                .stdin(std::process::Stdio::null())
+                .output()
+                .unwrap();
+            assert_eq!(output.status.success(), succeeds, "{output:?}");
+            // It can be the only copy of the MCP logins.
+            assert_eq!(
+                read(&file),
+                json!({"claudeAiOauth":login("other"),"mcpOAuth":logins}),
+                "{output:?}"
+            );
+            assert_eq!(item.exists(), !succeeds);
+            let marker = read(&mac.fixture.0.join(".active.json"));
+            let active = marker.get("claude").and_then(Value::as_str);
+            assert_eq!(active, succeeds.then_some("home"), "{marker}");
         }
     }
 
