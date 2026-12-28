@@ -5,6 +5,15 @@ All notable user-facing changes are recorded here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- The first `aas switch` no longer leaves new users stuck. If the agent's CLI was already signed in
+  to an account that aas does not have, aas still refuses to replace that login, but now names it and
+  gives the command that stores it.
+- After adding an account, `aas login` says that the agent's own CLI does not use it yet, how to run
+  it once or switch to it, and what to store before the first switch. The quick start and `aas --help`
+  now begin with `aas load`.
+
 ### Fixed
 
 - `aas list` and `aas usage` keep marking the Antigravity account that is current in the system after

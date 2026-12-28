@@ -400,3 +400,24 @@ fn a_native_agy_login_that_was_renewed_is_still_marked() {
     assert_eq!(marked(agy("renewed", "r-first")), (true, true));
     assert_eq!(marked(agy("other", "r-other")), (false, false));
 }
+
+/// Without a name both would be `personal.claude`, and loading would replace the new account.
+#[test]
+fn a_first_claude_login_does_not_suggest_its_own_name_for_the_one_in_use() {
+    let f = Fixture::new();
+    let native = f.dir.join("home/.claude");
+    std::fs::create_dir_all(&native).unwrap();
+    std::fs::write(native.join(".credentials.json"), claude("mine", FAR)).unwrap();
+    for (args, load) in [
+        (&["login", "claude"][..], "aas load claude <new-name>"),
+        (
+            &["login", "claude", "work"],
+            "aas load claude personal.claude",
+        ),
+    ] {
+        let _ = std::fs::remove_dir_all(f.dir.join("aas"));
+        let output = f.aas(args);
+        let text = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success() && text.contains(load), "{text}");
+    }
+}

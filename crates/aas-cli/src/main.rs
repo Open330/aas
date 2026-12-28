@@ -31,6 +31,7 @@ const STYLES: Styles = Styles::styled()
 
 const EXAMPLES: &str = "\
 Examples:
+  aas load                 store the logins your agent CLIs use now (start here)
   aas usage                cached usage for every account (`--fresh` for live)
   aas login claude work    add a Claude account as an isolated profile
   aas switch codex work    make a stored account active
@@ -166,7 +167,7 @@ enum Command {
         /// Bundle path; encrypted age vaults are detected automatically.
         file: String,
     },
-    /// Snapshot the live credential as a system profile.
+    /// Store the login an agent CLI uses now, or every CLI's, as a system profile.
     Load {
         provider: Option<String>,
         name: Option<String>,
@@ -1222,6 +1223,11 @@ async fn cmd_login(
             "System profiles cannot use --shared/--isolated/--share/--isolate during login."
         );
     }
+    let is_new = match name.as_deref() {
+        Some(name) => store.get(adapter.id(), name)?.is_none(),
+        // Without a name the flow refuses one that exists.
+        None => true,
+    };
     let final_name = login::run_login_flow(
         adapter,
         name.as_deref(),
@@ -1256,8 +1262,37 @@ async fn cmd_login(
                 aas_core::naming::shell_arg(&final_name)
             ));
         }
+        if is_new {
+            hint_use_account(adapter, &final_name, long_lived).await;
+        }
     }
     Ok(())
+}
+
+/// A login leaves the agent's own CLI on the account it had, so say how to use the new one.
+async fn hint_use_account(adapter: aas_providers::Provider, name: &str, long_lived: bool) {
+    let Some(cli) = adapter
+        .login_command()
+        .and_then(|command| command.into_iter().next())
+    else {
+        return;
+    };
+    let arg = aas_core::naming::shell_arg(name);
+    ui::hint(format!("`{cli}` on its own does not use this account yet"));
+    ui::hint(format!("for one session:  aas exec {arg}"));
+    // A long-lived Claude token never reaches the native store, so a switch alone does nothing.
+    if long_lived {
+        return;
+    }
+    if let Some(load) = adapter.load_before_first_switch(name).await {
+        ui::hint(format!(
+            "store the login `{cli}` uses now, before the first switch:  {load}"
+        ));
+    }
+    ui::hint(format!(
+        "from now on:      aas switch {} {arg}",
+        adapter.id()
+    ));
 }
 
 async fn cmd_switch(store: &AccountStore, a: &str, b: Option<&str>) -> anyhow::Result<()> {

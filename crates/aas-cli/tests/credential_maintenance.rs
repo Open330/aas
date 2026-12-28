@@ -423,3 +423,75 @@ fn expired_auth_does_not_show_a_fresh_success_snapshot_from_an_earlier_credentia
             .unwrap();
     assert!(cache["entries"]["codex/work"].is_null());
 }
+
+/// Runs the commands aas gives, from the first login to the way back to the login before it.
+#[test]
+fn a_first_account_can_be_added_and_switched_to_by_following_the_hints() {
+    let f = Fixture::new();
+    std::fs::remove_file(f.0.join("accounts.json")).unwrap();
+    let mine = codex_login("me@home.example", "h1", 4_000_000_000);
+    let work = codex_login("me@work.example", "w1", 4_000_000_000);
+    let live = f.0.join("native/auth.json");
+    std::fs::write(&live, &mine).unwrap();
+    f.cli(&format!("printf '%s' '{work}' > \"$CODEX_HOME/auth.json\""));
+    let run = |command: &str| {
+        let args = command.strip_prefix("aas ").unwrap().split_whitespace();
+        let r = f.command().args(args).output().unwrap();
+        (
+            r.status.success(),
+            String::from_utf8_lossy(&r.stderr).into_owned(),
+        )
+    };
+    let command = |text: &str, start: &str| {
+        let line = text.lines().find(|line| line.contains(start));
+        let line = line.unwrap_or_else(|| panic!("no `{start}` in {text}"));
+        line[line.find(start).unwrap()..].to_string()
+    };
+
+    let (ok, hints) = run("aas login codex my-work");
+    assert!(ok, "{hints}");
+    assert_eq!(std::fs::read_to_string(&live).unwrap(), mine);
+    let load = command(&hints, "aas load");
+    let switch = command(&hints, "aas switch");
+    assert_eq!(command(&hints, "aas exec"), "aas exec my-work");
+
+    // Whoever skips the first hint gets the same command from the switch.
+    let (ok, refusal) = run(&switch);
+    assert!(!ok, "{refusal}");
+    assert!(refusal.contains("(me@home.example)"), "{refusal}");
+    assert_eq!(command(&refusal, "aas load"), load);
+    assert_eq!(std::fs::read_to_string(&live).unwrap(), mine);
+
+    for (step, login) in [(&load, &mine), (&switch, &work)] {
+        let (ok, text) = run(step);
+        assert!(ok, "{step}: {text}");
+        assert_eq!(&std::fs::read_to_string(&live).unwrap(), login);
+    }
+    let (ok, text) = run("aas switch codex me.codex");
+    assert!(ok, "{text}");
+    assert_eq!(std::fs::read_to_string(&live).unwrap(), mine);
+
+    // Signing in to it again is nothing new.
+    let (ok, hints) = run("aas login codex my-work");
+    assert!(ok && !hints.contains("aas switch"), "{hints}");
+}
+
+#[test]
+fn the_name_given_for_a_first_login_is_never_one_that_is_taken() {
+    let native = codex_login("work@example.com", "x1", 4_100_000_000);
+    let (f, _, _, _) = two_accounts(&native);
+    let accounts = json!({"version":1,"accounts":[
+        {"provider":"codex","name":"work.codex","email":"work@other.example","addedAt":"2026-01-01",
+         "profileType":"isolated"},
+        {"provider":"codex","name":"home","email":"home@example.com","addedAt":"2026-01-01",
+         "profileType":"isolated"}]});
+    std::fs::write(f.0.join("accounts.json"), accounts.to_string()).unwrap();
+    let r = f.command().args(["switch", "home"]).output().unwrap();
+    let text = String::from_utf8_lossy(&r.stderr);
+    assert!(!r.status.success(), "{text}");
+    assert!(text.contains("(work@example.com)"), "{text}");
+    assert!(
+        text.trim_end().ends_with("aas load codex <new-name>"),
+        "{text}"
+    );
+}
