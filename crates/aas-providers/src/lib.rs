@@ -554,10 +554,9 @@ impl Provider {
         claude::relation(account, live, &stored, signed_in).await
     }
 
-    /// Whether storing `live` would leave `account`, which has a login, without one.
-    pub fn is_signed_out(&self, account: &str, live: &str) -> bool {
-        aas_core::secure_store::get_secret(self.id(), account)
-            .is_some_and(|stored| native_owner::is_signed_out(*self, live, &stored))
+    /// Whether `live` is what the CLI leaves behind when signed out: no login to store.
+    pub fn is_signed_out(&self, live: &str) -> bool {
+        native_owner::is_signed_out(*self, live)
     }
 
     /// Whether `account` holds more than one sign-in, as a Grok file can.

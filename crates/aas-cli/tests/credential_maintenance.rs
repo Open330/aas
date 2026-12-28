@@ -871,15 +871,18 @@ fn signing_in_again_does_not_replace_the_login_of_another_workspace() {
     for signed_out in [
         "{}",
         r#"{"tokens":null}"#,
-        r#"{"tokens":{"access_token":""}}"#,
+        r#"{"tokens":{"access_token":"","refresh_token":"","account_id":"own","id_token":"x"}}"#,
     ] {
         for name in ["c", "c --replace"] {
             let (ok, text) = sign_in("codex", signed_out, name);
             assert!(!ok && text.contains("signed out"), "{text}");
         }
         std::fs::write(f.0.join("native/auth.json"), signed_out).unwrap();
-        let r = f.command().args(["load", "codex", "c"]).output().unwrap();
-        assert!(!r.status.success(), "{r:?}");
+        for args in [vec!["load", "codex", "c"], vec!["load", "codex"]] {
+            let r = f.command().args(args).output().unwrap();
+            let text = String::from_utf8_lossy(&r.stderr).into_owned();
+            assert!(!r.status.success() && text.contains("signed out"), "{text}");
+        }
         assert_eq!(stored("codex", "c"), good);
     }
 

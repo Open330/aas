@@ -1159,7 +1159,6 @@ async fn check_load(
     live: Option<&str>,
 ) -> anyhow::Result<()> {
     let signed_in = async { email.map(String::from) };
-    login::reject_signed_out(adapter, name, live)?;
     login::reject_other_identity(adapter, name, signed_in, "load").await?;
     login::reject_unknown_identity(adapter, name, email, live)?;
     reject_other_workspace(store, adapter, name, email, live).await
@@ -1217,6 +1216,18 @@ async fn cmd_load(
                 refused_any = true;
                 continue;
             }
+        }
+        if live
+            .as_deref()
+            .is_some_and(|live| adapter.is_signed_out(live))
+        {
+            if provider.is_none() {
+                continue;
+            }
+            anyhow::bail!(
+                "{0} is signed out, so there is no login to store",
+                adapter.id()
+            );
         }
         let email = adapter.current_email().await;
         let named = match &explicit {

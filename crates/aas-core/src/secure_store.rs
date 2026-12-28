@@ -951,6 +951,19 @@ mod tests {
             &() as *const _
         ));
         std::env::set_var("AAS_CONFIG_DIR", &dir);
+        #[cfg(target_os = "macos")]
+        let path = {
+            // An empty Keychain; the real one is not touched.
+            use std::os::unix::fs::PermissionsExt;
+            let bin = dir.join("bin");
+            std::fs::create_dir_all(&bin).unwrap();
+            let security = bin.join("security");
+            std::fs::write(&security, "#!/bin/sh\nexit 44\n").unwrap();
+            std::fs::set_permissions(&security, std::fs::Permissions::from_mode(0o700)).unwrap();
+            let path = std::env::var("PATH").unwrap();
+            std::env::set_var("PATH", format!("{}:{path}", bin.display()));
+            path
+        };
         set_secret("codex", "t.codex", "hello-cred").unwrap();
         assert_eq!(
             get_secret("codex", "t.codex").as_deref(),
@@ -978,6 +991,7 @@ mod tests {
                 Some(raw.as_str())
             );
             delete_secret("claude", "large.test").unwrap();
+            std::env::set_var("PATH", path);
         }
 
         std::env::remove_var("AAS_CONFIG_DIR");

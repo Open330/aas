@@ -324,20 +324,6 @@ pub(crate) fn reject_unknown_identity(
     )
 }
 
-/// Refuse to replace a login by what a signed-out CLI leaves behind.
-pub(crate) fn reject_signed_out(
-    provider: Provider,
-    target: &str,
-    live: Option<&str>,
-) -> anyhow::Result<()> {
-    anyhow::ensure!(
-        !live.is_some_and(|live| provider.is_signed_out(target, live)),
-        "{} is signed out, so there is no login to store; {target} was left as it was",
-        provider.id()
-    );
-    Ok(())
-}
-
 /// Whether the credential `live` is certainly not of the person and place, such as a workspace, whose
 /// login `name` has.
 pub(crate) async fn is_of_another(
@@ -377,7 +363,13 @@ async fn store_sign_in(provider: Provider, target: &str, replace: bool) -> anyho
     let signed_in = async { email.clone() };
     reject_other_identity(provider, target, signed_in, "login").await?;
     let live = provider.loadable_credential().await;
-    reject_signed_out(provider, target, live.as_deref())?;
+    anyhow::ensure!(
+        !live
+            .as_deref()
+            .is_some_and(|live| provider.is_signed_out(live)),
+        "{} is still signed out after this, so nothing was stored",
+        provider.id()
+    );
     if replace && email.is_none() {
         let account = AccountStore::open_default().get(provider.id(), target)?;
         if let Some(recorded) = account.and_then(|account| account.email) {

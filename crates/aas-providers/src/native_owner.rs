@@ -150,13 +150,10 @@ pub(crate) fn is_login(provider: Provider, raw: &str) -> bool {
     serde_json::from_str(raw).is_ok_and(|document| holds_login(provider, &document))
 }
 
-/// Whether `stored` has a login or key that `live`, left behind by a signed-out CLI, does not.
-pub(crate) fn is_signed_out(provider: Provider, live: &str, stored: &str) -> bool {
-    let holds = |raw: &str| {
-        stored_document(provider, raw).is_none_or(|document| holds_login(provider, &document))
-    };
-    let long_lived = provider == Provider::Claude && crate::claude::is_long_lived(live);
-    !long_lived && !holds(live) && (holds(stored) || is_key(provider, stored))
+/// Whether `raw` is what a signed-out CLI leaves behind.
+pub(crate) fn is_signed_out(provider: Provider, raw: &str) -> bool {
+    !is_key(provider, raw)
+        && stored_document(provider, raw).is_some_and(|document| !holds_login(provider, &document))
 }
 
 /// Whether a stored Grok file has more than one sign-in.
@@ -174,7 +171,11 @@ fn holds_login(provider: Provider, document: &Value) -> bool {
             Value::String(text) => !text.is_empty(),
             Value::Array(items) => items.iter().any(any_text),
             Value::Object(entries) => entries.iter().any(|(key, value)| {
-                !matches!(key.as_str(), "auth_mode" | "last_refresh") && any_text(value)
+                // The last two only say whose the tokens were.
+                !matches!(
+                    key.as_str(),
+                    "auth_mode" | "last_refresh" | "account_id" | "id_token"
+                ) && any_text(value)
             }),
             _ => false,
         }
