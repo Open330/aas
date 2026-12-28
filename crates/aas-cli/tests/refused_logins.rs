@@ -607,6 +607,32 @@ fn a_switch_changes_the_login_and_not_the_mcp_logins() {
     }
 }
 
+/// A loaded account runs in Claude's own home, where the MCP logins can be those of others.
+#[test]
+fn exec_does_not_store_the_mcp_logins_in_use() {
+    let f = Fixture::new();
+    f.program(
+        "claude",
+        "echo started in \"${CLAUDE_CONFIG_DIR-its own home}\"",
+    );
+    let native = f.dir.join("home/.claude/.credentials.json");
+    std::fs::create_dir_all(native.parent().unwrap()).unwrap();
+    std::fs::write(&native, claude("one", FAR)).unwrap();
+    let loaded = f.aas(&["load", "claude", "work"]);
+    assert!(loaded.status.success(), "{loaded:?}");
+    let mut live: Value = serde_json::from_str(&claude("one", FAR)).unwrap();
+    live["mcpOAuth"] = json!({"server":{"accessToken":"live"}});
+    std::fs::write(&native, live.to_string()).unwrap();
+    let output = f.aas(&["exec", "work"]);
+    assert!(output.status.success(), "{output:?}");
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(text.contains("started in its own home"), "{output:?}");
+    let read = |path: PathBuf| std::fs::read_to_string(path).unwrap();
+    let stored = f.dir.join("aas/profiles/claude-work/.credentials.json");
+    assert_eq!(read(stored), claude("one", FAR));
+    assert_eq!(read(native), live.to_string());
+}
+
 #[test]
 fn what_another_account_left_behind_is_not_taken_over() {
     let f = Fixture::new();
