@@ -219,6 +219,67 @@ esac
         }
     }
 
+    /// After `aas export`, or inside `aas exec`, Claude Code would sign out that account instead.
+    #[test]
+    fn the_printed_sign_out_reaches_the_native_login_and_not_a_stored_account() {
+        use std::os::unix::fs::PermissionsExt;
+        let own_folder =
+            std::env::temp_dir().join(format!("aas-own-claude-{}", std::process::id()));
+        for (managed, token) in [(true, false), (true, true), (false, false)] {
+            let mac = Mac::new();
+            mac.import("work", &document("first"));
+            mac.import("home", &document("other"));
+            let folder = if managed {
+                mac.fixture.0.join("profiles/claude-home")
+            } else {
+                own_folder.clone()
+            };
+            let service =
+                aas_core::keychain::claude_keychain_service((!managed).then_some(&*own_folder));
+            std::fs::write(mac.bin.join("items").join(service), document("first")).unwrap();
+            let claude = mac.bin.join("claude");
+            std::fs::write(
+                &claude,
+                "#!/bin/sh\necho \"${CLAUDE_CONFIG_DIR-native} ${CLAUDE_CODE_OAUTH_TOKEN-none} \
+                 $AAS_SHIM $*\"\n",
+            )
+            .unwrap();
+            std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+            let in_shell = |mut command: Command| {
+                command.env("CLAUDE_CONFIG_DIR", &folder);
+                if token {
+                    command.env("CLAUDE_CODE_OAUTH_TOKEN", "t");
+                }
+                let output = command.output().unwrap();
+                assert!(output.status.success(), "{output:?}");
+                String::from_utf8(output.stderr).unwrap()
+                    + &String::from_utf8(output.stdout).unwrap()
+            };
+            let text = in_shell(mac.command(&["remove", "claude", "work"]));
+            let printed = text
+                .split_once("sign out for good with: ")
+                .and_then(|(_, rest)| rest.split_once(" (whose login it is: "))
+                .map(|(logout, rest)| [logout, rest.split_once(')').unwrap().0])
+                .unwrap_or_else(|| panic!("{text}"));
+            let place = if managed {
+                "native".to_string()
+            } else {
+                own_folder.display().to_string()
+            };
+            for (command, action) in printed.into_iter().zip(["logout", "status"]) {
+                let mut shell = Command::new("/bin/sh");
+                shell
+                    .args(["-c", command])
+                    .env("PATH", format!("{}:/usr/bin:/bin", mac.bin.display()));
+                assert_eq!(
+                    in_shell(shell).trim(),
+                    format!("{place} none 1 auth {action}")
+                );
+            }
+        }
+    }
+
     #[test]
     fn follows_a_new_login_and_keeps_the_rest() {
         let mac = Mac::new();

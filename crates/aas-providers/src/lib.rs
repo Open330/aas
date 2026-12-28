@@ -466,9 +466,32 @@ impl Provider {
                 } else {
                     String::new()
                 };
-                format!("{first}sign out for good with: AAS_SHIM=1 claude auth logout")
+                let claude = Self::native_claude();
+                format!(
+                    "{first}sign out for good with: {claude} auth logout (whose login it is: \
+                     {claude} auth status)"
+                )
             }
         }
+    }
+
+    /// Runs Claude Code on its own login from this shell on a Mac. After `aas export` or inside
+    /// `aas exec`, a plain `claude auth logout` would sign out that stored account instead, and
+    /// revoke its login. A config folder the user chose holds the login meant here, so it stays.
+    fn native_claude() -> String {
+        let is_set = |name: &str| std::env::var_os(name).is_some_and(|value| !value.is_empty());
+        let mut command = String::new();
+        if !is_set("CLAUDE_CONFIG_DIR")
+            || aas_core::platform::inherits_managed_home("CLAUDE_CONFIG_DIR")
+        {
+            command.push_str(" -u CLAUDE_CONFIG_DIR");
+        }
+        for name in Provider::Claude.credential_env() {
+            if is_set(&name) {
+                command.push_str(&format!(" -u {name}"));
+            }
+        }
+        format!("env{command} AAS_SHIM=1 claude")
     }
 
     /// The email of a native login that is certainly none of the stored accounts', and the command
@@ -627,14 +650,17 @@ impl Provider {
                 let expired =
                     *self == Provider::Claude && claude::is_expired_at(raw, common::now_ms());
                 format!(
-                    "{}If you know it is a stored account's, keep it with: aas load {id} \
-                     <account>; if you no longer need it, {}; otherwise: aas load {id} \
-                     <new-name>",
+                    "{}; if you no longer need it, {}; otherwise: aas load {id} <new-name>",
+                    // Storing it over an account could replace a newer login with an expired one.
                     if expired {
                         "It has expired, so its owner cannot be looked up: start `claude` once to \
-                         renew it and try again. "
+                         renew it and try again"
+                            .to_string()
                     } else {
-                        ""
+                        format!(
+                            "If you know it is a stored account's, keep it with: aas load {id} \
+                             <account>"
+                        )
                     },
                     Self::give_up(path)
                 )
