@@ -633,6 +633,68 @@ fn exec_does_not_store_the_mcp_logins_in_use() {
     assert_eq!(read(native), live.to_string());
 }
 
+/// The token of an MCP server stays in Claude's own file: no account, log or message gets it.
+#[test]
+fn an_mcp_token_in_use_is_neither_printed_nor_stored() {
+    const SECRET: &str = "mcp-secret-in-use";
+    fn holders(dir: &Path, found: &mut Vec<PathBuf>) {
+        for entry in std::fs::read_dir(dir).unwrap().flatten() {
+            let kind = entry.file_type().unwrap();
+            if kind.is_dir() {
+                holders(&entry.path(), found);
+            } else if kind.is_file() {
+                let bytes = std::fs::read(entry.path()).unwrap();
+                if String::from_utf8_lossy(&bytes).contains(SECRET) {
+                    found.push(entry.path());
+                }
+            }
+        }
+    }
+    let f = Fixture::new();
+    let native = f.dir.join("home/.claude/.credentials.json");
+    std::fs::create_dir_all(native.parent().unwrap()).unwrap();
+    for (name, token) in [("work", "one"), ("home", "two")] {
+        std::fs::write(&native, claude(token, FAR)).unwrap();
+        let loaded = f.aas(&["load", "claude", name]);
+        assert!(loaded.status.success(), "{loaded:?}");
+    }
+    let put = |login: &str| {
+        let mut login: Value = serde_json::from_str(login).unwrap();
+        login["mcpOAuth"] = json!({"server":{"accessToken":SECRET,"refreshToken":SECRET}});
+        std::fs::write(&native, login.to_string()).unwrap();
+    };
+    let check = |args: &[&str], succeeds: bool| {
+        let output = f.aas(args);
+        assert_eq!(output.status.success(), succeeds, "{args:?} {output:?}");
+        for text in [&output.stdout, &output.stderr] {
+            let text = String::from_utf8_lossy(text);
+            assert!(!text.contains(SECRET), "{args:?} printed it");
+        }
+        let mut found = Vec::new();
+        holders(&f.dir, &mut found);
+        assert_eq!(found, [native.clone()], "after {args:?}");
+    };
+    put(&claude("one", FAR + 1));
+    // The Keychain of this fixture refuses to be written on macOS. Going back then changes nothing.
+    check(
+        &["switch", "claude", "home"],
+        cfg!(not(target_os = "macos")),
+    );
+    check(&["switch", "claude", "work"], true);
+    put(&claude("one", FAR));
+    check(&["load", "claude", "work"], true);
+    check(&["list", "--debug"], true);
+    check(&["usage", "--fresh", "--json"], true);
+    check(&["export", "--all"], true);
+    check(&["refresh", "work"], true);
+    check(&["login", "claude", "home", "--replace"], true);
+    // Refused, as nobody owns it, and with a file that cannot be read.
+    put(&claude("stranger", 1));
+    check(&["switch", "claude", "home"], false);
+    std::fs::write(&native, format!("{{\"mcpOAuth\":\"{SECRET}\"")).unwrap();
+    check(&["switch", "claude", "home"], false);
+}
+
 #[test]
 fn what_another_account_left_behind_is_not_taken_over() {
     let f = Fixture::new();

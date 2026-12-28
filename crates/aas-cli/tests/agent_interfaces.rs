@@ -130,6 +130,7 @@ mod claude_keychain_item {
     /// One file per Keychain item, named after its service. `locked` makes every call fail.
     const SECURITY: &str = r#"#!/bin/sh
 dir=$(dirname "$0")/items
+echo "$*" >> "$dir/../arguments"
 [ -e "$dir/locked" ] && exit 36
 if [ "$1" = -q ]; then
   read -r line
@@ -306,21 +307,27 @@ esac
         mac.import("home", &document("other"));
         let service = aas_core::keychain::claude_keychain_service(None);
         let native = mac.bin.join("items").join(service);
-        for size in [1, 4000] {
+        for size in [100, 4000] {
             let logins = json!({"server":{"accessToken":"m".repeat(size)}});
             let item = json!({"claudeAiOauth":login("first"),"mcpOAuth":logins});
             std::fs::write(&native, item.to_string()).unwrap();
             mac.run(&["switch", "claude", "home"]);
             // Too long for the Keychain tool: all of it is in the file, which Claude reads next.
             let file = mac.fixture.0.join("home/.claude/.credentials.json");
-            assert_eq!(native.exists(), size == 1);
-            let now = read(if size == 1 { &native } else { &file });
+            assert_eq!(native.exists(), size == 100);
+            let now = read(if size == 100 { &native } else { &file });
             assert_eq!(
                 now,
                 json!({"claudeAiOauth":login("other"),"mcpOAuth":logins})
             );
             assert_eq!(mac.fixture.credential("work"), document("first"));
             assert_eq!(mac.fixture.credential("home"), document("other"));
+        }
+        // Other users of the machine can see the arguments of a program.
+        let arguments = std::fs::read_to_string(mac.bin.join("arguments")).unwrap();
+        assert!(arguments.contains("find-generic-password"), "{arguments}");
+        for text in ["mmmm", "6d6d6d6d", "accessToken"] {
+            assert!(!arguments.contains(text), "{arguments}");
         }
     }
 
