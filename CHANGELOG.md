@@ -5,6 +5,11 @@ All notable user-facing changes are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.2.18] - 2026-12-29
+
+Tested with made-up logins only. Not tested yet: signing in and switching with real accounts, and a real
+Keychain.
+
 ### Fixed
 
 - `aas load <provider>` without a name no longer puts the login into a signed-out account that is of
