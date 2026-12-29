@@ -968,6 +968,26 @@ pub async fn refuse_spent(
     )
 }
 
+/// The account that `which` would name beside this one at a start in a terminal, found as
+/// `offer_at_start` does; `spent` if this one has nothing left at all.
+pub(crate) async fn asked_about(
+    store: &AccountStore,
+    from: &AccountRecord,
+    spent: bool,
+) -> anyhow::Result<Option<(AccountRecord, String)>> {
+    if store.said_together().is_some()
+        || !shares_conversations(from)
+        || crate::here::Place::by_folder(store, &from.provider)?.is_limited()
+    {
+        return Ok(None);
+    }
+    let next = next(store, from, if spent { 0.0 } else { 10.0 }).await;
+    let next = next.unwrap_or_default();
+    Ok(next
+        .filter(|next| next.crosses && is_undecided(store, from, &next.account))
+        .map(|next| (next.account, next.summary)))
+}
+
 /// What was found while picking, unless a question has said it.
 pub(crate) fn say_aside(aside: &mut Option<String>) {
     if let Some(warning) = aside.take() {

@@ -798,12 +798,22 @@ fn the_question_about_email_domains_is_announced_only_where_it_comes() {
     assert!(said.contains(asks), "{said}");
     f.run("project", &["spread", "off"]);
 
-    // The other one is nearly out as well: no question, so the warning stays.
+    // The other ones are nearly out as well: there is nothing to ask about.
     left(4.0, 9.0);
     let (_, said) = f.answered(start(&[]), &[]);
     assert!(said.contains("ran home"), "{said}");
     let (_, said) = f.run("project", &["usage", "claude"]);
     assert!(!said.contains(asks), "{said}");
+
+    // Nor if the other one has conversations of its own: neither the start nor `aas usage` offers it.
+    f.run("project", &["sharing", "work", "--isolated"]);
+    left(4.0, 80.0);
+    let (_, said) = f.answered(start(&[]), &[]);
+    assert!(said.contains("ran home") && said.contains(aside), "{said}");
+    left(4.0, 80.0);
+    let (_, said) = f.run("project", &["usage", "claude"]);
+    assert!(!said.contains(asks), "{said}");
+    f.run("project", &["sharing", "work", "--shared"]);
 
     // The conversation goes along, which is said first.
     left(4.0, 80.0);
@@ -862,11 +872,28 @@ fn setup_says_that_without_a_default_account_all_are_picked_from() {
     let f = Fixture::new();
     f.run("project", &["email", "work", "me@company.example"]);
     f.run("project", &["email", "home", "me@home.example"]);
-    let (_, said) = f.answered(f.command("project", &["setup"]), &["n\n", "\n"]);
+    let (_, said) = f.answered(f.command("project", &["setup"]), &["\n", "n\n"]);
     assert!(
         said.contains("claude has no default account yet: aas picks among all"),
         "{said}"
     );
+    // The login that the CLI has decides as well, without any switch.
+    std::fs::remove_file(f.dir.join("aas/together.json")).unwrap();
+    let native = f.dir.join("home/.claude");
+    std::fs::create_dir_all(&native).unwrap();
+    let login = json!({"claudeAiOauth":{"accessToken":"home","refreshToken":"r-home",
+        "expiresAt":4_000_000_000_000i64}});
+    std::fs::write(native.join(".credentials.json"), login.to_string()).unwrap();
+    let (_, said) = f.run("project", &["exec", "claude"]);
+    assert!(said.contains("ran home"), "{said}");
+    let (_, said) = f.answered(f.command("project", &["setup"]), &["\n", "n\n"]);
+    assert!(!said.contains("has no default account yet"), "{said}");
+    // So does an owner that was given: those of others are not picked then.
+    std::fs::remove_file(f.dir.join("aas/together.json")).unwrap();
+    std::fs::remove_file(native.join(".credentials.json")).unwrap();
+    f.run("project", &["owner", "tight", "client"]);
+    let (_, said) = f.answered(f.command("project", &["setup"]), &["\n", "n\n"]);
+    assert!(!said.contains("has no default account yet"), "{said}");
 }
 
 #[test]

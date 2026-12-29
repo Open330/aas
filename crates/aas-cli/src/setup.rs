@@ -1,6 +1,7 @@
 //! The two things worth saying once: whether plain `claude` and `codex` start through aas, asked when
 //! a second account is stored or by `aas setup`, and that accounts of different email domains are
 //! kept apart.
+use crate::here::{Place, Scope};
 use crate::{shim, ui};
 use aas_core::model::same_owner;
 use aas_core::naming::shell_arg;
@@ -93,12 +94,16 @@ fn ask_apart(
          1  yes: always pick the one with most quota{said}\n  \
          2  no: pick within the domain of my default account, and go to another only after my yes"
     );
-    // Without a default account there is no domain to keep to.
+    // With neither a default account nor a login in the CLI there is no domain to keep to.
     let mut open: Vec<&str> = Vec::new();
     for account in accounts() {
         let provider = account.provider.as_str();
         let mixed = accounts().any(|o| o.provider == provider && !o.has_owner_of(account));
-        if mixed && !open.contains(&provider) && store.get_active(provider)?.is_none() {
+        if !mixed || open.contains(&provider) || store.get_active(provider)?.is_some() {
+            continue;
+        }
+        let place = Place::scoped(store, provider, Scope::Here)?;
+        if !place.is_limited() && !place.leaves_out_owners() {
             open.push(provider);
         }
     }

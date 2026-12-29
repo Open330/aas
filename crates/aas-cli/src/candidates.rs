@@ -204,51 +204,6 @@ pub fn order(ranked: &mut [Candidate], spread: bool) {
     });
 }
 
-/// The two accounts that a start in a terminal asks about, as nobody has said whether their email
-/// domains matter: the one it would use, and the best of `others`. The rules are those of
-/// `exec::carry::offer_at_start`.
-fn asked_about<'a>(
-    store: &AccountStore,
-    of: &[&'a Candidate],
-    next: Option<&'a Candidate>,
-    others: &[&'a Candidate],
-) -> anyhow::Result<Option<(&'a Candidate, &'a Candidate)>> {
-    use crate::exec::carry::{is_undecided, shares_conversations};
-    // The choice was made for a folder that is kept to its accounts.
-    if of.iter().any(|c| c.reason == "not_for_this_folder") {
-        return Ok(None);
-    }
-    let spent = |c: &&&Candidate| c.active && !c.uncertain && c.has_only(0.0);
-    let Some(from) = next.or_else(|| of.iter().find(spent).copied()) else {
-        return Ok(None);
-    };
-    let Some(account) = store.get(&from.provider, &from.name)? else {
-        return Ok(None);
-    };
-    if !shares_conversations(&account) {
-        return Ok(None);
-    }
-    let least = if next.is_some() { 10.0 } else { 0.0 };
-    // One of the same owner that has more is taken without a question.
-    let same = of.iter().filter(|c| c.eligible && c.name != from.name);
-    for (candidate, crosses) in same
-        .map(|c| (*c, false))
-        .chain(others.iter().map(|c| (*c, true)))
-    {
-        let Some(other) = store.get(&candidate.provider, &candidate.name)? else {
-            continue;
-        };
-        if !candidate.has_only(least)
-            && other.endpoint() == account.endpoint()
-            && shares_conversations(&other)
-        {
-            let asks = crosses && is_undecided(store, &account, &other);
-            return Ok(asks.then_some((from, candidate)));
-        }
-    }
-    Ok(None)
-}
-
 /// Under the usage table: what `aas exec <provider>` would start now, and whether the account that
 /// plain `claude` or `codex` uses is nearly out.
 pub async fn print_next(store: &AccountStore, ranked: &[Candidate]) -> anyhow::Result<()> {
@@ -309,14 +264,21 @@ pub async fn print_next(store: &AccountStore, ranked: &[Candidate]) -> anyhow::R
         let now = now_ms();
         // The same as at the start: with hardly anything left, what another owner has is worth naming.
         if ready.first().is_none_or(|next| next.has_only(10.0)) {
-            let mut others: Vec<_> = of
-                .iter()
-                .filter(|c| c.reason == "other_owner" && !c.uncertain)
-                .filter_map(|c| Some((*c, c.score?)))
-                .collect();
-            others.sort_by(|(a, x), (b, y)| aas_core::pick::compare(x, a.active, y, b.active));
-            let others: Vec<_> = others.into_iter().map(|(c, _)| c).collect();
-            if let Some((from, to)) = asked_about(store, &of, ready.first().copied(), &others)? {
+            let spent = |c: &&Candidate| c.active && !c.uncertain && c.has_only(0.0);
+            let from = ready.first().or_else(|| of.iter().find(|c| spent(c)));
+            let other = of.iter().any(|c| c.reason == "other_owner");
+            let asked = match from.filter(|_| other) {
+                Some(from) => match store.get(provider, &from.name)? {
+                    Some(account) => {
+                        crate::exec::carry::asked_about(store, &account, ready.is_empty())
+                            .await?
+                            .map(|to| (*from, account, to))
+                    }
+                    None => None,
+                },
+                None => None,
+            };
+            if let Some((from, account, (to, summary))) = asked {
                 lines.truncate(began);
                 let otherwise = match ready.first() {
                     Some(next) => format!("{} is used otherwise", next.name),
@@ -325,13 +287,14 @@ pub async fn print_next(store: &AccountStore, ranked: &[Candidate]) -> anyhow::R
                 lines.push(format!(
                     "  {start:15} → asks which, in a terminal; {otherwise}:"
                 ));
-                for candidate in [to, from] {
-                    let account = store.get(provider, &candidate.name)?;
+                for (summary, account) in [
+                    (summary, &to),
+                    (crate::exec::pick_summary(from, None), &account),
+                ] {
                     lines.push(format!(
-                        "  {:15}     {}, {}",
+                        "  {:15}     {summary}, {}",
                         "",
-                        crate::exec::pick_summary(candidate, None),
-                        crate::here::whose(account.as_ref().and_then(|a| a.owner()))
+                        crate::here::whose(account.owner())
                     ));
                 }
                 lines.push(format!(
@@ -342,7 +305,12 @@ pub async fn print_next(store: &AccountStore, ranked: &[Candidate]) -> anyhow::R
                 if from.active {
                     continue;
                 }
-            } else if let Some(best) = others.iter().find(|c| !c.has_only(10.0)) {
+            } else if let Some((best, _)) = of
+                .iter()
+                .filter(|c| c.reason == "other_owner" && !c.has_only(10.0) && !c.uncertain)
+                .filter_map(|c| Some((c, c.score?)))
+                .min_by(|(a, x), (b, y)| aas_core::pick::compare(x, a.active, y, b.active))
+            {
                 let account = store.get(provider, &best.name)?;
                 let whose = crate::here::whose(account.as_ref().and_then(|a| a.owner()));
                 lines.push(format!(
