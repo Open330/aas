@@ -454,6 +454,12 @@ pub fn write_private_new(path: &Path, value: &[u8]) -> io::Result<()> {
     let parent = path
         .parent()
         .ok_or_else(|| io::Error::other("output path has no parent directory"))?;
+    // A bare file name has an empty one, which is the current directory.
+    let parent = if parent.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        parent
+    };
     let parent_existed = parent.exists();
     std::fs::create_dir_all(parent)?;
     if !parent_existed {

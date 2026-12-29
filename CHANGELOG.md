@@ -13,6 +13,13 @@ All notable user-facing changes are recorded here. The format follows
   the same account, aas still asks to switch, as the stored one can be out of date.
 - Before the first `aas switch`, `aas status` names the stored account the CLI is signed in to, as `aas list`
   does, instead of `(none)`.
+- `aas candidates` without `--json` also shows what the ranking is made of: what is left of each window,
+  when it resets, and the pace. The new part is a fourth column.
+
+### Fixed
+
+- `aas export --all -o <file>` works with a file name without a folder, as in the README, instead of
+  failing with `No such file or directory`.
 
 ## [0.2.18] - 2026-12-29
 

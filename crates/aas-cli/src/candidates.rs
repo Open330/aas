@@ -57,6 +57,35 @@ impl Candidate {
     }
 }
 
+/// What an account was ranked by: what is left of each window, and the pace.
+fn detail(
+    meters: &[aas_core::usage::Meter],
+    pace: Option<f64>,
+    uncertain: bool,
+    now: i64,
+) -> String {
+    let about = if uncertain { "~" } else { "" };
+    let mut parts: Vec<String> = meters
+        .iter()
+        .filter(|meter| meter.used_pct.is_finite())
+        .map(|meter| {
+            let left = aas_core::pick::effective_remaining(meter, now);
+            let resets = match meter.reset_ms {
+                Some(reset) if reset > now => {
+                    format!(" (resets {})", aas_core::usage::short_duration(reset - now))
+                }
+                Some(_) => " (reset; not measured since)".to_string(),
+                None => String::new(),
+            };
+            format!("{} {about}{left:.0}% left{resets}", meter.label)
+        })
+        .collect();
+    if let Some(pace) = pace {
+        parts.push(format!("pace {pace:.2}×"));
+    }
+    parts.join(" · ")
+}
+
 pub fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -143,8 +172,35 @@ pub async fn run(
     } else {
         UsageCacheMode::PreferCache
     };
-    let accounts: Vec<_> = rank(store, provider.as_deref(), exclude, mode)
-        .await?
+    let ranked = rank(store, provider.as_deref(), exclude, mode).await?;
+    if !json {
+        // Aligned for a person; one tab between the fields for a program.
+        let terminal = std::io::IsTerminal::is_terminal(&std::io::stdout());
+        let width = |text: fn(&Candidate) -> String| {
+            let longest = ranked.iter().map(|c| text(c).chars().count()).max();
+            longest.filter(|_| terminal).unwrap_or(0)
+        };
+        let (id, reason) = (width(Candidate::id), width(|c| c.reason.into()));
+        let (state, gap) = if terminal { (11, "  ") } else { (0, "\t") };
+        let now = now_ms();
+        for c in &ranked {
+            let status = if c.eligible {
+                "candidate"
+            } else {
+                "unavailable"
+            };
+            let pace = c.score.map(|score| score.pace);
+            let line = format!(
+                "{:id$}{gap}{status:state$}{gap}{:reason$}{gap}{}",
+                c.id(),
+                c.reason,
+                detail(&c.meters, pace, c.uncertain, now)
+            );
+            println!("{}", line.trim_end());
+        }
+        return Ok(());
+    }
+    let accounts: Vec<_> = ranked
         .into_iter()
         .map(|c| {
             serde_json::json!({
@@ -159,25 +215,10 @@ pub async fn run(
             })
         })
         .collect();
-    if json {
-        println!(
-            "{}",
-            serde_json::json!({"schemaVersion": 1, "accounts": accounts})
-        );
-    } else {
-        for account in accounts {
-            println!(
-                "{}\t{}\t{}",
-                account["id"].as_str().unwrap_or_default(),
-                if account["eligible"] == true {
-                    "candidate"
-                } else {
-                    "unavailable"
-                },
-                account["reason"].as_str().unwrap_or_default()
-            );
-        }
-    }
+    println!(
+        "{}",
+        serde_json::json!({"schemaVersion": 1, "accounts": accounts})
+    );
     Ok(())
 }
 
@@ -187,6 +228,22 @@ mod tests {
     use aas_core::usage::Meter;
 
     const NOW: i64 = 1_000_000_000_000;
+
+    #[test]
+    fn the_text_says_what_the_ranking_is_made_of() {
+        let hour = 3_600_000;
+        let meters = [
+            Meter::new("5h", 96.0, Some(NOW + 2 * hour)),
+            Meter::new("7d", 71.0, Some(NOW - hour)),
+            Meter::new("credits", 10.4, None),
+        ];
+        assert_eq!(
+            detail(&meters, Some(0.084), true, NOW),
+            "5h ~4% left (resets 2h 0m) · 7d ~100% left (reset; not measured since) · \
+             credits ~90% left · pace 0.08×"
+        );
+        assert_eq!(detail(&[], None, false, NOW), "");
+    }
 
     #[test]
     fn unknown_errors_and_cooldowns_never_become_available() {

@@ -1177,3 +1177,32 @@ fn a_loaded_codex_account_runs_beside_another_workspace() {
         "{r:?}"
     );
 }
+
+#[test]
+fn a_bundle_can_be_written_to_the_current_folder_and_candidates_show_their_quota() {
+    let f = Fixture::new();
+    f.import("claude", &claude("new", FAR));
+    let status = Command::new(env!("CARGO_BIN_EXE_aas"))
+        .args(["export", "--all", "-o", "backup.json"])
+        .current_dir(f.dir.join("home"))
+        .env_clear()
+        .env("HOME", f.dir.join("home"))
+        .env(
+            "PATH",
+            format!("{}:/usr/bin:/bin", f.dir.join("bin").display()),
+        )
+        .env("AAS_CONFIG_DIR", f.dir.join("aas"))
+        .env("AAS_NO_KEYCHAIN", "1")
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let written = std::fs::metadata(f.dir.join("home/backup.json")).unwrap();
+    assert_eq!(written.permissions().mode() & 0o777, 0o600);
+
+    let r = f.aas(&["candidates"]);
+    let text = String::from_utf8(r.stdout).unwrap();
+    assert!(
+        text.starts_with("claude/my work\tcandidate\tquota_available\t5h 95% left"),
+        "{text}"
+    );
+}

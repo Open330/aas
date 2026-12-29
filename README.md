@@ -223,7 +223,8 @@ within 10 minutes sinks it below the rest. So 40% of a week that resets tomorrow
 70% with six days to go (0.82). Windowless meters such as credits score their remaining share.
 
 The choice and its reason go to stderr (`aas: → codex/work  7d 40% left · resets 1d 0h · pace
-2.80×  (3 candidates, cached 2m)`), and `aas candidates --provider <provider>` previews it. Usage
+2.80×  (3 candidates, cached 2m)`), and `aas candidates --provider <provider>` previews it, with
+what is left of each window and the pace of every account. Usage
 comes from the same 10-minute cache as `usage`; if it is not available within 4 seconds, or no
 account has usable quota, the provider's active account runs instead. A system profile is not
 picked while its stored login may be out of date, and accounts named with `--fallback` are never
