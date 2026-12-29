@@ -962,9 +962,16 @@ pub async fn refuse_spent(
     }
     // As it was typed, with aas's own options. What is too long to read is left out so that the shell
     // stops at it.
+    let one_line = |word: &String| {
+        if !word.contains(['\n', '\r']) {
+            return shell_arg(word);
+        }
+        let word = word.replace('\\', r"\\").replace('\'', r"\'");
+        format!("$'{}'", word.replace('\n', r"\n").replace('\r', r"\r"))
+    };
     let typed: String = rest
         .iter()
-        .map(|word| format!(" {}", shell_arg(word)))
+        .map(|word| format!(" {}", one_line(word)))
         .collect();
     // For a script it is whole, as nobody there has the arguments at hand.
     let most = if std::io::stderr().is_terminal() {
@@ -972,7 +979,7 @@ pub async fn refuse_spent(
     } else {
         4000
     };
-    let same = if typed.chars().count() > most || (most == 100 && typed.contains('\n')) {
+    let same = if typed.chars().count() > most {
         " <the same arguments>".to_string()
     } else {
         typed

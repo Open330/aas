@@ -248,8 +248,9 @@ pub enum Scope<'a> {
     AnyOwner,
 }
 
-/// Whose accounts are picked, the others with their owners, and whether that is unclear.
-type Owners = (Option<String>, Vec<(String, Option<String>)>, bool);
+/// Whose accounts are picked, the others with their owners, whether that is unclear, and whether any
+/// account is known to be in use.
+type Owners = (Option<String>, Vec<(String, Option<String>)>, bool, bool);
 
 /// The accounts that the login of the CLI may belong to, where none has just that one: the CLI
 /// renews its login by itself. Asked once, as it can take a request.
@@ -301,7 +302,7 @@ fn of_others(
 ) -> anyhow::Result<Owners> {
     let accounts = store.list(Some(provider))?;
     if accounts.iter().all(|account| account.owner().is_none()) {
-        return Ok((None, Vec::new(), false));
+        return Ok((None, Vec::new(), false, true));
     }
     // An email tells what must not cross over. It does not tell whose account was meant where
     // nothing is in use, so then any may be picked for a new start, as without owners.
@@ -309,9 +310,10 @@ fn of_others(
         .iter()
         .all(|account| account.said_owner().is_none());
     let mut unclear = false;
+    let mut any_in_use = true;
     let owner = match scope {
-        Scope::AnyOwner => return Ok((None, Vec::new(), false)),
-        Scope::Here | Scope::Resume if limited => return Ok((None, Vec::new(), false)),
+        Scope::AnyOwner => return Ok((None, Vec::new(), false, true)),
+        Scope::Here | Scope::Resume if limited => return Ok((None, Vec::new(), false, true)),
         Scope::From(account) => account.owner(),
         Scope::Here | Scope::Resume => {
             let active = store.get_active(provider)?;
@@ -339,8 +341,9 @@ fn of_others(
             };
             let new = matches!(scope, Scope::Here);
             if new && only_by_email && (in_use.is_empty() || !same(&in_use)) {
-                return Ok((None, Vec::new(), false));
+                return Ok((None, Vec::new(), false, true));
             }
+            any_in_use = !in_use.is_empty();
             if in_use.is_empty() {
                 // The login is of no stored account, or there is none.
                 let all: Vec<_> = accounts.iter().map(AccountRecord::owner).collect();
@@ -360,13 +363,14 @@ fn of_others(
         })
         .map(|account| (account.name.clone(), account.owner().map(str::to_string)))
         .collect();
-    Ok((owner, others, unclear))
+    Ok((owner, others, unclear, any_in_use))
 }
 
 impl Place {
     pub fn scoped(store: &AccountStore, provider: &str, scope: Scope) -> anyhow::Result<Self> {
         let mut place = Self::by_folder(store, provider)?;
-        let (owner, others, unclear) = of_others(store, provider, scope, place.is_limited())?;
+        let (owner, others, unclear, in_use) =
+            of_others(store, provider, scope, place.is_limited())?;
         let accounts = store.list(Some(provider))?;
         place.by_email = accounts
             .iter()
@@ -379,13 +383,13 @@ impl Place {
         if named || unclear || place.others.is_empty() {
             (place.owner, place.others, place.unclear) = (owner, others, unclear);
             place.of_folder = None;
-        } else if !others.is_empty() && !foreign(owner.as_deref()) {
+        } else if !others.is_empty() && in_use && !foreign(owner.as_deref()) {
             // The account in use is one that the folder's owners allow: those of its owner.
             (place.owner, place.others) = (owner, others);
         } else if !others.is_empty() && (matches!(scope, Scope::Resume) || place.several) {
             // It is someone else's. For a new start the folder says whose are picked instead, if that
             // is one owner; a conversation may be of the account in use, and does not go to them.
-            place.default_of = Some(owner);
+            place.default_of = in_use.then_some(owner);
             place.others = accounts
                 .iter()
                 .map(|account| (account.name.clone(), account.owner().map(str::to_string)))
@@ -1081,7 +1085,11 @@ fn print_rule(store: &AccountStore, rules: &Rules, dir: &Path) -> anyhow::Result
         println!(
             "  {}",
             ui::dim(&if picked.is_empty() {
-                format!("{provider}: none is picked, as this is for accounts {whose}. By its name one runs: {others}")
+                let default = match &place.default_of {
+                    Some(of) => format!(" and the default one is {}", self::whose(of.as_deref())),
+                    None => String::new(),
+                };
+                format!("{provider}: none is picked, as this is for accounts {whose}{default}. By its name one runs: {others}")
             } else {
                 format!(
                     "{provider}: picked only among those {whose}. By its name also runs: {others}"
@@ -1297,11 +1305,15 @@ pub fn run(
                 return crate::shim::install(&[], None, true);
             }
             // And those that are kept to the owners of these.
-            let stored = store.list(None)?;
-            if store.folders_keep_owners() && stored.iter().any(|a| a.owner().is_some()) {
-                for account in stored {
-                    if !all.contains(&account.provider) {
+            for account in store.list(None)? {
+                if all.contains(&account.provider) {
+                    continue;
+                }
+                for folder in &rules.folders {
+                    let of = FolderOwners::of(store, &rules, &folder.path, &account.provider)?;
+                    if of.is_some_and(|of| !of.has(account.owner())) {
                         all.push(account.provider);
+                        break;
                     }
                 }
             }

@@ -260,6 +260,11 @@ fn a_folder_keeps_the_providers_it_does_not_name_to_its_owners() {
     ]);
     let why = f.refused(there, &["exec", "codex"]);
     assert!(why.contains("is of third.example"), "{why}");
+    let said = f.ok(there, &["here"]);
+    assert!(
+        said.contains("the default one is of third.example"),
+        "{said}"
+    );
     emails(&[("home.codex", "me@home.example")]);
     f.ok("home", &["email", "spare", "--clear"]);
     f.ok("home/client", &["here", "client", "--exec-only"]);
@@ -302,6 +307,19 @@ fn a_folder_keeps_the_providers_it_does_not_name_to_its_owners() {
     }
     let ran = f.ok(there, &["exec", "codex", "--anyway"]);
     assert!(ran.contains("ran home.codex"), "{ran}");
+
+    // Without a default account the folder's owner is still the one that is named and picked.
+    let active = f.dir.join("aas/.active.json");
+    let default = std::fs::read(&active).unwrap();
+    std::fs::remove_file(&active).unwrap();
+    f.ok("home", &["owner", "client.codex", "client.example"]);
+    let ran = f.ok(there, &["exec", "codex"]);
+    assert!(ran.contains("ran client.codex"), "{ran}");
+    f.ok("home", &["owner", "client.codex", "other"]);
+    let why = f.refused(there, &["exec", "codex"]);
+    assert!(why.contains("is for accounts of client.example."), "{why}");
+    f.ok("home", &["owner", "client.codex", "--clear"]);
+    std::fs::write(&active, default).unwrap();
 
     // An answer from before means what it meant.
     let answer = f.dir.join("aas/together.json");

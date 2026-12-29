@@ -1476,6 +1476,12 @@ fn with_nothing_left_of_an_owner_another_one_is_named_before_the_start() {
         said.contains(&format!("aas exec home -p '{long}'\n")),
         "{said}"
     );
+    // On one line, whatever is in it.
+    let (_, said) = f.run("project", &["exec", "claude", "-p", "it's\n\\n"]);
+    assert!(
+        said.contains("aas exec home -p $'it\\'s\\n\\\\n'\n"),
+        "{said}"
+    );
     let (_, said) = f.answered(start(&["exec", "claude", "-p", &long]), &[]);
     let said = said.replace('\r', "");
     assert!(
