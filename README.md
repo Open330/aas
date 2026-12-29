@@ -110,12 +110,13 @@ Then, for each piece of work:
 A mistyped account, or a command after the account (`aas work switch`), starts nothing; aas says what to type.
 
 **What `aas setup` asks.** May plain `claude` and `codex` start through aas? Then they offer the next account at a usage
-limit too, and keep to the accounts of a folder. Enter alone means no, and nothing changes. aas asks the same once when
-you store a second account.
+limit too, and keep to the accounts of a folder. And if your emails are of different domains: may any account be used for
+any work? Enter alone changes nothing. aas asks the same once when you store a second account.
 
 **Company and private accounts stay apart.** If your logins have different email domains, aas picks only among those of
 your default account's domain (among all while you have no default), and at a usage limit sends a conversation to another
-only after your `y`. Addresses of public services such as gmail.com, and accounts without a known email, count as one group. Say it yourself with `aas owner work acme`, or
+only after your `y`. When that would start you on a nearly empty account, aas asks once whether to go on this way or
+to pick among all, and keeps your answer. Addresses of public services such as gmail.com, and accounts without a known email, count as one group. Say it yourself with `aas owner work acme`, or
 let aas pick among all: `aas owner --together`.
 
 **When an account runs out,** close the agent. aas says which account is next and whose it is, and asks:

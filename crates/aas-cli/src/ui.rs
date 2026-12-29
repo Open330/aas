@@ -99,3 +99,30 @@ pub fn ask_or(question: &str, default: bool) -> std::io::Result<Option<bool>> {
         answer => matches!(answer, "y" | "yes"),
     }))
 }
+
+/// A question with numbered answers, asked again until one of them is given. `Some(0)` is Enter alone
+/// or a terminal that closed; `None` if there is nobody to ask. A yes is the first answer, a no is `no`.
+pub fn choose(question: &str, answers: usize, no: usize) -> std::io::Result<Option<usize>> {
+    use std::io::{IsTerminal, Write};
+    if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
+        return Ok(None);
+    }
+    let numbers: Vec<_> = (1..=answers).map(|n| n.to_string()).collect();
+    loop {
+        print!("{question} [{}] ", numbers.join("/"));
+        std::io::stdout().flush()?;
+        let mut answer = String::new();
+        if std::io::stdin().read_line(&mut answer)? == 0 || answer.trim().is_empty() {
+            return Ok(Some(0));
+        }
+        match answer.trim().to_lowercase().as_str() {
+            "y" | "yes" => return Ok(Some(1)),
+            "n" | "no" => return Ok(Some(no)),
+            answer => {
+                if let Some(at) = numbers.iter().position(|n| n == answer) {
+                    return Ok(Some(at + 1));
+                }
+            }
+        }
+    }
+}

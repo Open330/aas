@@ -1,6 +1,7 @@
 //! The two things worth saying once: whether plain `claude` and `codex` start through aas, asked when
 //! a second account is stored or by `aas setup`, and that accounts of different email domains are
 //! kept apart.
+use crate::here::{Place, Scope};
 use crate::{shim, ui};
 use aas_core::model::same_owner;
 use aas_core::naming::shell_arg;
@@ -60,16 +61,73 @@ pub fn say_apart_once(store: &AccountStore) {
     if groups.is_empty() {
         return;
     }
-    say_apart(&groups);
+    eprintln!(
+        "aas keeps accounts of different email domains apart: by a provider's name (aas exec claude) it picks only among \
+         those of your default one's, if you have one.\n  See which are together:  aas owner\n  Pick among all of them:  aas owner --together"
+    );
     // It is said again next time if this cannot be kept.
     let _ = remember(|asked| asked.apart = true);
 }
 
-fn say_apart(groups: &[(Option<&str>, Vec<&AccountRecord>)]) {
-    eprintln!("aas keeps accounts of different email domains apart:");
+fn say_groups(groups: &[(Option<&str>, Vec<&AccountRecord>)]) {
     for (owner, of) in groups {
         eprintln!("  {}  {}", owner.unwrap_or("others"), ids(of));
     }
+}
+
+/// Whether the emails tell whose the accounts are. Enter alone decides nothing: they are apart until
+/// it matters, and asked about then.
+fn ask_apart(
+    store: &AccountStore,
+    groups: &[(Option<&str>, Vec<&AccountRecord>)],
+) -> anyhow::Result<()> {
+    eprintln!("\nYour accounts have different email domains:");
+    say_groups(groups);
+    let accounts = || groups.iter().flat_map(|(_, of)| of);
+    let said = if accounts().any(|a| a.said_owner().is_some()) {
+        " (those I gave an owner stay apart)"
+    } else {
+        ""
+    };
+    println!(
+        "May aas use any of them for any work?\n  \
+         1  yes: always pick the one with most quota{said}\n  \
+         2  no: pick within the domain of my default account, and go to another only after my yes"
+    );
+    // With neither a default account nor a login in the CLI there is no domain to keep to.
+    let mut open: Vec<&str> = Vec::new();
+    for account in accounts() {
+        let provider = account.provider.as_str();
+        let mixed = accounts().any(|o| o.provider == provider && !o.has_owner_of(account));
+        if !mixed || open.contains(&provider) || store.get_active(provider)?.is_some() {
+            continue;
+        }
+        let place = Place::scoped(store, provider, Scope::Here)?;
+        if !place.is_limited() && !place.leaves_out_owners() {
+            open.push(provider);
+        }
+    }
+    if !open.is_empty() {
+        println!(
+            "     {} has no default account yet: aas picks among all of its accounts until you choose one (aas switch <account>)",
+            open.join(" and ")
+        );
+    }
+    crate::exec::carry::forget_typed();
+    match ui::choose("Enter alone keeps them as they are now.", 2, 2)? {
+        Some(1) => crate::here::set_together(store, true),
+        Some(2) => {
+            store.set_together(false)?;
+            ui::success("Kept apart. Back:  aas owner --together");
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
+fn say_apart(groups: &[(Option<&str>, Vec<&AccountRecord>)]) {
+    eprintln!("aas keeps accounts of different email domains apart:");
+    say_groups(groups);
     eprintln!(
         "  By a provider's name (aas exec claude) it picks only among those of your default account's domain, or among all while you have no default. At a \
          usage limit a conversation goes to the others only after your y.\n  \
@@ -168,7 +226,11 @@ fn ask(store: &AccountStore, again: bool, stored: &[String]) -> anyhow::Result<(
 
     let groups = apart_by_email(&accounts);
     if !groups.is_empty() {
-        if again {
+        let undecided = store.said_together().is_none();
+        if can_ask && (again || (undecided && !asked().apart)) {
+            ask_apart(store, &groups)?;
+            remember(|asked| asked.apart = true)?;
+        } else if again {
             say_apart(&groups);
             remember(|asked| asked.apart = true)?;
         } else if asked().apart {

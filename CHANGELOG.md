@@ -5,6 +5,19 @@ All notable user-facing changes are recorded here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- When the account picked is nearly out and one of another email domain is not, `aas exec <provider>` asks once whose
+  accounts they are, and keeps the answer: start on the other one this once, always pick among all accounts, or keep the
+  domains apart and use this one up first. Before, it asked at every start. Enter alone decides nothing, and nothing goes
+  to another domain without an answer. Without a terminal nothing changes.
+- `aas setup`, and the first login that brings a second email domain, ask whether any account may be used for any work.
+- `aas usage` shows both accounts and how to decide where `aas exec <provider>` would ask.
+
+### Fixed
+
+- `aas status` no longer says `the active one` for a provider that has no active account.
+
 ## [0.3.0] - 2026-12-30
 
 **Changed default:** if your accounts have several email domains, `aas exec <provider>` picks only among accounts of
