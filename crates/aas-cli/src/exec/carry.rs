@@ -742,6 +742,11 @@ pub async fn offer(
     rest.extend(args);
     let words: Vec<String> = rest.iter().map(|word| shell_arg(word)).collect();
     let command = format!("aas exec {} {}", shell_arg(&to.name), words.join(" "));
+    // The agents look for a conversation in the folder it was started in, and the command may be
+    // typed later, from another one.
+    let folder = std::env::current_dir()
+        .map(|dir| format!(", in {}", crate::here::shown(&dir)))
+        .unwrap_or_default();
     if !left_out.is_empty() {
         eprintln!("     Not carried over: {}", left_out.join(" "));
     }
@@ -754,7 +759,7 @@ pub async fn offer(
         if !chosen {
             say_logins(to, from);
         }
-        eprintln!("     To go on with this conversation there:  {command}");
+        eprintln!("     To go on with this conversation there{folder}:  {command}");
         let printed = |word: &String| word == "-p" || word == "--print";
         if provider == "claude" && forward.iter().take_while(|w| *w != "--").any(printed) {
             eprintln!(
@@ -786,7 +791,7 @@ pub async fn offer(
     if yes(question, decided).await? {
         return Ok(Some((to.name.clone(), rest)));
     }
-    eprintln!("     Later:  {command}");
+    eprintln!("     Later{folder}:  {command}");
     Ok(None)
 }
 

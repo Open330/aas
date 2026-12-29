@@ -254,6 +254,7 @@ fn without_a_terminal_the_command_is_printed_and_works() {
         "{said}"
     );
     let command = format!("aas exec tight -- --resume {ID} --model opus");
+    assert!(said.contains("there, in ~/project:  aas exec"), "{said}");
     assert!(said.contains(&command), "{said}");
     assert_eq!(said.matches("ran ").count(), 1, "{said}");
     let words: Vec<&str> = command.split(' ').skip(1).collect();
@@ -269,6 +270,16 @@ fn without_a_terminal_the_command_is_printed_and_works() {
         said.contains("aas exec home.codex -- resume abc --yolo"),
         "{said}"
     );
+}
+
+#[test]
+fn a_mistyped_provider_keeps_the_name_that_was_given() {
+    let f = Fixture::new();
+    let (code, said) = f.run("project", &["login", "clade", "office"]);
+    assert_eq!(code, Some(1), "{said}");
+    assert!(said.contains("`aas login claude office`"), "{said}");
+    let (_, said) = f.run("project", &["login", "nosuch", "office"]);
+    assert!(!said.contains("Did you mean"), "{said}");
 }
 
 #[test]
@@ -290,7 +301,7 @@ fn a_yes_goes_on_and_an_account_that_ran_out_is_not_offered_again() {
     assert_eq!(code, Some(3), "{said}");
     assert_eq!(said.matches("ran ").count(), 1, "{said}");
     assert!(
-        said.contains("Later:  aas exec tight -- --resume"),
+        said.contains("Later, in ~/project:  aas exec tight -- --resume"),
         "{said}"
     );
 }

@@ -1628,6 +1628,17 @@ async fn cmd_login(
                 aas_core::naming::shell_arg(&prov)
             );
         }
+        if let Some(name) = name.as_deref() {
+            let meant = names::near_provider(&prov).map_or(String::new(), |id| {
+                format!(
+                    " Did you mean `aas login {id} {}`?",
+                    aas_core::naming::shell_arg(name)
+                )
+            });
+            anyhow::bail!(
+                "Unknown provider: {prov}.{meant} Providers: claude, codex, grok, zai, kimi, pi, agy"
+            );
+        }
         anyhow::bail!(
             "Unknown provider: {prov}. Give the provider, then a name for the account: aas login \
              claude {}. Providers: claude, codex, grok, zai, kimi, pi, agy",

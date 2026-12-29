@@ -26,6 +26,13 @@ fn distance(a: &str, b: &str) -> usize {
     rows[a.len()][b.len()]
 }
 
+/// The provider that `typed` is one change away from.
+pub fn near_provider(typed: &str) -> Option<&'static str> {
+    let providers = aas_providers::all_providers();
+    let mut known = providers.iter().map(|provider| provider.id());
+    known.find(|id| typed.len() > 2 && distance(typed, id) == 1)
+}
+
 /// The accounts `typed` probably stands for, likeliest first. `typed` may be `provider/name`, the
 /// form aas prints, and `provider` is the one given next to it.
 fn meant(
