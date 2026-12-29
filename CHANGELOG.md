@@ -23,8 +23,14 @@ All notable user-facing changes are recorded here. The format follows
   the same account, aas still asks to switch, as the stored one can be out of date.
 - `aas exec <provider>` always names the account it starts if more than one is stored, also when only one may be
   picked or it falls back to the active one, and `--fallback` says which accounts come next.
-- `aas status` shows what the rule of the current folder makes of the active account, and lists providers
-  without an account on one line.
+- `aas status` shows what runs in the current folder and terminal if that is not the active account, and lists
+  providers without an account on one line.
+- `aas remove` asks before it removes the active account or one that a folder uses. In a script it needs
+  `--yes` for these.
+- `aas login <provider>` without a name stops if other accounts of the provider are stored, instead of adding
+  one under a default name.
+- `aas exec` takes its options before the account as well (`aas exec -b work`), lists them in `--help`, and
+  stops at a mistyped `--pick`, `--fallback` or `--anyway` instead of passing it to the agent.
 - Before the first `aas switch`, `aas status` names the stored account the CLI is signed in to, as `aas list`
   does, instead of `(none)`.
 - `aas candidates` without `--json` also shows what the ranking is made of: what is left of each window,

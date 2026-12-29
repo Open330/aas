@@ -76,3 +76,17 @@ pub fn dim(s: &str) -> String {
         s.to_string()
     }
 }
+
+/// A question whose answer is no unless it is yes; `None` if there is nobody to ask.
+pub fn ask(question: &str) -> std::io::Result<Option<bool>> {
+    use std::io::{IsTerminal, Write};
+    if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
+        return Ok(None);
+    }
+    print!("{question} [y/N] ");
+    std::io::stdout().flush()?;
+    let mut answer = String::new();
+    std::io::stdin().read_line(&mut answer)?;
+    let answer = answer.trim().to_lowercase();
+    Ok(Some(matches!(answer.as_str(), "y" | "yes")))
+}

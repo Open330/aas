@@ -101,7 +101,7 @@ pub fn render_list_table(rows: &[ListRow]) {
 pub struct StatusRow {
     pub provider: String,
     pub active: Option<String>,
-    /// What the rule of the current folder makes of it.
+    /// What runs in this folder and terminal, if not simply the active account.
     pub here: Option<String>,
 }
 
@@ -110,7 +110,7 @@ pub fn render_status_table(rows: &[StatusRow]) {
     let limited = rows.iter().any(|row| row.here.is_some());
     let mut header = vec!["Provider", "Active"];
     if limited {
-        header.push("In this folder");
+        header.push("Here");
     }
     table.set_header(header);
     for row in rows {
@@ -122,7 +122,7 @@ pub fn render_status_table(rows: &[StatusRow]) {
         if limited {
             cells.push(match &row.here {
                 Some(here) => Cell::new(here).fg(Color::Yellow),
-                None => Cell::new("no rule").fg(Color::DarkGrey),
+                None => Cell::new("the active one").fg(Color::DarkGrey),
             });
         }
         table.add_row(cells);

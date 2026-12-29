@@ -284,6 +284,22 @@ fn like_a_name(word: &str) -> bool {
             .all(|c| c.is_alphanumeric() || "@._-+".contains(c))
 }
 
+/// `--pik active` would go to the agent, and the run be on an account that was not asked for.
+pub fn refuse_mistyped_option(rest: &[String]) -> anyhow::Result<()> {
+    for arg in rest.iter().take_while(|arg| *arg != "--") {
+        let typed = arg.split('=').next().unwrap_or(arg);
+        let own = ["--pick", "--fallback", "--anyway"];
+        let Some(meant) = own.iter().find(|own| distance(typed, own) == 1) else {
+            continue;
+        };
+        anyhow::bail!(
+            "{typed} is not an option of aas. Did you mean {meant}? Nothing was started. To pass \
+             {typed} to the agent, put it after `--`."
+        );
+    }
+    Ok(())
+}
+
 /// `aas exec claude work` names a provider, so aas picks the account and `work` would only be an
 /// argument of the agent: the run would be under another account than the one asked for. Refuse
 /// a `word` that is a stored account or could be meant as one.

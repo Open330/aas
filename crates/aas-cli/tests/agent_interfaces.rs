@@ -1830,7 +1830,12 @@ fn login_never_replaces_another_persons_account() {
     assert!(stored("token-bob@example.com"));
 
     // Unnamed logins share one default name, so the second is refused before it signs in.
-    assert!(aas("alice@example.com", &["login", "codex"]).0);
+    // With another account stored, that name has to be chosen by whoever signs in.
+    let (ok, text) = aas("carol@example.com", &["login", "codex"]);
+    assert!(!ok && text.contains("aas login codex <new-name>"), "{text}");
+    assert!(!text.contains("Signing in"), "{text}");
+    assert!(!stored("token-carol@example.com"));
+    assert!(aas("alice@example.com", &["login", "codex", "personal.codex"]).0);
     let (ok, text) = aas("carol@example.com", &["login", "codex"]);
     assert!(
         !ok && text.contains("personal.codex already exists"),

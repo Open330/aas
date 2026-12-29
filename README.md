@@ -203,7 +203,7 @@ From then on, in that folder and everything below it:
   to your shell's startup file, which puts aas's wrappers (see `shim install` above) first on `PATH` in new
   terminals. Until then `aas here <account>` asks for it, or in a script makes no rule without `--setup` or
   `--exec-only`, which limits only `aas exec`. So a rule is never kept by half without you knowing.
-- `aas status` shows next to the active account what the folder uses instead.
+- `aas status` shows next to the active account what the folder, or a terminal set by `aas export`, uses instead.
 - Naming another account (`aas exec home`) starts nothing. `aas exec home --anyway` runs it once.
 - If the folder's accounts have no quota left, one of them is started all the same, never another.
 
@@ -312,7 +312,7 @@ request is blocked. Start with `--fallback` to handle that case at the proxy lay
 | `here [account…]` `--shared <account>`, `--setup`, `--clear`, `--list` | Show or set the accounts that this folder and everything below it may use ([Accounts of a folder](#accounts-of-a-folder)). |
 | `sharing <name>` *share flags* | Show or change which state (sessions/skills/agents/hooks/settings) an isolated profile shares from the provider's home. |
 | `rename <from> <to>` | Rename an account, moving its profile home + markers. Codex rollout index paths follow the move; close its sessions and daemon first. |
-| `remove [provider] <name>` (alias `rm`) | Remove a stored account. The agent's own CLI stays signed in if it was using that account; the command then says how to give that login up. |
+| `remove [provider] <name>` (alias `rm`) `--yes` | Remove a stored account; for the active one, or one that a folder uses, only after a yes or with `--yes`. The agent's own CLI stays signed in if it was using that account; the command then says how to give that login up. |
 | `refresh <provider> <name>` or `refresh <account>` `--no-login` | Request credential renewal (falls back to login when required unless `--no-login`). Codex verifies the resulting token expiration and reports an unchanged credential separately. |
 | `proxy <name> <frontend>` | Start a standalone aas proxy for `<name>`'s backend and print env to point a `<frontend>` agent at it. |
 | `import <file>` | Restore a bundle from `export --all` on another host (a file, or `-` for stdin). |

@@ -309,6 +309,29 @@ pub fn kept_folders(provider: &str, name: &str) -> Option<String> {
     (!shown.is_empty()).then(|| shown.join(" and "))
 }
 
+/// Every folder whose rule names an account.
+pub fn folders_of(provider: &str, name: &str) -> Option<String> {
+    let rules = Rules::load().ok()?;
+    let folders = rules.folders.iter();
+    let named = folders.filter(|folder| folder.accounts.iter().any(|e| e.is(provider, name)));
+    let shown: Vec<_> = named.map(|folder| shown(&folder.path)).collect();
+    (!shown.is_empty()).then(|| shown.join(" and "))
+}
+
+/// What runs in this folder and this terminal where that is not simply the active account.
+pub fn in_use(
+    store: &AccountStore,
+    provider: &str,
+    active: Option<&str>,
+) -> anyhow::Result<Option<String>> {
+    let rule = Place::now(store, provider)?.instead_of(active);
+    let shell = shell_account(store, provider)?
+        .filter(|name| Some(name.as_str()) != active || rule.is_some())
+        .map(|name| format!("this terminal is on {name}"));
+    let both: Vec<_> = rule.into_iter().chain(shell).collect();
+    Ok((!both.is_empty()).then(|| both.join("; ")))
+}
+
 /// The account that `aas export`, or a session of aas, has put this shell on.
 fn shell_account(store: &AccountStore, provider: &str) -> anyhow::Result<Option<String>> {
     let home = crate::exec::agent_home_env(provider)
@@ -571,18 +594,11 @@ fn print_bare(limited: &[String], setup: bool) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Ask before a startup file is changed; `None` if there is nobody to ask.
+/// Ask before a startup file is changed.
 fn agreed(bins: &str, file: &str) -> anyhow::Result<Option<bool>> {
-    use std::io::{IsTerminal, Write};
-    if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
-        return Ok(None);
-    }
-    print!("Let plain {bins} keep to this too? It adds one line to {file}. [y/N] ");
-    std::io::stdout().flush()?;
-    let mut answer = String::new();
-    std::io::stdin().read_line(&mut answer)?;
-    let answer = answer.trim().to_lowercase();
-    Ok(Some(matches!(answer.as_str(), "y" | "yes")))
+    Ok(ui::ask(&format!(
+        "Let plain {bins} keep to this too? It adds one line to {file}."
+    ))?)
 }
 
 pub fn run(

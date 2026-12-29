@@ -566,6 +566,7 @@ async fn resolve_exec_target(
     name: &str,
     rest: &[String],
 ) -> anyhow::Result<(aas_core::AccountRecord, Vec<String>)> {
+    crate::names::refuse_mistyped_option(rest)?;
     let (anyway, rest) = take_anyway(rest);
     let rest = rest.as_slice();
     if let Some(account) = store.get_by_name(name)? {

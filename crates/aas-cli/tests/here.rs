@@ -190,9 +190,11 @@ fn a_rule_survives_a_rename_and_fails_closed_after_a_removal() {
     let f = Fixture::new();
     f.ok("home/client", &["here", "client", "--exec-only"]);
     f.ok("home", &["rename", "client", "acme"]);
+    let why = f.refused("home", &["remove", "acme"]);
+    assert!(why.contains("aas remove claude acme --yes"), "{why}");
     let ran = f.ok("home/client", &["exec", "claude"]);
     assert!(ran.contains("ran client"), "{ran}");
-    f.ok("home", &["remove", "acme"]);
+    f.ok("home", &["remove", "acme", "--yes"]);
     f.refused("home/client", &["exec", "claude"]);
     std::fs::write(f.dir.join("aas/folders.json"), "{").unwrap();
     f.refused("home/client", &["exec", "claude"]);
@@ -323,7 +325,7 @@ fn it_is_said_which_account_runs() {
     let said = f.ok("home/client", &["status"]);
     assert!(said.contains("only client"), "{said}");
     assert!(said.contains("no account: "), "{said}");
-    assert!(!f.ok("home/mine", &["status"]).contains("In this folder"));
+    assert!(!f.ok("home/mine", &["status"]).contains("Here"));
     f.ok("home", &["switch", "client"]);
     let said = f.ok("home/mine", &["status"]);
     assert!(said.contains("not client, which is for ~/client"), "{said}");
@@ -337,5 +339,42 @@ fn it_is_said_which_account_runs() {
     assert!(
         said.contains("aas: → claude/home") && said.contains("hidden"),
         "{said}"
+    );
+}
+
+#[test]
+fn what_would_be_lost_or_misunderstood_stops_first() {
+    let f = Fixture::new();
+    f.ok("home", &["switch", "home"]);
+    f.refused("home", &["remove", "home"]);
+    f.refused("home", &["login", "claude"]);
+    f.ok("home", &["exec", "home"]);
+    f.ok("home", &["remove", "spare"]);
+    // Options of aas on either side of the name; a mistyped one is not the agent's.
+    for args in [
+        &["exec", "--pick", "active", "claude"][..],
+        &["exec", "claude", "--pick", "active"],
+        &["exec", "--anyway", "home", "--", "-b"],
+    ] {
+        assert!(f.ok("home", args).contains("ran home"), "{args:?}");
+    }
+    let why = f.refused("home", &["exec", "claude", "--pik", "active"]);
+    assert!(why.contains("--pick"), "{why}");
+    f.ok("home", &["exec", "claude", "--", "--pik", "active"]);
+    assert!(f.ok("home", &["exec", "--help"]).contains("--fallback"));
+    // A terminal that `aas export` has put on another account.
+    let output = f
+        .command(env!("CARGO_BIN_EXE_aas"), false, "home", &["status"])
+        .env(
+            "CLAUDE_CONFIG_DIR",
+            f.dir
+                .join("aas/profiles")
+                .join(aas_core::naming::safe_profile_dir_name("claude", "client")),
+        )
+        .output()
+        .unwrap();
+    assert!(
+        text(&output).contains("this terminal is on client"),
+        "{output:?}"
     );
 }

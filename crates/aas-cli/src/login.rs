@@ -527,6 +527,16 @@ pub async fn run_login_flow(
         );
     }
 
+    // Nor is a second one stored under a name that nobody chose.
+    if name.is_none() && !store.list(Some(provider.id()))?.is_empty() {
+        anyhow::bail!(
+            "Name the account, as other {0} accounts are stored already. Nothing was signed in to.\n  \
+             Another one:     aas login {0} <new-name>\n  \
+             One that is stored, again:  aas login {0} <name>   (see: aas list {0})",
+            provider.id()
+        );
+    }
+
     if !replace && !(long_lived && provider == Provider::Claude) && provider.has_key(&target) {
         let (kind, renew) = match provider {
             Provider::Claude => ("a long-lived token", " --long-lived"),

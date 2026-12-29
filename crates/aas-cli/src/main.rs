@@ -84,6 +84,21 @@ impl ShareArgs {
     }
 }
 
+const EXEC_OPTIONS: &str = "\
+aas's own options, before `--`; everything else goes to the agent:
+      --pick active         run the provider's active account instead of picking one
+      --fallback <ACCOUNT>  go on with this one when the quota runs out (repeatable)
+      --anyway              run an account that the folder's rule leaves out (see `aas here`)
+  -b, --bypass              start the agent without its permission questions
+  -d, --debug               say what is started, and how
+With another provider's agent, as in `aas exec work claude`:
+  -s, --shared | -i, --isolated | --share <CATEGORIES> | --isolate <CATEGORIES>
+      --keep-context        leave the agent's context size as it is
+
+Examples:
+  aas exec work                       aas exec claude --pick active
+  aas exec claude -- --resume         aas exec work --fallback home";
+
 #[derive(Clone, Copy, Debug, Default, ValueEnum)]
 enum SortMode {
     /// Account name, case-insensitive (default).
@@ -220,7 +235,13 @@ enum Command {
     },
     /// Remove a stored account.
     #[command(visible_alias = "rm")]
-    Remove { args: Vec<String> },
+    Remove {
+        /// `[provider] <name>`
+        args: Vec<String>,
+        /// Do not ask about an account that is in use.
+        #[arg(long, short)]
+        yes: bool,
+    },
     /// Show/change profile sharing.
     Sharing {
         name: String,
@@ -278,9 +299,11 @@ enum Command {
     },
     /// Run a profile, or a provider's best-paced account (`--pick active` for its active one).
     /// `--fallback <account>` (repeatable, before `--`) enables proxy HTTP 429 failover.
-    #[command(visible_alias = "e")]
+    #[command(visible_alias = "e", after_help = EXEC_OPTIONS)]
     Exec {
+        /// An account, or a provider to pick the best-paced account of.
         name: String,
+        /// `[agent] [options] [-- arguments for the agent]`
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         rest: Vec<String>,
     },
@@ -429,7 +452,7 @@ async fn main() {
             address,
             clear,
         } => cmd_email(&store, &name, address.as_deref(), clear),
-        Command::Remove { args } => cmd_remove(&store, &args),
+        Command::Remove { args, yes } => cmd_remove(&store, &args, yes),
         Command::Sharing { name, share } => cmd_sharing(&store, &name, &share),
         Command::Hide { args } => cmd_set_hidden(&store, &args, true),
         Command::Here {
@@ -498,6 +521,30 @@ fn is_command(word: &str) -> bool {
         })
 }
 
+/// `aas exec -b work` is `aas exec work -b`: aas's own options may also come before the name.
+fn options_after_name(args: &mut Vec<std::ffi::OsString>) {
+    let mut end = 2;
+    while let Some(option) = args.get(end).and_then(|value| value.to_str()) {
+        end += match option {
+            "-b" | "--bypass" | "-d" | "--debug" | "-i" | "--isolated" | "-s" | "--shared"
+            | "--keep-context" | "--anyway" => 1,
+            "--pick" | "--fallback" | "--share" | "--isolate" => 2,
+            _ if ["--pick=", "--fallback=", "--share=", "--isolate="]
+                .iter()
+                .any(|with_value| option.starts_with(with_value)) =>
+            {
+                1
+            }
+            _ => break,
+        };
+    }
+    let is_name = |value: &std::ffi::OsString| !value.to_string_lossy().starts_with('-');
+    if end > 2 && args.get(end).is_some_and(is_name) {
+        let name = args.remove(end);
+        args.insert(2, name);
+    }
+}
+
 fn rewrite_default_exec_args(
     store: &AccountStore,
     mut args: Vec<std::ffi::OsString>,
@@ -527,6 +574,9 @@ fn rewrite_default_exec_args(
         .get(1)
         .and_then(|value| value.to_str())
         .is_some_and(|value| value == "exec" || value == "e");
+    if is_exec {
+        options_after_name(&mut args);
+    }
     if is_exec && args.get(3).is_some_and(|value| value == "--") {
         args.insert(3, "--".into());
     }
@@ -922,8 +972,8 @@ async fn cmd_status(store: &AccountStore, provider: Option<&str>) -> anyhow::Res
         if active.is_none() && store.list(Some(&prov))?.is_empty() {
             without.push(prov.clone());
         }
-        let here = match here::Place::now(store, &prov) {
-            Ok(place) => place.instead_of(active.as_deref()),
+        let here = match here::in_use(store, &prov, active.as_deref()) {
+            Ok(here) => here,
             Err(error) => Some(format!("unknown: {error}")),
         };
         rows.push(render::StatusRow {
@@ -1549,6 +1599,11 @@ async fn cmd_switch(store: &AccountStore, a: &str, b: Option<&str>) -> anyhow::R
         ));
     }
     ui::success(format!("Switched {} → {}", adapter.id(), name));
+    if let Some(folders) = here::kept_folders(&prov, &name) {
+        ui::hint(format!(
+            "it is kept for {folders}, so elsewhere another account is started unless you name it"
+        ));
+    }
     Ok(())
 }
 
@@ -1609,7 +1664,29 @@ fn cmd_email(
     Ok(())
 }
 
-fn cmd_remove(store: &AccountStore, args: &[String]) -> anyhow::Result<()> {
+/// An account that is in use is not removed by a slip: aas has the only copy it can switch to.
+fn confirm_removal(store: &AccountStore, provider: &str, name: &str) -> anyhow::Result<()> {
+    let active = store.get_active(provider)?.as_deref() == Some(name);
+    let uses = match here::folders_of(provider, name) {
+        Some(folders) => format!("the account of {folders}"),
+        None if active => format!("the active {provider} account"),
+        None => return Ok(()),
+    };
+    if let Some(yes) = ui::ask(&format!(
+        "{provider}/{name} is {uses}. Remove its login from aas?"
+    ))? {
+        anyhow::ensure!(yes, "Nothing was removed.");
+        return Ok(());
+    }
+    anyhow::bail!(
+        "{provider}/{name} is {uses}. Nothing was removed.\n  \
+         Remove it all the same:  aas remove {provider} {0} --yes   (its login has to be signed in to again)\n  \
+         Only keep it from automatic picks:  aas hide {0}",
+        aas_core::naming::shell_arg(name)
+    )
+}
+
+fn cmd_remove(store: &AccountStore, args: &[String], yes: bool) -> anyhow::Result<()> {
     let (prov, name) = match args {
         [name] => {
             let Some(acct) = store.get_by_name(name)? else {
@@ -1639,6 +1716,9 @@ fn cmd_remove(store: &AccountStore, args: &[String]) -> anyhow::Result<()> {
         }
         return Ok(());
     };
+    if !yes {
+        confirm_removal(store, &prov, &name)?;
+    }
     let home = aas_core::naming::profile_home(&prov, &name);
     if cfg!(windows) && home.is_dir() {
         // A session that was killed may have left a change to a shared file only here.
