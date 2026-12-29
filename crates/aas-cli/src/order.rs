@@ -70,7 +70,9 @@ pub fn refuse(store: &AccountStore, first: &str, rest: &[OsString]) -> anyhow::R
     if !after.is_empty() {
         return Ok(());
     }
-    if store.list(None)?.iter().any(|account| account.name == word) {
+    // After a provider's name `exec` says it, with what else it knows.
+    let accounts = store.list(None)?;
+    if by_name && accounts.iter().any(|account| account.name == word) {
         anyhow::bail!(
             "{word} is an account too. Nothing was started. Name one: `aas exec {}` or `aas exec {}`.{pass_on}",
             shell_arg(first),
