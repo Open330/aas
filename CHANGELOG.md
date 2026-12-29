@@ -5,6 +5,15 @@ All notable user-facing changes are recorded here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- An account stored by `aas load` keeps working after `aas switch` to another one: `aas exec` and
+  `aas export` now run it under its own home, beside the account in use, instead of asking to switch the
+  whole machine back. `aas exec <provider>` can pick it too. If the login in use may be a newer copy of
+  the same account, aas still asks to switch, as the stored one can be out of date.
+- Before the first `aas switch`, `aas status` names the stored account the CLI is signed in to, as `aas list`
+  does, instead of `(none)`.
+
 ## [0.2.18] - 2026-12-29
 
 Tested with made-up logins only. Not tested yet: signing in and switching with real accounts, and a real

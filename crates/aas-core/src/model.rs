@@ -143,10 +143,7 @@ impl AccountRecord {
     /// inside `aas exec` changes the login without aas, so a profile that says something else than
     /// when the note was made is right.
     pub fn known_organization(&self) -> Option<String> {
-        let in_profile = match self.profile_type {
-            Some(ProfileType::System) => None, // Claude does not run in its profile
-            _ => profile_organization(&self.name),
-        };
+        let in_profile = profile_organization(&self.name);
         let current = in_profile.filter(|(email, _)| match (email, &self.email) {
             (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
             _ => true,

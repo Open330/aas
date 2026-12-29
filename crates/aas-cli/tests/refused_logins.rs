@@ -1051,3 +1051,129 @@ fn a_refused_renewal_does_not_offer_the_login_of_another_organization() {
         assert_eq!(text.contains("aas load claude work"), offered, "{text}");
     }
 }
+
+/// The login somebody starts with has to stay usable once another account is the default.
+#[test]
+fn a_loaded_account_runs_beside_the_one_in_use() {
+    let f = Fixture::new();
+    // Says which login it runs with, and where.
+    f.program(
+        "claude",
+        "home=\"${CLAUDE_CONFIG_DIR:-$HOME/.claude}\"; echo \"in $home\"; cat \"$home/.credentials.json\"",
+    );
+    let native = f.dir.join("home/.claude/.credentials.json");
+    std::fs::create_dir_all(native.parent().unwrap()).unwrap();
+    let load = |token: &str, expires: i64, name: &str| {
+        std::fs::write(&native, claude(token, expires)).unwrap();
+        let r = f.aas(&["load", "claude", name]);
+        assert!(r.status.success(), "{r:?}");
+    };
+    let run = |args: &[&str]| {
+        let r = f.aas(args);
+        let text = [r.stdout, r.stderr].concat();
+        (r.status.success(), String::from_utf8(text).unwrap())
+    };
+    load("one", FAR, "first");
+    let (_, text) = run(&["status", "claude"]);
+    assert!(text.contains("first (current in system)"), "{text}");
+    let (ok, text) = run(&["exec", "first"]);
+    assert!(
+        ok && text.contains("home/.claude\n") && text.contains("r-one"),
+        "{text}"
+    );
+
+    load("two", FAR, "second");
+    let (_, text) = run(&["status", "claude"]);
+    assert!(text.contains("second (current in system)"), "{text}");
+    let before = std::fs::read(&native).unwrap();
+    let (ok, text) = run(&["exec", "first"]);
+    assert!(
+        ok && text.contains("profiles/claude-first\n") && text.contains("r-one"),
+        "{text}"
+    );
+    let (ok, text) = run(&["exec", "second"]);
+    assert!(
+        ok && text.contains("home/.claude\n") && text.contains("r-two"),
+        "{text}"
+    );
+    let (ok, text) = run(&["export", "first"]);
+    assert!(ok && text.contains("profiles/claude-first"), "{text}");
+    let (ok, text) = run(&["export", "second"]);
+    assert!(ok && !text.contains("profiles/"), "{text}");
+    assert_eq!(std::fs::read(&native).unwrap(), before);
+}
+
+/// The login in use can be the account's own, renewed by the CLI. Then the stored one is out of
+/// date, and using it could end both.
+#[test]
+fn a_loaded_account_does_not_run_on_a_login_that_may_be_out_of_date() {
+    let f = Fixture::new();
+    let native = f.dir.join("home/.claude/.credentials.json");
+    std::fs::create_dir_all(native.parent().unwrap()).unwrap();
+    std::fs::write(&native, claude("one", FAR)).unwrap();
+    let r = f.aas(&["load", "claude", "first"]);
+    assert!(r.status.success(), "{r:?}");
+    let stored = f.dir.join("aas/profiles/claude-first/.credentials.json");
+    let kept = std::fs::read(&stored).unwrap();
+    // Nobody can say whose it is; the same login with a newer token; and signed out.
+    let renewed = json!({"claudeAiOauth":{"accessToken":"later","refreshToken":"r-one",
+        "expiresAt":(FAR + 1) * 1000}})
+    .to_string();
+    for login in [Some(claude("unknown", FAR)), Some(renewed), None] {
+        match &login {
+            Some(login) => std::fs::write(&native, login).unwrap(),
+            None => std::fs::remove_file(&native).unwrap(),
+        }
+        for command in ["exec", "export"] {
+            let r = f.aas(&[command, "first"]);
+            let text = String::from_utf8_lossy(&r.stderr);
+            // An export goes on, to clear what an earlier one left in the shell.
+            assert_eq!(r.status.success(), command == "export", "{text}");
+            assert!(text.contains("aas switch first"), "{text}");
+            assert!(!String::from_utf8_lossy(&r.stdout).contains("profiles/"));
+        }
+        assert!(!stored.with_file_name("settings.json").exists());
+        assert_eq!(std::fs::read(&stored).unwrap(), kept);
+    }
+}
+
+/// Codex logins name their workspace, so this needs no network. One person can have two.
+#[test]
+fn a_loaded_codex_account_runs_beside_another_workspace() {
+    let codex = |workspace: &str| {
+        use base64::Engine;
+        let claims = json!({"exp":FAR,"email":"me@home.example"}).to_string();
+        let body = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(claims);
+        let token = format!("e30.{body}.sig");
+        json!({"tokens":{"access_token":token,"id_token":token,"account_id":workspace,
+            "refresh_token":format!("r-{workspace}")}})
+        .to_string()
+    };
+    let f = Fixture::new();
+    f.program(
+        "codex",
+        "echo \"in ${CODEX_HOME:-$HOME/.codex}\"; cat \"${CODEX_HOME:-$HOME/.codex}/auth.json\"",
+    );
+    let native = f.dir.join("home/.codex/auth.json");
+    std::fs::create_dir_all(native.parent().unwrap()).unwrap();
+    std::fs::write(native.with_file_name("config.toml"), "model = \"x\"\n").unwrap();
+    for (workspace, name) in [("a", "first"), ("b", "second")] {
+        std::fs::write(&native, codex(workspace)).unwrap();
+        let r = f.aas(&["load", "codex", name]);
+        assert!(r.status.success(), "{r:?}");
+    }
+    let r = f.aas(&["exec", "first"]);
+    let text = String::from_utf8_lossy(&r.stdout);
+    assert!(
+        text.contains("profiles/codex-first\n") && text.contains("r-a"),
+        "{r:?}"
+    );
+    // It has the settings of the default home.
+    assert!(f.dir.join("aas/profiles/codex-first/config.toml").exists());
+    let r = f.aas(&["exec", "second"]);
+    let text = String::from_utf8_lossy(&r.stdout);
+    assert!(
+        text.contains("home/.codex\n") && text.contains("r-b"),
+        "{r:?}"
+    );
+}

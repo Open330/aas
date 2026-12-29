@@ -164,8 +164,10 @@ ssh -t desktop 'aas import ~/aas-vault.age'
   `aas shim install codex --bin "$(npm prefix -g)/bin/codex"`, or pass another executable path.
   `--bin` requires exactly one provider; launcher symlinks are preserved across upgrades.
 - **`exec <name>`** runs an isolated profile under its own home, including after `aas switch`.
-  A system profile uses the provider's native home. After importing a system profile on another
-  host, use `aas switch <name>` to activate its restored credential before running it.
+  An account stored by `aas load` (a system profile) uses the provider's native home while it is the
+  login there, and its own home once you have switched to another account, so both can run at the
+  same time. If aas cannot tell whose login the native home holds, or there is none, as after an
+  import on another host, it asks for `aas switch <name>` first.
   A provider name such as `aas exec codex` auto-picks by quota. Use `--pick active` to run the
   account listed as active by `aas status`.
 - **`export <name>`** prints the env (`CODEX_HOME=…`, `ZAI_API_KEY=…`, …) to activate a
@@ -223,8 +225,8 @@ within 10 minutes sinks it below the rest. So 40% of a week that resets tomorrow
 The choice and its reason go to stderr (`aas: → codex/work  7d 40% left · resets 1d 0h · pace
 2.80×  (3 candidates, cached 2m)`), and `aas candidates --provider <provider>` previews it. Usage
 comes from the same 10-minute cache as `usage`; if it is not available within 4 seconds, or no
-account has usable quota, the provider's active account runs instead. A system profile is only
-picked while it is the live system credential, and accounts named with `--fallback` are never
+account has usable quota, the provider's active account runs instead. A system profile is not
+picked while its stored login may be out of date, and accounts named with `--fallback` are never
 picked as the primary. The active account is never changed.
 `--pick active` (consumed only for provider targets) restores the active-account behavior.
 

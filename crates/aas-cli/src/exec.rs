@@ -403,13 +403,96 @@ async fn native_credential(provider: &str) -> Option<String> {
     }
 }
 
+/// Where a system profile runs.
+pub(crate) enum SystemRun {
+    /// In the provider's default home, whose login (this one) is the account's.
+    Native(Option<String>),
+    /// Under its own home, as an isolated profile does: the machine is on another account.
+    OwnHome,
+    /// Not at all, and why.
+    Refused(String),
+}
+
+/// Whether the login on this machine is the account's, another account's, or cannot be told.
+///
+/// Only a login that is certainly someone else's leaves the stored copy free to be used. If it can
+/// be this account's own, renewed since by the CLI, the stored one is out of date, and renewing
+/// that could sign the account out everywhere.
+pub(crate) async fn system_run(store: &AccountStore, provider: &str, account: &str) -> SystemRun {
+    let live = native_credential(provider).await;
+    let refused = |signed_in| SystemRun::Refused(not_current_message(provider, account, signed_in));
+    let (Some(stored), Some(adapter)) = (
+        secure_store::get_secret(provider, account),
+        get_adapter(provider),
+    ) else {
+        return refused(live.is_some());
+    };
+    let Some(login) = live.as_deref() else {
+        return refused(false);
+    };
+    if adapter.same_credential(&stored, login) {
+        return SystemRun::Native(live);
+    }
+    if adapter.is_signed_out(login) {
+        return refused(false);
+    }
+    use aas_providers::Relation;
+    match adapter.relation(account, login).await {
+        Relation::OtherPerson | Relation::OtherWorkspace => SystemRun::OwnHome,
+        Relation::Same => refused(true),
+        // Without a network, or once the stored login has expired, the login may still be the very
+        // one stored for another account, with another email.
+        Relation::NotTold | Relation::Unknown => {
+            let accounts = store.list(Some(provider)).unwrap_or_default();
+            let email = |name: &str| {
+                let record = accounts.iter().find(|a| a.name == name)?;
+                record.email.as_ref().map(|email| email.to_lowercase())
+            };
+            let own = email(account);
+            let of_another = accounts.iter().filter(|a| a.name != account).any(|other| {
+                secure_store::get_secret(provider, &other.name)
+                    .is_some_and(|raw| adapter.same_credential(&raw, login))
+                    && matches!((&own, email(&other.name)), (Some(own), Some(other)) if *own != other)
+            });
+            if of_another {
+                SystemRun::OwnHome
+            } else {
+                refused(true)
+            }
+        }
+    }
+}
+
+/// Make an account's own home ready to run its agent in.
+pub(crate) fn prepare_profile_home(account: &aas_core::AccountRecord) -> PathBuf {
+    let provider = normalize_provider_key(&account.provider);
+    let home = profile_home(&account.provider, &account.name);
+    ensure_700(&home);
+    seed_agent_home(&provider, &home);
+    share::link_shared_state(&account.provider, &home, false, account.share.as_deref());
+    // After the symlinks exist: a shared Codex config.toml is trusted per config *path*,
+    // so a fresh (or renamed) profile would re-prompt "Hooks need review" without this.
+    seed_codex_hook_trust(&provider, &home);
+    if cfg!(windows) {
+        // A hard-linked file is another file once it has been replaced, as by the line
+        // above or by the session: join the two again now, and when the session ends.
+        share::link_shared_state(&account.provider, &home, false, account.share.as_deref());
+    }
+    // Codex resolves its package root from CODEX_HOME, so `codex update` run inside a
+    // session would install into this profile alone and repoint the shared launcher at it.
+    share::link_codex_package_root(&provider, &home);
+    // An agy profile is the agent's whole home directory, so it has to carry the user's.
+    share::link_home_overlay(&account.provider, &home);
+    home
+}
+
 /// Is this account's credential the one the provider's native store already holds?
 ///
 /// Only the native store counts. `aas exec` injects `CLAUDE_CODE_OAUTH_TOKEN` itself, so a shell
 /// opened inside one aas-launched agent carries the very token the next launch is about to
 /// compare against — and the account would look like the system profile purely because it was
 /// launched once already, losing its own home.
-async fn is_current_system_profile(provider: &str, name: &str) -> bool {
+pub(crate) async fn is_current_system_profile(provider: &str, name: &str) -> bool {
     let stored = secure_store::get_secret(provider, name);
     let live = native_credential(provider).await;
     matches!((stored, live), (Some(s), Some(l)) if same_credential(provider, &s, &l))
@@ -544,9 +627,12 @@ async fn auto_pick(
         if account.hidden {
             continue;
         }
-        // A system profile only runs while it is the live system credential.
+        // One whose stored login may be out of date does not run.
         if account.profile_type == Some(ProfileType::System)
-            && !is_current_system_profile(&account.provider, &account.name).await
+            && matches!(
+                system_run(store, &account.provider, &account.name).await,
+                SystemRun::Refused(_)
+            )
         {
             continue;
         }
@@ -718,26 +804,25 @@ pub async fn cmd_exec(store: &AccountStore, name: &str, rest: &[String]) -> anyh
             Some(ProfileType::Isolated) => false,
             None => is_current_system_profile(&profile_provider, &account_name).await,
         };
-        if system_profile {
-            let Some(stored) = secret.as_deref() else {
-                anyhow::bail!("No stored credential for {profile_provider}/{account_name}");
-            };
-            let live = native_credential(&profile_provider).await;
-            if claude_token.is_none()
-                && !live
-                    .as_deref()
-                    .is_some_and(|live| same_credential(&profile_provider, stored, live))
-            {
-                anyhow::bail!(not_current_message(
-                    &profile_provider,
-                    &account_name,
-                    live.is_some()
-                ));
+        if system_profile && secret.is_none() {
+            anyhow::bail!("No stored credential for {profile_provider}/{account_name}");
+        }
+        let native = if !system_profile {
+            None
+        } else if claude_token.is_some() {
+            Some(native_credential(&profile_provider).await)
+        } else {
+            match system_run(store, &profile_provider, &account_name).await {
+                SystemRun::Native(live) => Some(live),
+                SystemRun::OwnHome => None,
+                SystemRun::Refused(why) => anyhow::bail!(why),
             }
+        };
+        if let Some(live) = native {
             // The native copy of the same login was renewed in place: keep the stored one level
             // with it, so a later `aas switch` does not write the older token back.
             // For Claude they differ only in MCP server logins, which are not the account's.
-            if profile_provider != "claude" && live.as_deref().is_some_and(|live| live != stored) {
+            if profile_provider != "claude" && live.is_some() && live != secret {
                 if let Some(adapter) = get_adapter(&profile_provider) {
                     if let Err(error) = adapter.load_current(&account_name, None).await {
                         eprintln!("aas: could not update the stored {profile_provider} credential: {error}");
@@ -754,25 +839,11 @@ pub async fn cmd_exec(store: &AccountStore, name: &str, rest: &[String]) -> anyh
                 env.insert(spec.home_env.into(), dir);
             }
         } else {
-            let home = profile_home(&profile_provider, &account_name);
-            ensure_700(&home);
+            let home = prepare_profile_home(&acct);
             env.insert(spec.home_env.into(), home.display().to_string());
-            seed_agent_home(&normalize_provider_key(&agent_provider), &home);
-            share::link_shared_state(&profile_provider, &home, false, acct.share.as_deref());
-            // After the symlinks exist: a shared Codex config.toml is trusted per config *path*,
-            // so a fresh (or renamed) profile would re-prompt "Hooks need review" without this.
-            seed_codex_hook_trust(&normalize_provider_key(&agent_provider), &home);
             if cfg!(windows) {
-                // A hard-linked file is another file once it has been replaced, as by the line
-                // above or by the session: join the two again now, and when the session ends.
-                share::link_shared_state(&profile_provider, &home, false, acct.share.as_deref());
-                profile_dir = Some(home.clone());
+                profile_dir = Some(home);
             }
-            // Codex resolves its package root from CODEX_HOME, so `codex update` run inside a
-            // session would install into this profile alone and repoint the shared launcher at it.
-            share::link_codex_package_root(&normalize_provider_key(&agent_provider), &home);
-            // An agy profile is the agent's whole home directory, so it has to carry the user's.
-            share::link_home_overlay(&profile_provider, &home);
         }
         if spec.home_env == platform::AGY_HOME_ENV {
             // Whatever agy starts sees the profile as `$HOME`; this names the user's own.

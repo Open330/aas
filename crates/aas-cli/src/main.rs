@@ -349,7 +349,7 @@ async fn main() {
                 .await
             }
         }
-        Command::Status { provider } => cmd_status(&store, provider.as_deref()),
+        Command::Status { provider } => cmd_status(&store, provider.as_deref()).await,
         Command::Export {
             name,
             account,
@@ -357,7 +357,7 @@ async fn main() {
             vault,
             shell,
             out,
-        } => export::run(&store, name, account, all, vault, shell, out),
+        } => export::run(&store, name, account, all, vault, shell, out).await,
         Command::Import { file } => cmd_import(&file),
         Command::Migrate { finish, force } => cmd_migrate(finish, force),
         Command::Load {
@@ -834,18 +834,25 @@ fn cmd_active(store: &AccountStore, provider: &str) -> anyhow::Result<()> {
     }
 }
 
-fn cmd_status(store: &AccountStore, provider: Option<&str>) -> anyhow::Result<()> {
+async fn cmd_status(store: &AccountStore, provider: Option<&str>) -> anyhow::Result<()> {
     let provs: Vec<String> = match provider {
         Some(p) => vec![normalize_provider_key(p)],
         None => all_providers().iter().map(|p| p.id().to_string()).collect(),
     };
-    let rows: Vec<(String, Option<String>)> = provs
-        .into_iter()
-        .map(|provider| {
-            let active = store.get_active(&provider)?;
-            Ok((provider, active))
-        })
-        .collect::<Result<_, aas_core::store::StoreError>>()?;
+    let mut rows: Vec<(String, Option<String>)> = Vec::new();
+    for provider in provs {
+        let mut active = store.get_active(&provider)?;
+        if active.is_none() {
+            // Nothing was switched to yet: the CLI uses the login it had, which `aas load` stored.
+            for account in store.list(Some(&provider))? {
+                if exec::is_current_system_profile(&provider, &account.name).await {
+                    active = Some(format!("{} (current in system)", account.name));
+                    break;
+                }
+            }
+        }
+        rows.push((provider, active));
+    }
     render::render_status_table(&rows);
     Ok(())
 }
@@ -1652,7 +1659,8 @@ fn cmd_sharing(store: &AccountStore, name: &str, share: &ShareArgs) -> anyhow::R
     }
     if acct.profile_type == Some(ProfileType::System) {
         anyhow::bail!(
-            "Sharing is not available for a system profile ({}/{name}).",
+            "{0}/{name} was stored by `aas load` and always shares everything with {0}'s own home. For \
+             an account that keeps to itself, sign in under a new name: aas login {0} <name> --isolated",
             acct.provider
         );
     }
