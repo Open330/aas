@@ -220,8 +220,9 @@ If that is not right for an account, say whose it is:
 ```bash
 aas owner work company          # and the same for each other account of it
 aas owner client acme
-aas email ci me@company.example # or note the email that a token does not tell
 ```
+
+Or note the email that a token does not tell: `aas email <account> <address>`.
 
 `aas owner --together` lets emails say nothing, so that aas picks among all accounts that you gave no owner;
 `aas owner --by-email` keeps them apart again. Without a default account (`aas switch`, or the login the CLI has now)
