@@ -114,7 +114,7 @@ fn ask_apart(
         );
     }
     crate::exec::carry::forget_typed();
-    match ui::choose("Enter alone keeps them as they are now.", 2, 2)? {
+    match ui::choose("Enter alone keeps them as they are now.", 2, Some((1, 2)))? {
         Some(1) => crate::here::set_together(store, true),
         Some(2) => {
             store.set_together(false)?;

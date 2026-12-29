@@ -845,6 +845,12 @@ pub async fn offer(
             eprintln!(
                 "     That opens it in the terminal. For an answer only, as before, add:  -p <prompt>"
             );
+            // A script cannot be asked; it can name the next account beforehand.
+            eprintln!(
+                "     For a script that goes on by itself:  aas exec {} --fallback {} -- <arguments>",
+                shell_arg(&from.name),
+                shell_arg(&to.name)
+            );
         }
         return Ok(None);
     }
@@ -1143,7 +1149,7 @@ async fn which(
         );
     }
     let question = format!("     Enter alone starts on {}.", from.name);
-    match answer_to(move || crate::ui::choose(&question, 3, 0)).await? {
+    match answer_to(move || crate::ui::choose(&question, 3, None)).await? {
         Some(1) => Ok(Some(to)),
         Some(2) => {
             store.set_together(true)?;
