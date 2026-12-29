@@ -769,14 +769,12 @@ async fn yes(question: String, default: bool) -> anyhow::Result<bool> {
     }
 }
 
-/// Before the agent starts on an account that has nothing left: the next one, if the person takes
-/// it. Nothing is said if there is nobody to ask or no other account.
-pub async fn offer_at_start(
+/// Whether a person can be asked to start on another account than this one.
+pub fn can_ask_at_start(
     store: &AccountStore,
     from: &AccountRecord,
-    window: &str,
     rest: &[String],
-) -> anyhow::Result<Option<AccountRecord>> {
+) -> anyhow::Result<bool> {
     let provider = &from.provider;
     let can_ask = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
     // The first word may name another agent to run on this account.
@@ -790,15 +788,39 @@ pub async fn offer_at_start(
         agents.remove(end);
     }
     let fallback = |word: &String| word == "--fallback" || word.starts_with("--fallback=");
-    if !can_ask
-        || !opens_a_conversation(&agent, &agents)
-        || rest.iter().take_while(|word| *word != "--").any(fallback)
+    Ok(can_ask
+        && opens_a_conversation(&agent, &agents)
+        && !rest.iter().take_while(|word| *word != "--").any(fallback)
         // What it was asked to open would not be there.
-        || !shares_conversations(from)
-        || store.list(Some(provider))?.len() < 2
-    {
+        && shares_conversations(from)
+        && store.list(Some(provider))?.len() > 1)
+}
+
+/// Which account has quota left where none of the same owner has, for a run that asks nothing.
+pub async fn say_others(store: &AccountStore, from: &AccountRecord) {
+    if let Ok(Some(next)) = next(store, from).await {
+        if next.crosses {
+            say_crossing(&next, from);
+            eprintln!(
+                "     To use it:  aas exec {}",
+                shell_arg(&next.account.name)
+            );
+        }
+    }
+}
+
+/// Before the agent starts on an account that has nothing left: the next one, if the person takes
+/// it. Nothing is said if there is nobody to ask or no other account.
+pub async fn offer_at_start(
+    store: &AccountStore,
+    from: &AccountRecord,
+    window: &str,
+    rest: &[String],
+) -> anyhow::Result<Option<AccountRecord>> {
+    if !can_ask_at_start(store, from, rest)? {
         return Ok(None);
     }
+    let provider = &from.provider;
     if let Ok(mut spent) = SPENT.lock() {
         spent.push(from.name.clone());
     }

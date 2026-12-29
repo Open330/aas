@@ -264,6 +264,8 @@ the default; where aas cannot tell whose that is, it starts nothing and asks you
 - `aas exec claude` picks among the accounts of the same owner as your default account (`aas switch`). To pick
   among all of them: `aas exec claude --anyway`. An account that you name runs, unless the folder is
   kept to other accounts.
+- If none of them has quota left, aas asks before it starts whether to use another owner's account, or without
+  a terminal names the one that has some.
 - At the usage limit the next account of the same owner is offered. If there is none with quota left, aas names
   the best other one and whose it is, and moves the conversation only after a `y`; Enter alone means no.
 - In a folder kept to its accounts the folder decides which are picked. `aas here acme` names all accounts that

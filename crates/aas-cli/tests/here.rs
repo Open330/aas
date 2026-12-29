@@ -511,6 +511,16 @@ fn before_the_first_switch_the_owner_is_the_one_of_the_login_in_use() {
     std::fs::write(native.join(".credentials.json"), renewed).unwrap();
     let said = f.ok("home", &["candidates", "claude"]);
     assert_eq!(said.matches("other_owner").count(), 3, "{said}");
+    // An account that is signed out says nothing about the login in use.
+    let signed_out = f.dir.join("aas/profiles/claude-spare/.credentials.json");
+    assert!(signed_out.is_file());
+    std::fs::write(&signed_out, r#"{"mcpOAuth":{}}"#).unwrap();
+    let said = f.ok("home", &["candidates", "claude"]);
+    assert_eq!(said.matches("other_owner").count(), 3, "{said}");
+    let renewed = login.to_string().replace("native", "renewed");
+    std::fs::write(native.join(".credentials.json"), renewed).unwrap();
+    let said = f.refused("home", &["exec", "claude"]);
+    assert!(said.contains("cannot tell"), "{said}");
     // It is in a Keychain that cannot be read, which is not the same as signed out.
     if cfg!(target_os = "macos") {
         std::fs::remove_file(native.join(".credentials.json")).unwrap();
@@ -702,4 +712,11 @@ fn a_fallback_of_the_only_owner_account_says_what_to_name() {
     f.ok("home", &["owner", "home", "me"]);
     let said = f.refused("home", &["exec", "claude", "--fallback", "home"]);
     assert!(said.contains("of me is left to start with"), "{said}");
+}
+
+#[test]
+fn an_owner_before_its_account_is_told_the_order() {
+    let f = Fixture::new();
+    let said = f.refused("home", &["owner", "acme", "client"]);
+    assert!(said.contains("aas owner client acme"), "{said}");
 }

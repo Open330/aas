@@ -673,3 +673,39 @@ fn an_account_that_is_gone_when_the_agent_ends_stops_nothing_without_owners() {
         "{said}"
     );
 }
+
+#[test]
+fn with_nothing_left_of_an_owner_another_one_is_named_before_the_start() {
+    let f = Fixture::new();
+    std::fs::write(f.dir.join("spent"), "").unwrap();
+    f.run("project", &["switch", "work"]);
+    f.run("project", &["owner", "work", "company"]);
+    f.run("project", &["hide", "tight"]);
+    let start = |args: &[&str]| f.command("project", args);
+    let question = "Start on home without an owner instead? [y/N]";
+    let (_, said) = f.answered(start(&["exec", "claude"]), &["y\n"]);
+    assert!(said.contains(question), "{said}");
+    assert!(
+        said.contains("ran home") && !said.contains("ran work"),
+        "{said}"
+    );
+    let (_, said) = f.answered(start(&["exec", "claude"]), &["\n", "\n"]);
+    assert!(
+        said.contains("ran work") && !said.contains("ran home"),
+        "{said}"
+    );
+    // Nobody to ask: it is said before the run, which stays with the owner.
+    let (_, said) = f.run("project", &["exec", "claude", "-p", "hello"]);
+    assert!(said.contains("ran work"), "{said}");
+    assert!(said.contains("To use it:  aas exec home"), "{said}");
+    // The same where several of the owner have nothing left.
+    f.run("project", &["owner", "tight", "company"]);
+    let (_, said) = f.answered(start(&["exec", "claude"]), &["y\n"]);
+    assert!(said.contains(question), "{said}");
+    // Not for all of them.
+    let (_, said) = f.run("project", &["exec", "claude", "--anyway"]);
+    assert!(
+        said.contains("ran home") && !said.contains("To use it"),
+        "{said}"
+    );
+}

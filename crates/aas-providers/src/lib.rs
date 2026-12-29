@@ -249,7 +249,9 @@ impl Provider {
     /// Whether there may be a login that cannot be read, as in a locked Keychain. `native_credential`
     /// then says that there is none.
     pub fn native_login_is_unreadable(&self) -> bool {
-        matches!(self, Provider::Claude) && claude::native_credentials().is_err()
+        matches!(self, Provider::Claude)
+            && claude::native_credentials().is_err()
+            && claude::native_credential().is_none()
     }
 
     /// Whether a stored credential and the native store's hold the same login. agy renews its

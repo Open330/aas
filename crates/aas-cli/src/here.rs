@@ -520,6 +520,14 @@ pub fn owner(
         }
         return Ok(());
     };
+    if let Some(second) = owner.filter(|_| matches!(store.get_by_name(word), Ok(None))) {
+        anyhow::ensure!(
+            store.get_by_name(second)?.is_none(),
+            "The account comes first: aas owner {} {}",
+            shell_arg(second),
+            shell_arg(word)
+        );
+    }
     let account = accounts(store, &[word.to_string()], "aas owner")?.remove(0);
     let id = format!("{}/{}", account.provider, account.name);
     if clear {

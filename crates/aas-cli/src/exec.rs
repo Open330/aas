@@ -521,8 +521,9 @@ pub(crate) async fn is_signed_in_as(provider: &str, name: &str) -> bool {
     let Some((live, adapter)) = live.zip(get_adapter(provider)) else {
         return false;
     };
-    // Without a stored login there is nothing to compare with.
-    if adapter.is_signed_out(&live) || secure_store::get_secret(provider, name).is_none() {
+    // An account without a login is taken for the same by `relation`, as it loses nothing.
+    let stored = secure_store::get_secret(provider, name);
+    if adapter.is_signed_out(&live) || stored.is_none_or(|stored| adapter.is_signed_out(&stored)) {
         return false;
     }
     let relation = tokio::time::timeout(PICK_TIMEOUT, adapter.relation(name, &live));
@@ -658,7 +659,8 @@ async fn resolve_exec_target(
             .unwrap_or_default();
         let place = place_of(store, &provider, anyway)?;
         if let Some(account) = pick_in_place(store, &provider, &fallback, &place, anyway).await? {
-            return Ok((account, rest));
+            let other = of_another_owner(store, &place, &account, &rest).await?;
+            return Ok((other.unwrap_or(account), rest));
         }
         if let Some(active) = store.get_active(&provider)? {
             anyhow::ensure!(
@@ -694,6 +696,12 @@ async fn resolve_exec_target(
         };
         eprintln!("aas: → {provider}/{}  the active one{hidden}", account.name);
     }
+    if mode == PickMode::Auto && !anyway {
+        let place = place_of(store, &provider, anyway)?;
+        if let Some(other) = of_another_owner(store, &place, &account, &rest).await? {
+            return Ok((other, rest));
+        }
+    }
     Ok((account, rest))
 }
 
@@ -706,18 +714,8 @@ async fn say_nearly_out(
     account: &aas_core::AccountRecord,
     rest: &[String],
 ) -> anyhow::Result<Option<aas_core::AccountRecord>> {
-    const HOUR_MS: i64 = 3_600_000;
     let provider = &account.provider;
-    let now = crate::candidates::now_ms();
-    let entry = aas_core::usage_cache::get(&format!("{provider}/{}", account.name))
-        .filter(|entry| entry.is_fresh(now, HOUR_MS));
-    let Some((label, left)) = entry.and_then(|entry| {
-        let left = |m: &aas_core::usage::Meter| aas_core::pick::effective_remaining(m, now);
-        let meters = entry.usage.meters.iter();
-        let measured = meters.filter(|meter| meter.used_pct.is_finite());
-        let least = measured.min_by(|a, b| left(a).total_cmp(&left(b)))?;
-        Some((least.label.clone(), left(least)))
-    }) else {
+    let Some((label, left)) = least_left(account) else {
         return Ok(None);
     };
     if left <= 0.0 && !carry::is_next() {
@@ -732,6 +730,42 @@ async fn say_nearly_out(
         );
     }
     Ok(None)
+}
+
+/// The window that an account has least left of, from a reading of the last hour.
+fn least_left(account: &aas_core::AccountRecord) -> Option<(String, f64)> {
+    const HOUR_MS: i64 = 3_600_000;
+    let now = crate::candidates::now_ms();
+    let entry = aas_core::usage_cache::get(&format!("{}/{}", account.provider, account.name))
+        .filter(|entry| entry.is_fresh(now, HOUR_MS))?;
+    let left = |m: &aas_core::usage::Meter| aas_core::pick::effective_remaining(m, now);
+    let meters = entry.usage.meters.iter();
+    let measured = meters.filter(|meter| meter.used_pct.is_finite());
+    let least = measured.min_by(|a, b| left(a).total_cmp(&left(b)))?;
+    Some((least.label.clone(), left(least)))
+}
+
+/// `account` was picked although it has nothing left, as the others are someone else's: a person is
+/// asked before it starts, and otherwise told which one has quota.
+async fn of_another_owner(
+    store: &AccountStore,
+    place: &crate::here::Place,
+    account: &aas_core::AccountRecord,
+    rest: &[String],
+) -> anyhow::Result<Option<aas_core::AccountRecord>> {
+    if !place.leaves_out_owners() || carry::is_next() {
+        return Ok(None);
+    }
+    match least_left(account) {
+        Some((label, left)) if left <= 0.0 => {
+            if carry::can_ask_at_start(store, account, rest)? {
+                return carry::offer_at_start(store, account, &label, rest).await;
+            }
+            carry::say_others(store, account).await;
+            Ok(None)
+        }
+        _ => Ok(None),
+    }
 }
 
 /// What `aas here` says about the current folder; nothing with `--anyway`.
