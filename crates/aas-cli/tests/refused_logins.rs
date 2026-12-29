@@ -1402,7 +1402,7 @@ fn a_name_after_a_provider_never_runs_another_account() {
         ),
         ("exec claude", "ran claude in claude-"),
         ("exec claude -- work", "with [work]"),
-        ("exec claude --pick active -- work", "with [work]"),
+        ("exec codex --pick active -- work", "with [work]"),
         ("exec claude -p work", "with [-p work]"),
         ("exec claude --model work", "with [--model work]"),
         ("exec claude mcp list", "with [mcp list]"),
@@ -1415,7 +1415,9 @@ fn a_name_after_a_provider_never_runs_another_account() {
         ("exec codex review", "with [review]"),
     ] {
         if line.contains("--pick active") {
-            assert!(run("switch claude home").0);
+            // On macOS a Claude switch needs a Keychain that takes the login.
+            let (ok, text) = run("switch codex home.codex");
+            assert!(ok, "{text}");
         }
         let (ok, text) = run(line);
         assert!(ok && text.contains(ran), "{line}: {text}");
