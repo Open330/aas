@@ -956,19 +956,21 @@ async fn auto_pick(
     let mut turn = None;
     let mut can_start = HashMap::new();
     if spread {
-        // This may ask the network, so before the turn that others wait for.
+        // This may ask the network, so before the turn that others wait for. What takes too long is
+        // not known, and asked again below.
         let checks = ranked.iter().filter(|c| c.eligible).map(|candidate| async {
             let account = store.get(&candidate.provider, &candidate.name);
             let starts = match account {
                 Ok(Some(account)) => {
                     let check = tokio::time::timeout(PICK_TIMEOUT, can_run(store, &account));
-                    check.await.unwrap_or(false)
+                    check.await.ok()?
                 }
                 _ => false,
             };
-            (candidate.name.clone(), starts)
+            Some((candidate.name.clone(), starts))
         });
-        can_start.extend(futures_util::future::join_all(checks).await);
+        let checks = futures_util::future::join_all(checks).await;
+        can_start.extend(checks.into_iter().flatten());
         // One at a time from the count until this one is counted too, or all that start at the same
         // moment would take the same account.
         let limit = std::time::Duration::from_secs(5);
@@ -995,7 +997,11 @@ async fn auto_pick(
         }
         let starts = match can_start.get(&account.name) {
             Some(starts) => *starts,
-            None => can_run(store, &account).await,
+            None => {
+                // Nobody waits for this.
+                drop(turn.take());
+                can_run(store, &account).await
+            }
         };
         if !starts {
             continue;

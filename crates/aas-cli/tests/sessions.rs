@@ -217,7 +217,7 @@ fn slow_server() -> String {
                         _ => return,
                     }
                 }
-                std::thread::sleep(Duration::from_millis(1200));
+                std::thread::sleep(Duration::from_millis(700));
                 let request = String::from_utf8_lossy(&request).to_lowercase();
                 let who = ["work", "home", "low"];
                 let who = who
@@ -254,10 +254,11 @@ fn a_slow_network_does_not_keep_them_from_being_shared_out() {
             .stderr(Stdio::piped());
         command.spawn().unwrap()
     };
-    let started: Vec<Child> = (0..5).map(start).collect();
-    let open = f.wait_for(5);
+    let started: Vec<Child> = (0..8).map(start).collect();
+    let open = f.wait_for(8);
     let said = f.close(started);
-    assert_eq!(open, ["home", "home", "work", "work", "work"], "{said:?}");
+    let on = |name: &str| open.iter().filter(|account| *account == name).count();
+    assert_eq!((on("home"), on("work")), (3, 5), "{said:?}");
 }
 
 #[test]
