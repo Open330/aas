@@ -127,7 +127,7 @@ aas exec codex --pick active               # …or runs its active account
 
 # Keep a project to its accounts: nothing below this folder starts on another one
 cd ~/work/client
-aas here client client.codex
+aas here client client.codex --setup      # --setup, once: plain claude and codex keep to it too
 aas exec claude                            # the best-paced of the folder's accounts
 
 # Cross-provider: run Claude's UI on the codex backend (via the local proxy)
@@ -199,9 +199,10 @@ aas here client --shared personal     # `client` for this folder only, `personal
 From then on, in that folder and everything below it:
 
 - `aas exec claude` picks by quota among the folder's Claude accounts, and says for which folder.
-- Plain `claude` and `codex` do the same. `aas here` puts their wrappers in place (see `shim install`
-  above) and, if the wrappers are not first on your `PATH` yet, prints the one line to add to your shell's
-  startup file. Until then only `aas exec` keeps to the rule, and `aas here` says so.
+- Plain `claude` and `codex` do the same once `aas here --setup` has run, a single time for all folders. It
+  adds one line to your shell's startup file, which puts aas's wrappers (see `shim install` above) first on
+  `PATH` in new terminals. In a terminal `aas here <account>` offers to do it. Until then only `aas exec`
+  keeps to the rule, and `aas here` says so.
 - Naming another account (`aas exec home`) starts nothing. `aas exec home --anyway` runs it once.
 - If the folder's accounts have no quota left, one of them is started all the same, never another.
 
@@ -306,7 +307,7 @@ request is blocked. Start with `--fallback` to handle that case at the proxy lay
 | `switch <provider> <name>` or `switch <account>` (alias `s`) | Make a stored account the active credential. The login it replaces is first saved to its own account if that holds an older copy; if aas cannot tell whose it is, nothing is switched. The one-argument form resolves a globally unique stored account name. |
 | `exec <name> [target] [args…]` (alias `e`) | Run the native CLI under a profile. `<name>` is a stored account, or a provider to auto-pick from (`aas exec codex`; `--pick active` runs its active account instead). If `target` ≠ the profile's provider, requests route through the local **aas proxy** (cross-provider). `-b` full-access bypass; cross-run share flags `-s/-i/--share/--isolate/--keep-context`; `--` passes the rest to the agent. |
 | `export [name]` or `export <provider> <name>` `--all`, `--vault`, `-o <file>`, `--shell posix\|fish\|powershell` | Print shell env to use a profile in the current shell (`eval "$(aas export <name>)"`), or `--all` for a portable bundle of **every account + credential**. `--vault` encrypts it with an age/scrypt passphrase. |
-| `here [account…]` `--shared <account>`, `--clear`, `--list` | Show or set the accounts that this folder and everything below it may use ([Accounts of a folder](#accounts-of-a-folder)). |
+| `here [account…]` `--shared <account>`, `--setup`, `--clear`, `--list` | Show or set the accounts that this folder and everything below it may use ([Accounts of a folder](#accounts-of-a-folder)). |
 | `sharing <name>` *share flags* | Show or change which state (sessions/skills/agents/hooks/settings) an isolated profile shares from the provider's home. |
 | `rename <from> <to>` | Rename an account, moving its profile home + markers. Codex rollout index paths follow the move; close its sessions and daemon first. |
 | `remove [provider] <name>` (alias `rm`) | Remove a stored account. The agent's own CLI stays signed in if it was using that account; the command then says how to give that login up. |

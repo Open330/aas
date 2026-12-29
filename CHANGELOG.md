@@ -8,8 +8,8 @@ All notable user-facing changes are recorded here. The format follows
 ### Added
 
 - `aas here <account>...` keeps a folder, and everything below it, to the accounts named. `aas exec <provider>`
-  and plain `claude` and `codex` then pick only among them, and another account does not start there without
-  `--anyway`. An account given to a folder is not picked elsewhere, unless named with `--shared`. `aas here`
+  then picks only among them, and another account does not start there without `--anyway`. Plain `claude` and
+  `codex` do the same after `aas here --setup`, which adds one line to the shell's startup file. An account given to a folder is not picked elsewhere, unless named with `--shared`. `aas here`
   shows the rule, `--list` every folder, `--clear` removes it.
 - `aas candidates` has the reasons `not_for_this_folder` and `kept_for_another_folder`, and `aas list` shows
   the folder an account is kept for.

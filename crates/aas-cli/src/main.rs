@@ -251,6 +251,10 @@ enum Command {
         /// Show every folder that has accounts of its own.
         #[arg(long, conflicts_with_all = ["accounts", "shared"])]
         list: bool,
+        /// Make plain `claude` and `codex` keep to the folders too: add aas's wrappers to PATH in your
+        /// shell's startup file. Needed once.
+        #[arg(long, conflicts_with_all = ["clear", "list"])]
+        setup: bool,
     },
     /// Let a hidden account be picked automatically again.
     Unhide {
@@ -427,7 +431,8 @@ async fn main() {
             shared,
             clear,
             list,
-        } => here::run(&store, &accounts, &shared, clear, list),
+            setup,
+        } => here::run(&store, &accounts, &shared, clear, list, setup),
         Command::Unhide { args } => cmd_set_hidden(&store, &args, false),
         Command::Refresh {
             provider,

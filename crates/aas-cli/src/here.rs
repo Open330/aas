@@ -408,8 +408,9 @@ fn print_rule(store: &AccountStore, rules: &Rules, dir: &Path) -> anyhow::Result
     Ok(limited)
 }
 
-/// Whether the bare CLIs keep to the rule, and what is missing if not.
-fn print_bare(limited: &[String]) {
+/// Whether the bare CLIs keep to the rule, and what is missing if not. `setup` or a yes in the
+/// terminal adds it to the shell's startup file.
+fn print_bare(limited: &[String], setup: bool, may_ask: bool) -> anyhow::Result<()> {
     let bins: Vec<&str> = limited
         .iter()
         .filter(|provider| crate::shim::SHIMMABLE.contains(&provider.as_str()))
@@ -417,37 +418,68 @@ fn print_bare(limited: &[String]) {
         .collect();
     let (follow, miss): (Vec<&str>, Vec<&str>) =
         bins.iter().partition(|bin| crate::shim::follows(bin));
-    let quoted = |bins: &[&str]| {
-        let bins: Vec<_> = bins.iter().map(|bin| format!("`{bin}`")).collect();
+    let quoted = |bins: &[&str], before: &str| {
+        let bins: Vec<_> = bins.iter().map(|b| format!("`{before}{b}`")).collect();
         bins.join(" and ")
     };
+    let verb = |bins: &[&str], one, more| if bins.len() == 1 { one } else { more };
     if !follow.is_empty() {
         ui::success(format!(
             "plain {} {} to this as well",
-            quoted(&follow),
-            if follow.len() == 1 { "keeps" } else { "keep" }
+            quoted(&follow, ""),
+            verb(&follow, "keeps", "keep")
         ));
     }
     if miss.is_empty() {
-        return;
+        return Ok(());
     }
-    ui::warn(format!(
-        "plain {} {} not keep to this yet, only `aas exec {}` does",
-        quoted(&miss),
-        if miss.len() == 1 { "does" } else { "do" },
-        miss[0]
-    ));
     let there = miss
         .iter()
         .all(|bin| crate::shim::shim_dir().join(bin).is_file());
-    if cfg!(windows) || !there {
-        return;
-    }
     let (file, line) = crate::shim::path_line();
-    ui::hint(format!(
-        "add this as the last line of {file}, then open a new terminal:"
+    let at = shown(&file);
+    let possible = there && !cfg!(windows);
+    let mut added = crate::shim::has_line(&file, &line);
+    if possible && !added && (setup || (may_ask && agreed(&quoted(&miss, ""), &at)?)) {
+        crate::shim::add_line(&file, &line)
+            .map_err(|error| anyhow::anyhow!("could not add the line to {at}: {error}"))?;
+        added = true;
+    }
+    if possible && added {
+        ui::success(format!(
+            "plain {} {} to this as well in every new terminal ({at} puts aas first on PATH)",
+            quoted(&miss, ""),
+            verb(&miss, "keeps", "keep")
+        ));
+        ui::hint(format!("in this one, first run:  {line}"));
+        return Ok(());
+    }
+    ui::warn(format!(
+        "plain {} {} not keep to this yet, only {} {}",
+        quoted(&miss, ""),
+        verb(&miss, "does", "do"),
+        quoted(&miss, "aas exec "),
+        verb(&miss, "does", "do")
     ));
-    println!("  {line}");
+    if possible {
+        ui::hint(format!(
+            "set that up, once for all folders:  aas here --setup   (adds a line to {at})"
+        ));
+    }
+    Ok(())
+}
+
+/// Ask before a startup file is changed; nobody to ask is a no.
+fn agreed(bins: &str, file: &str) -> anyhow::Result<bool> {
+    use std::io::{IsTerminal, Write};
+    if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
+        return Ok(false);
+    }
+    print!("Let plain {bins} keep to this too? It adds one line to {file}. [y/N] ");
+    std::io::stdout().flush()?;
+    let mut answer = String::new();
+    std::io::stdin().read_line(&mut answer)?;
+    Ok(matches!(answer.trim().to_lowercase().as_str(), "y" | "yes"))
 }
 
 pub fn run(
@@ -456,6 +488,7 @@ pub fn run(
     shared: &[String],
     clear: bool,
     list: bool,
+    setup: bool,
 ) -> anyhow::Result<()> {
     if list {
         let rules = Rules::load()?;
@@ -514,6 +547,22 @@ pub fn run(
         let any = aas_providers::all_providers()
             .iter()
             .any(|provider| rules.nearest(&dir, provider.id()).is_some());
+        if setup {
+            // For every folder: the providers that any of them limits.
+            let mut all: Vec<String> = Vec::new();
+            for entry in rules.folders.iter().flat_map(|folder| &folder.accounts) {
+                if !all.contains(&entry.provider) {
+                    all.push(entry.provider.clone());
+                }
+            }
+            anyhow::ensure!(
+                !all.is_empty(),
+                "No folder has accounts of its own yet. In a project folder: aas here <account> --setup"
+            );
+            all.iter()
+                .for_each(|provider| crate::shim::ensure(provider));
+            return print_bare(&all, true, false);
+        }
         if !any {
             println!("{}: any account may be used here.", shown(&dir));
             ui::hint("keep it to some:         aas here <account>...");
@@ -522,7 +571,7 @@ pub fn run(
         }
         println!("{} uses only:", shown(&dir));
         let limited = print_rule(store, &rules, &dir)?;
-        print_bare(&limited);
+        print_bare(&limited, false, false)?;
         ui::hint("change: aas here <account>...   remove: aas here --clear   all folders: aas here --list");
         return Ok(());
     }
@@ -570,8 +619,7 @@ pub fn run(
     for provider in &limited {
         crate::shim::ensure(provider);
     }
-    print_bare(&limited);
-    Ok(())
+    print_bare(&limited, setup, true)
 }
 
 #[cfg(test)]

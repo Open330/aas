@@ -197,7 +197,16 @@ fn the_plain_command_keeps_to_the_folder() {
     let f = Fixture::new();
     // No account is active yet, which must not let the bare CLI run past the rule.
     let said = f.ok("home/client", &["here", "client", "client.codex"]);
-    assert!(said.contains("export PATH="), "{said}");
+    assert!(said.contains("aas here --setup"), "{said}");
+    let rc = f.dir.join("home/.zshrc");
+    assert!(!rc.exists(), "changed without having been asked to");
+    std::fs::write(&rc, "alias ll='ls -l'").unwrap();
+    for _ in 0..2 {
+        f.ok("home/mine", &["here", "--setup"]);
+    }
+    let startup = std::fs::read_to_string(&rc).unwrap();
+    assert!(startup.starts_with("alias ll='ls -l'\n"), "{startup}");
+    assert_eq!(startup.matches("export PATH=").count(), 1, "{startup}");
     let ran = text(&f.plain("claude", "home/client/api"));
     assert!(ran.contains("ran client\n"), "{ran}");
     f.ok("home", &["switch", "home"]);

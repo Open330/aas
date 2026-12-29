@@ -380,21 +380,57 @@ pub(crate) fn follows(bin: &str) -> bool {
 }
 
 /// The shell's startup file and the line that puts the shims first in it.
-pub(crate) fn path_line() -> (&'static str, String) {
+pub(crate) fn path_line() -> (PathBuf, String) {
     let dir = shim_dir();
+    let home = aas_core::platform::home_dir();
     let shell = std::env::var("SHELL").unwrap_or_default();
     if shell.ends_with("fish") {
         let line = format!("fish_add_path --path --move {}", sh_quote(&dir));
-        return ("~/.config/fish/config.fish", line);
+        let config = std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty());
+        let config = config.map_or_else(|| home.join(".config"), PathBuf::from);
+        return (config.join("fish/config.fish"), line);
     }
     let file = if shell.ends_with("zsh") {
-        "~/.zshrc"
+        let own = std::env::var_os("ZDOTDIR").filter(|v| !v.is_empty());
+        own.map_or(home, PathBuf::from).join(".zshrc")
     } else if cfg!(target_os = "macos") {
-        "~/.bash_profile"
+        home.join(".bash_profile")
     } else {
-        "~/.bashrc"
+        home.join(".bashrc")
     };
     (file, format!("export PATH=\"{}:$PATH\"", dir.display()))
+}
+
+pub(crate) fn has_line(file: &Path, line: &str) -> bool {
+    std::fs::read_to_string(file).is_ok_and(|text| text.lines().any(|l| l.trim() == line))
+}
+
+/// Append the line to the startup file, leaving what is there as it is.
+pub(crate) fn add_line(file: &Path, line: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    if let Some(parent) = file.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let before = match std::fs::read(file) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(error) => return Err(error),
+    };
+    let gap = if before.is_empty() || before.ends_with(b"\n") {
+        ""
+    } else {
+        "\n"
+    };
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(file)?
+        .write_all(
+            format!(
+                "{gap}# aas: plain claude and codex follow `aas switch` and `aas here`\n{line}\n"
+            )
+            .as_bytes(),
+        )
 }
 
 pub fn uninstall(providers: &[String]) -> anyhow::Result<()> {
