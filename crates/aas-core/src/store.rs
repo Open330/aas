@@ -168,7 +168,24 @@ impl AccountStore {
     }
 
     pub fn load(&self) -> Result<Store, StoreError> {
-        self.with_shared(|| self.load_unlocked())
+        let mut store = self.with_shared(|| self.load_unlocked())?;
+        if !self.together() {
+            crate::model::keep_apart(&mut store.accounts);
+        }
+        Ok(store)
+    }
+
+    /// Whether the person said that emails of different domains tell nothing (`aas owner --together`).
+    pub fn together(&self) -> bool {
+        std::fs::read_to_string(self.dir.join("together.json"))
+            .is_ok_and(|said| said.trim() == "true")
+    }
+
+    pub fn set_together(&self, together: bool) -> Result<(), StoreError> {
+        self.with_exclusive(|| {
+            let said: &[u8] = if together { b"true" } else { b"false" };
+            self.write_atomic_raw(&self.dir.join("together.json"), said)
+        })
     }
 
     fn validate_store(&self, store: &Store) -> Result<(), StoreError> {
@@ -351,7 +368,7 @@ impl AccountStore {
                 rec.added_at = now_iso();
             }
             // Shown where a person decides to whom a conversation goes.
-            if rec.owner().is_some_and(contains_terminal_control) {
+            if rec.said_owner().is_some_and(contains_terminal_control) {
                 return Err(StoreError::Invariant(
                     "the owner of an account must not contain terminal control characters".into(),
                 ));
@@ -378,7 +395,10 @@ impl AccountStore {
                 rec.share = rec.share.or_else(|| existing.share.clone());
                 rec.profile_type = rec.profile_type.or(existing.profile_type);
                 // Signing in again notes the organization, and must not take away whose it is.
-                let owner = rec.owner().or(existing.owner()).map(str::to_string);
+                let owner = rec
+                    .said_owner()
+                    .or(existing.said_owner())
+                    .map(str::to_string);
                 rec.meta = rec.meta.or_else(|| existing.meta.clone());
                 rec.set_owner(owner.as_deref());
                 // Signing in again or restoring a bundle written before the flag existed must not

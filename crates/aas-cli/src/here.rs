@@ -165,6 +165,8 @@ pub struct Place {
     others: Vec<(String, Option<String>)>,
     /// The CLI has a login that may be of accounts of different owners, so all are `others`.
     unclear: bool,
+    /// Nobody said whose any is, so only the emails keep them apart.
+    by_email: bool,
 }
 
 /// Whose accounts may be picked, besides what the folder says.
@@ -233,6 +235,11 @@ fn of_others(
     if accounts.iter().all(|account| account.owner().is_none()) {
         return Ok((None, Vec::new(), false));
     }
+    // An email tells what must not cross over. It does not tell whose account was meant where
+    // nothing is in use, so then any may be picked for a new start, as without owners.
+    let only_by_email = accounts
+        .iter()
+        .all(|account| account.said_owner().is_none());
     let mut unclear = false;
     let owner = match scope {
         Scope::AnyOwner => return Ok((None, Vec::new(), false)),
@@ -262,6 +269,9 @@ fn of_others(
                     .windows(2)
                     .all(|two| aas_core::model::same_owner(two[0], two[1]))
             };
+            if only_by_email && (in_use.is_empty() || !same(&in_use)) {
+                return Ok((None, Vec::new(), false));
+            }
             if in_use.is_empty() {
                 // The login is of no stored account, or there is none.
                 let all: Vec<_> = accounts.iter().map(AccountRecord::owner).collect();
@@ -292,6 +302,10 @@ impl Place {
         let mut place = Self::by_folder(store, provider)?;
         (place.owner, place.others, place.unclear) =
             of_others(store, provider, scope, place.is_limited())?;
+        let accounts = store.list(Some(provider))?;
+        place.by_email = accounts
+            .iter()
+            .all(|account| account.said_owner().is_none());
         Ok(place)
     }
 
@@ -368,6 +382,15 @@ impl Place {
     /// Whose accounts are picked, if others are left out for that.
     pub fn owner(&self) -> Option<&str> {
         self.owner.as_deref().filter(|_| !self.others.is_empty())
+    }
+
+    /// How to end that accounts are left out for good, if nobody asked for it.
+    pub fn ends_with(&self) -> &'static str {
+        if self.by_email && !self.others.is_empty() {
+            "; always: aas owner --together"
+        } else {
+            ""
+        }
     }
 
     pub fn leaves_out_owners(&self) -> bool {
@@ -463,9 +486,10 @@ impl Place {
             return anyhow::anyhow!(
                 "No {provider} account{} can be picked here; the others are: {}. Nothing was started.\n  \
                  Run one of them:       aas exec <account>\n  \
-                 Pick among them all:   aas exec {provider} --anyway",
+                 Pick among them all:   aas exec {provider} --anyway{}",
                 self.owner.as_ref().map(|o| format!(" of {o}")).unwrap_or_default(),
-                all.join(", ")
+                all.join(", "),
+                if self.by_email { "\n  Always, for every one: aas owner --together" } else { "" }
             );
         }
         anyhow::anyhow!(
@@ -501,6 +525,9 @@ pub fn owner(
         }
         if owners.is_empty() {
             println!("No account has an owner, so aas picks among all of them.");
+            if store.together() {
+                ui::hint("keep accounts of different email domains apart:  aas owner --by-email");
+            }
             ui::hint("say whose one is:  aas owner <account> <company or client>");
             return Ok(());
         }
@@ -517,6 +544,17 @@ pub fn owner(
         let rest = list(None);
         if !rest.is_empty() {
             println!("{}  {rest}", ui::dim("without an owner"));
+        }
+        if all
+            .iter()
+            .any(|a| a.said_owner().is_none() && a.owner().is_some())
+        {
+            println!(
+                "Where you said nothing, an account is of the domain of its email. aas does not go from one owner's to \
+                 another's by itself."
+            );
+            ui::hint("say it yourself:           aas owner <account> <company or client>");
+            ui::hint("let emails say nothing:    aas owner --together");
         }
         return Ok(());
     };
@@ -546,7 +584,14 @@ pub fn owner(
     let id = format!("{}/{}", account.provider, account.name);
     if clear {
         store.set_owner(&account.provider, &account.name, None)?;
-        ui::success(format!("{id} has no owner any more"));
+        let now = store.get(&account.provider, &account.name)?;
+        match now.as_ref().and_then(|account| account.owner()) {
+            Some(domain) => ui::success(format!(
+                "{id} is {} again, by its email",
+                whose(Some(domain))
+            )),
+            None => ui::success(format!("{id} has no owner any more")),
+        }
         return Ok(());
     }
     let Some(owner) = owner else {
@@ -571,6 +616,22 @@ pub fn owner(
          While it is the default, aas picks no {0} account that is not {1}.",
         account.provider,
         whose(Some(owner))
+    );
+    Ok(())
+}
+
+/// `aas owner --together` and `--by-email`
+pub fn set_together(store: &AccountStore, together: bool) -> anyhow::Result<()> {
+    store.set_together(together)?;
+    if !together {
+        ui::success("Accounts of different email domains are kept apart");
+        return owner(store, None, None, false);
+    }
+    ui::success("Emails say nothing about whose an account is");
+    let said = store.list(None)?.iter().any(|a| a.owner().is_some());
+    println!(
+        "  aas picks among all accounts{}. Back: aas owner --by-email",
+        if said { " that you gave no owner" } else { "" }
     );
     Ok(())
 }

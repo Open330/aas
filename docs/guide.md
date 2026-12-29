@@ -121,8 +121,7 @@ account comes next and asks whether to go on:
 ```
 aas: claude/work: You've hit your session limit · resets 3pm
      Next: claude/home  7d 58% left · resets 3d 23h · 5h 82% left · pace 1.02×
-     home is signed in as me@home.example, work as me@company.example.
-     If work belongs to a company or client, say so once and aas keeps to its accounts:  aas owner work <whose>
+     home is signed in as me@company.example, work as you@company.example.
      Go on with this conversation on home instead of work? It is then sent with that login. [y/N]
 ```
 
@@ -207,20 +206,30 @@ still on another account by `aas export` does not start in the folder.
 
 ## Whose account it is
 
-When you store a second Claude or Codex account in a terminal, aas asks two things once: whether plain `claude` and
-`codex` may start through aas, and, if the emails are of different domains, whether to keep the accounts apart by
-domain. Enter alone means no, and then nothing changes. `aas setup` asks again at any time.
+aas never goes from one owner's account to another's by itself. As long as you say nothing, the emails tell:
 
-To say it yourself: if some accounts are a company's or a client's, say so once:
+| Your accounts | What aas does |
+|---|---|
+| All emails of one domain | Picks among all of them |
+| Emails of different domains, as company.example and home.example | Each domain is an owner of its own |
+| Public mail services, as gmail.com, outlook.com or naver.com | No owner; all of these belong together |
+| No known email, as with API keys and long-lived tokens | No owner; they belong with the ones above, not with a company's |
+
+If that is not right for an account, say whose it is:
 
 ```bash
 aas owner work company          # and the same for each other account of it
 aas owner client acme
+aas email ci me@company.example # or note the email that a token does not tell
 ```
 
-aas then never goes from one owner's account to another's by itself. Accounts without an owner belong together,
-so as long as you set none, nothing changes. If you never used `aas switch`, the login that the CLI has counts as
-the default; where aas cannot tell whose that is, it starts nothing and asks you to name an account.
+`aas owner --together` lets emails say nothing, so that aas picks among all accounts that you gave no owner;
+`aas owner --by-email` keeps them apart again. Without a default account (`aas switch`, or the login the CLI has now)
+aas picks among all as well; but if you gave an owner to any and it cannot tell whose the current login is, it starts
+nothing and asks you to name an account.
+
+When you store a second Claude or Codex account in a terminal, aas says once which accounts it keeps apart, and asks
+whether plain `claude` and `codex` may start through aas. `aas setup` does both again at any time.
 
 - `aas exec claude` picks among the accounts of the same owner as your default account (`aas switch`). To pick
   among all of them: `aas exec claude --anyway`. An account that you name runs, unless the folder is
@@ -333,7 +342,7 @@ request is blocked. Start with `--fallback` to handle that case at the proxy lay
 | `exec <name> [target] [args…]` (alias `e`) | Run the native CLI under a profile. `<name>` is a stored account, or a provider to auto-pick from (`aas exec codex`; `--pick active` runs its active account instead, `--pick spread` counts the open sessions of each). If `target` ≠ the profile's provider, requests route through the local **aas proxy** (cross-provider). `-b` full-access bypass; cross-run share flags `-s/-i/--share/--isolate/--keep-context`; `--` passes the rest to the agent. |
 | `export [name]` or `export <provider> <name>` `--all`, `--vault`, `-o <file>`, `--shell posix\|fish\|powershell` | Print shell env to use a profile in the current shell (`eval "$(aas export <name>)"`), or `--all` for a portable bundle of **every account + credential**. `--vault` encrypts it with an age/scrypt passphrase. |
 | `here [account…]` `--shared <account>`, `--setup`, `--clear`, `--list` | Show or set the accounts that this folder and everything below it may use ([Accounts of a folder](#accounts-of-a-folder)). |
-| `owner [account] [owner]` `--clear` | Say whose an account is, so that aas does not go from one owner's to another's by itself ([Whose account it is](#whose-account-it-is)). |
+| `owner [account] [owner]` `--clear`, `--together`, `--by-email` | Say whose an account is, so that aas does not go from one owner's to another's by itself ([Whose account it is](#whose-account-it-is)). |
 | `sessions [provider]` `--json` | List the open sessions that aas started: account, folder, how long, and the process id ([Several sessions at once](#several-sessions-at-once)). |
 | `setup` | Ask whether plain `claude` and `codex` may start through aas, and whether accounts of different email domains are kept apart ([Whose account it is](#whose-account-it-is)). |
 | `spread [on\|off]` | Share new sessions out over the accounts by quota and open sessions, or say whether that is on. Off unless you turn it on. |

@@ -110,17 +110,21 @@ Then, for each piece of work:
 A mistyped account, or a command after the account (`aas work switch`), starts nothing; aas says what to type.
 
 **What `aas setup` asks.** May plain `claude` and `codex` start through aas? Then they offer the next account at a usage
-limit too, and keep to the accounts of a folder. And if your logins have different email domains: are they to be
-kept apart? Enter alone means no, and nothing changes. aas asks the same once when you store a second account.
+limit too, and keep to the accounts of a folder. Enter alone means no, and nothing changes. aas asks the same once when
+you store a second account.
+
+**Company and private accounts stay apart.** If your logins have different email domains, aas picks only among those of
+your default account's domain, and sends no conversation to another without your `y`. Addresses of public services such
+as gmail.com, and accounts without a known email, count as one group. Say it yourself with `aas owner work acme`, or
+let aas pick among all: `aas owner --together`.
 
 **When an account runs out,** close the agent. aas says which account is next and whose it is, and asks:
 
 ```text
 aas: claude/work: You've hit your session limit · resets 3pm
+     No other claude account of company.example is known to have quota left. home is of home.example.
      Next: claude/home  7d 58% left · resets 3d 23h · 5h 82% left · pace 1.02×
-     home is signed in as me@home.example, work as me@company.example.
-     If work belongs to a company or client, say so once and aas keeps to its accounts:  aas owner work <whose>
-     Go on with this conversation on home instead of work? It is then sent with that login. [y/N]
+     Send this conversation, which is of company.example, to home of home.example? [y/N]
 ```
 
 A `y` opens the same conversation there. Without a terminal, as with `claude -p`, aas prints the command instead.
@@ -128,9 +132,8 @@ A `y` opens the same conversation there. Without a terminal, as with `claude -p`
 **Why that account:** the *pace* is the quota left for the time until it resets. At 1× it lasts just until then; the
 account with the highest pace is next, as its quota would otherwise expire unused.
 
-**Company and client accounts:** as long as you do not say whose they are, aas picks among all of them. `aas setup`
-or `aas owner work company` keeps them apart. A folder rule covers only the providers it names: `aas here client --setup`
-with a Claude account says nothing about Codex, and `aas here` shows what is not limited.
+**A folder for one client:** `aas here client --setup` in it. The rule covers only the providers it names: with a Claude
+account it says nothing about Codex, and `aas here` shows what is not limited.
 
 ## More
 

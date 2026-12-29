@@ -1099,8 +1099,9 @@ async fn auto_pick(
         ),
         None if place.leaves_out_owners() => eprintln!(
             "aas: no {provider} account {} has usable quota; using {instead}. To pick among all: aas \
-             exec {provider} --anyway",
-            crate::here::whose(place.owner())
+             exec {provider} --anyway{}",
+            crate::here::whose(place.owner()),
+            place.ends_with()
         ),
         None => eprintln!("aas: no {provider} account has usable quota; using {instead}."),
     }

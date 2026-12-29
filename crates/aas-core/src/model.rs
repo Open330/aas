@@ -30,6 +30,9 @@ pub struct AccountRecord {
     /// only runs when it is named explicitly.
     #[serde(skip_serializing_if = "std::ops::Not::not", default)]
     pub hidden: bool,
+    /// The domain of the email, where [`keep_apart`] says that it tells whose this is. Never stored.
+    #[serde(skip)]
+    pub of_domain: Option<String>,
 }
 
 /// Display order for accounts within a provider. Provider grouping/order is owned by the
@@ -104,8 +107,13 @@ impl AccountRecord {
         }
     }
 
-    /// Whose account it is, if the person has said so (`aas owner`): a company, a client.
+    /// Whose account it is: what the person has said, or else the domain of its email.
     pub fn owner(&self) -> Option<&str> {
+        self.said_owner().or(self.of_domain.as_deref())
+    }
+
+    /// Whose account it is, if the person has said so (`aas owner`): a company, a client.
+    pub fn said_owner(&self) -> Option<&str> {
         self.meta.as_ref()?.get("owner")?.as_str()
     }
 
@@ -192,6 +200,7 @@ impl AccountRecord {
             profile_type: None,
             meta: None,
             hidden: false,
+            of_domain: None,
         }
     }
 }
@@ -204,6 +213,81 @@ pub fn profile_organization(name: &str) -> Option<(Option<String>, String)> {
         return None;
     }
     claude_config_organization(&std::fs::read_to_string(path).ok()?)
+}
+
+/// Mail services that anybody can have an address of. It tells nothing about whose an account is, so
+/// these accounts belong together.
+const PUBLIC_MAIL: &[&str] = &[
+    "126.com",
+    "163.com",
+    "aol.com",
+    "daum.net",
+    "duck.com",
+    "fastmail.com",
+    "fastmail.fm",
+    "foxmail.com",
+    "gmail.com",
+    "googlemail.com",
+    "hanmail.net",
+    "hey.com",
+    "icloud.com",
+    "kakao.com",
+    "mac.com",
+    "mail.com",
+    "mail.ru",
+    "me.com",
+    "msn.com",
+    "nate.com",
+    "naver.com",
+    "pm.me",
+    "privaterelay.appleid.com",
+    "proton.me",
+    "protonmail.com",
+    "qq.com",
+    "rocketmail.com",
+    "sina.com",
+    "t-online.de",
+    "tuta.com",
+    "tuta.io",
+    "tutanota.com",
+    "users.noreply.github.com",
+    "web.de",
+    "ymail.com",
+];
+/// The same for those that have a domain in each country.
+const PUBLIC_MAIL_NAMES: &[&str] = &[
+    "gmx", "hotmail", "live", "outlook", "yahoo", "yandex", "zoho",
+];
+
+/// The domain of `email`, and whether it is one of its own rather than of a public mail service.
+fn mail_domain(email: &str) -> Option<(String, bool)> {
+    let domain = email.rsplit_once('@')?.1.trim().to_lowercase();
+    if domain.is_empty() {
+        return None;
+    }
+    let (name, ending) = domain.split_once('.').unwrap_or((&domain, ""));
+    // `yahoo.co.uk`, but not `live.company.example`.
+    let country = ending.split('.').all(|part| part.len() <= 3);
+    let public =
+        PUBLIC_MAIL.contains(&domain.as_str()) || (country && PUBLIC_MAIL_NAMES.contains(&name));
+    Some((domain, !public))
+}
+
+/// Accounts with emails of different companies are not of one owner, whether that was said or not.
+/// An account with an address of a public mail service, or with no known email, gets no owner.
+pub fn keep_apart(accounts: &mut [AccountRecord]) {
+    let domain = |account: &AccountRecord| account.email.as_deref().and_then(mail_domain);
+    let groups: std::collections::HashSet<_> = accounts
+        .iter()
+        .filter_map(domain)
+        .map(|(domain, own)| own.then_some(domain))
+        .collect();
+    let several = groups.len() > 1;
+    for account in accounts {
+        account.of_domain = domain(account)
+            .filter(|(_, own)| several && *own)
+            .map(|(domain, _)| domain);
+    }
 }
 
 pub fn same_owner(a: Option<&str>, b: Option<&str>) -> bool {
@@ -318,6 +402,62 @@ mod tests {
         let timestamp: jiff::Timestamp = s.parse().unwrap();
         assert_eq!(s, format!("{timestamp:.3}"));
         assert_eq!(s.len(), "2026-07-06T02:05:06.244Z".len());
+    }
+
+    #[test]
+    fn emails_keep_companies_apart_and_say_nothing_else() {
+        let of = |emails: &[&str]| {
+            let mut accounts: Vec<_> = emails
+                .iter()
+                .map(|email| {
+                    let mut account = AccountRecord::new("claude", *email);
+                    account.email = (!email.is_empty()).then(|| email.to_string());
+                    account
+                })
+                .collect();
+            keep_apart(&mut accounts);
+            let owners = accounts
+                .iter()
+                .map(|a| a.owner().unwrap_or("-").to_string());
+            owners.collect::<Vec<_>>().join(" ")
+        };
+        // One company, whether other emails are known or not.
+        assert_eq!(of(&["a@one.example", "b@One.example", ""]), "- - -");
+        assert_eq!(
+            of(&["a@one.example", "b@two.example", ""]),
+            "one.example two.example -"
+        );
+        assert_eq!(
+            of(&["a@one.example", "b@gmail.com", "c@naver.com"]),
+            "one.example - -"
+        );
+        // Public mail services are no companies, wherever they are.
+        assert_eq!(
+            of(&[
+                "a@gmail.com",
+                "b@naver.com",
+                "c@yahoo.co.uk",
+                "d@outlook.kr"
+            ]),
+            "- - - -"
+        );
+        assert_eq!(
+            of(&["a@live.company.example", "b@company.example"]),
+            "live.company.example company.example"
+        );
+        // What was said goes first, and nothing of this is written down.
+        let mut accounts = [
+            AccountRecord::new("claude", "a"),
+            AccountRecord::new("claude", "b"),
+        ];
+        accounts[0].email = Some("a@one.example".into());
+        accounts[1].email = Some("b@two.example".into());
+        accounts[0].set_owner(Some("acme"));
+        keep_apart(&mut accounts);
+        assert_eq!(accounts[0].owner(), Some("acme"));
+        assert_eq!(accounts[1].owner(), Some("two.example"));
+        let written = serde_json::to_value(&accounts[1]).unwrap();
+        assert!(written.get("ofDomain").is_none() && written.get("meta").is_none());
     }
 
     #[test]

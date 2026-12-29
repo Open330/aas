@@ -246,7 +246,9 @@ enum Command {
     /// Say whose an account is, such as a company's or a client's; list the owners without arguments.
     ///
     /// aas then never goes from one owner's account to another's by itself: not when it picks an
-    /// account, and at the usage limit only after a yes. Accounts without an owner belong together.
+    /// account, and at the usage limit only after a yes. Where you say nothing, an account is of the
+    /// domain of its email, if your accounts have different ones. Those with an address of a public
+    /// mail service, as gmail.com, or no known email have no owner, and belong together.
     Owner {
         account: Option<String>,
         /// A short name: `aas owner work acme`
@@ -254,6 +256,13 @@ enum Command {
         /// Forget whose it is.
         #[arg(long, conflicts_with = "owner", requires = "account")]
         clear: bool,
+        /// Let emails of different domains say nothing: aas picks among all accounts that you gave no
+        /// owner.
+        #[arg(long, conflicts_with_all = ["account", "owner", "clear", "by_email"])]
+        together: bool,
+        /// Back to keeping accounts of different email domains apart.
+        #[arg(long, conflicts_with_all = ["account", "owner", "clear"])]
+        by_email: bool,
     },
     /// List the open sessions that aas started, and the account and folder of each.
     Sessions {
@@ -399,6 +408,16 @@ async fn main() {
             std::process::exit(1);
         }
     };
+    if matches!(
+        cli.command,
+        Command::Exec { .. }
+            | Command::Switch { .. }
+            | Command::List { .. }
+            | Command::Usage { json: false, .. }
+            | Command::Candidates { json: false, .. }
+    ) {
+        setup::say_apart_once(&store);
+    }
     let result = match cli.command {
         Command::List {
             provider,
@@ -498,7 +517,15 @@ async fn main() {
             account,
             owner,
             clear,
-        } => here::owner(&store, account.as_deref(), owner.as_deref(), clear),
+            together,
+            by_email,
+        } => {
+            if together || by_email {
+                here::set_together(&store, together)
+            } else {
+                here::owner(&store, account.as_deref(), owner.as_deref(), clear)
+            }
+        }
         Command::Sessions { provider, json } => sessions::list(provider.as_deref(), json),
         Command::Spread { state } => sessions::set_spread(state.map(|state| state == "on")),
         Command::Setup => setup::run(&store),

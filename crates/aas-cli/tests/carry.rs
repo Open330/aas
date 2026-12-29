@@ -359,6 +359,7 @@ fn the_question_says_whose_login_is_next() {
     f.run("project", &["email", "work", "me@company.example"]);
     f.run("project", &["email", "tight", "you@company.example"]);
     f.run("project", &["email", "home", "me@home.example"]);
+    f.run("project", &["owner", "--together"]);
     let start = || f.command("project", &["exec", "work"]);
     let (_, said) = f.answered(start(), &["\n"]);
     let both = "tight is signed in as you@company.example, work as me@company.example.";
@@ -398,55 +399,166 @@ fn setup_asks_once_and_changes_nothing_without_a_yes() {
     f.run("project", &["email", "home", "me@home.example"]);
     f.run("project", &["switch", "work"]);
     let startup = f.dir.join("home/.zshrc");
-    let owners = || f.run("project", &["owner"]).1;
+    let apart = "keeps accounts of different email domains apart";
     // Nobody to ask: the commands are named, also after a login, which says nothing.
     let (code, said) = f.run("project", &["setup"]);
     assert_eq!(code, Some(0), "{said}");
     assert!(said.contains("aas shim install --setup"), "{said}");
     assert!(said.contains("company.example  claude/"), "{said}");
+    std::fs::remove_file(f.dir.join("aas/asked.json")).unwrap();
     let load = &["load", "claude", "work"];
     let (code, said) = f.run("project", load);
     assert_eq!(code, Some(0), "{said}");
-    assert!(!said.contains("Keep these apart"), "{said}");
-    // Enter alone changes nothing, and the next login does not ask again.
-    let (code, said) = f.answered(f.command("project", load), &["\n", "\n"]);
+    assert!(!said.contains(apart), "{said}");
+    // Enter alone changes nothing, and the next login does not ask or tell again.
+    let (code, said) = f.answered(f.command("project", load), &["\n"]);
     assert_eq!(code, Some(0), "{said}");
-    assert!(said.contains("Loaded claude/work"), "{said}");
-    assert!(!startup.exists());
-    assert!(owners().contains("No account has an owner"));
-    f.answered(f.command("project", load), &[]);
-    // Asked for, it asks again.
-    let (code, said) = f.answered(f.command("project", &["setup"]), &["y\n", "y\n"]);
-    assert_eq!(code, Some(0), "{said}");
-    assert!(std::fs::read_to_string(&startup).unwrap().contains("PATH"));
-    let of = owners();
-    let line = |owner: &str| {
-        of.lines()
-            .find(|line| line.starts_with(owner))
-            .unwrap()
-            .to_string()
-    };
-    let company = line("company.example");
     assert!(
-        company.contains("claude/work") && company.contains("claude/tight"),
-        "{of}"
+        said.contains("Loaded claude/work") && said.contains(apart),
+        "{said}"
     );
-    assert!(line("home.example").contains("claude/home"), "{of}");
-    // Everything is said, so there is nothing left to ask.
+    assert!(!startup.exists());
+    let (_, said) = f.answered(f.command("project", load), &[]);
+    assert!(!said.contains(apart), "{said}");
+    // Asked for, it asks again.
+    let (code, said) = f.answered(f.command("project", &["setup"]), &["y\n"]);
+    assert_eq!(code, Some(0), "{said}");
+    assert!(said.contains(apart), "{said}");
+    assert!(std::fs::read_to_string(&startup).unwrap().contains("PATH"));
     let (_, said) = f.answered(f.command("project", &["setup"]), &[]);
     assert!(
         said.contains("start plain `claude` and `codex` through aas"),
         "{said}"
     );
-    assert!(said.contains("work.codex is without an owner"), "{said}");
     // The line stays when a wrapper goes, and does nothing without it.
     f.run("project", &["shim", "uninstall", "claude"]);
     let (_, said) = f.run("project", &["setup"]);
     assert!(said.contains("Plain `claude` starts without aas"), "{said}");
+    f.run("project", &["owner", "--together"]);
+    let (_, said) = f.run("project", &["setup"]);
+    assert!(said.contains("aas owner --by-email"), "{said}");
     // An account that is stored later is not one of them until somebody says so.
-    f.run("project", &["owner", "work", "--clear"]);
+    f.run("project", &["owner", "home", "me"]);
     let (_, said) = f.answered(f.command("project", load), &[]);
     assert!(said.contains("claude/work is without an owner"), "{said}");
+}
+
+/// What an update changes for somebody who never said whose an account is, and how to take it back.
+#[test]
+fn accounts_of_different_email_domains_are_apart_unless_told_otherwise() {
+    let f = Fixture::new();
+    let runs = |args: &[&str], who: &str| {
+        let (_, said) = f.run("project", args);
+        assert!(
+            said.contains(&format!("ran {who} ")),
+            "{args:?} {who}: {said}"
+        );
+        said
+    };
+    let emails = |of: [&str; 3]| {
+        for (name, email) in ["work", "tight", "home"].into_iter().zip(of) {
+            let args = match email {
+                "" => ["email", name, "--clear"],
+                email => ["email", name, email],
+            };
+            f.run("project", &args);
+        }
+    };
+    let pick = &["exec", "claude"][..];
+    f.run("project", &["switch", "home"]);
+    // Nothing changes without emails, with those of one company, and with public mail services.
+    for of in [
+        ["", "", ""],
+        ["a@company.example", "b@company.example", ""],
+        [
+            "a@company.example",
+            "b@company.example",
+            "c@company.example",
+        ],
+        ["a@gmail.com", "b@naver.com", "c@outlook.com"],
+    ] {
+        emails(of);
+        assert!(!runs(pick, "work").contains(", of "), "{of:?}");
+    }
+    // The company's account has more left, and is not picked for the private one any more.
+    for private in ["c@home.example", "c@gmail.com"] {
+        emails(["a@company.example", "b@company.example", private]);
+        runs(pick, "home");
+        let (_, said) = f.run("project", &["candidates", "claude"]);
+        assert_eq!(said.matches("other_owner").count(), 2, "{said}");
+        // By its name, and among all if asked, it runs as before.
+        runs(&["exec", "work"], "work");
+        runs(&["exec", "claude", "--anyway"], "work");
+        // Taken back for good, and set again.
+        f.run("project", &["owner", "--together"]);
+        runs(pick, "work");
+        let (_, said) = f.run("project", &["owner"]);
+        assert!(said.contains("aas owner --by-email"), "{said}");
+        f.run("project", &["owner", "--by-email"]);
+        runs(pick, "home");
+    }
+    // A key or a token whose email is not known does not stand in for the company's.
+    emails(["", "b@company.example", "c@home.example"]);
+    runs(pick, "home");
+    // One owner for both does the same as an email of the same company.
+    emails(["a@company.example", "b@company.example", "c@home.example"]);
+    f.run("project", &["owner", "home", "company.example"]);
+    runs(pick, "work");
+    let (_, said) = f.run("project", &["owner", "home", "--clear"]);
+    assert!(said.contains("of home.example again"), "{said}");
+    // It is told once, to a person.
+    let told = "aas keeps accounts of different email domains apart";
+    assert!(!f.run("project", &["list"]).1.contains(told));
+    let list = || f.answered(f.command("project", &["list"]), &[]).1;
+    let first = list();
+    for part in [told, "company.example  claude/", "aas owner --together"] {
+        assert!(first.contains(part), "{first}");
+    }
+    assert!(!list().contains(told));
+}
+
+/// A script that ran with no default account goes on doing so.
+#[test]
+fn without_a_default_account_emails_leave_nobody_out() {
+    let f = Fixture::new();
+    f.run("project", &["email", "work", "a@company.example"]);
+    f.run("project", &["email", "home", "c@home.example"]);
+    let _ = std::fs::remove_file(f.dir.join("aas/.active.json"));
+    let (_, said) = f.run("project", &["exec", "claude"]);
+    assert!(said.contains("ran work"), "{said}");
+}
+
+/// At the limit the other company's account is offered only where this one has none, and nothing
+/// goes there by itself.
+#[test]
+fn a_conversation_goes_to_another_email_domain_only_after_a_yes() {
+    let f = Fixture::new();
+    f.run("project", &["email", "work", "a@company.example"]);
+    f.run("project", &["email", "tight", "b@company.example"]);
+    f.run("project", &["email", "home", "c@gmail.com"]);
+    let start = || f.command("project", &["exec", "work"]);
+    let (_, said) = f.answered(start(), &["\n"]);
+    assert!(
+        said.contains("on tight") && !said.contains("ran home"),
+        "{said}"
+    );
+    f.run("project", &["hide", "tight"]);
+    let (_, said) = f.answered(start(), &["\n"]);
+    let question =
+        "Send this conversation, which is of company.example, to home without an owner? [y/N]";
+    assert!(
+        said.contains(question) && said.contains("c@gmail.com"),
+        "{said}"
+    );
+    assert!(!said.contains("ran home"), "{said}");
+    let (_, said) = f.answered(start(), &["y\n"]);
+    assert!(said.contains("ran home"), "{said}");
+    // Nobody to ask.
+    let (_, said) = f.run("project", &["exec", "work"]);
+    assert!(
+        said.contains("aas exec home") && !said.contains("ran home"),
+        "{said}"
+    );
 }
 
 #[test]

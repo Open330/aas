@@ -627,13 +627,14 @@ fn say_crossing(next: &Next, from: &AccountRecord) {
     }
 }
 
-/// Whose login the next account is, where no owner tells and the two are signed in with different
-/// emails: a conversation of a company may be about to go to a personal account.
+/// Whose login the next account is, where the two are signed in with different emails: a conversation of a company may be about to go to a personal account.
 fn say_logins(to: &AccountRecord, from: &AccountRecord) {
     let (Some(new), Some(old)) = (&to.email, &from.email) else {
         return;
     };
-    if to.owner().is_some() || from.owner().is_some() || new.eq_ignore_ascii_case(old) {
+    let said = to.said_owner().is_some() || from.said_owner().is_some();
+    let named = to.owner().is_some() && from.owner().is_some();
+    if said || named || new.eq_ignore_ascii_case(old) {
         return;
     }
     eprintln!(
@@ -641,7 +642,7 @@ fn say_logins(to: &AccountRecord, from: &AccountRecord) {
         to.name, from.name
     );
     let domain = |email: &str| email.rsplit('@').next().unwrap_or(email).to_lowercase();
-    if domain(new) != domain(old) {
+    if domain(new) != domain(old) && to.has_owner_of(from) {
         eprintln!(
             "     If {} belongs to a company or client, say so once and aas keeps to its accounts:  aas owner {} <whose>",
             from.name,

@@ -1,7 +1,8 @@
-//! The two things worth saying once: whether plain `claude` and `codex` start through aas, and whether
-//! the accounts belong to different companies or people. Asked when a second account is stored, or by
-//! `aas setup`. Nothing changes without a yes.
+//! The two things worth saying once: whether plain `claude` and `codex` start through aas, asked when
+//! a second account is stored or by `aas setup`, and that accounts of different email domains are
+//! kept apart.
 use crate::{shim, ui};
+use aas_core::model::same_owner;
 use aas_core::naming::shell_arg;
 use aas_core::platform::config_dir;
 use aas_core::secure_store::write_restricted_file;
@@ -15,7 +16,7 @@ use std::path::PathBuf;
 #[serde(default)]
 struct Asked {
     wrappers: bool,
-    owners: bool,
+    apart: bool,
 }
 
 fn asked_path() -> PathBuf {
@@ -27,37 +28,54 @@ fn asked() -> Asked {
     serde_json::from_str(&text).unwrap_or_default()
 }
 
-/// The accounts of each email domain, if there are several and nobody said whose any is.
-fn domains(accounts: &[AccountRecord]) -> Vec<(String, Vec<&AccountRecord>)> {
-    let mut found: Vec<(String, Vec<&AccountRecord>)> = Vec::new();
-    for account in accounts {
-        let Some((_, domain)) = account.email.as_deref().and_then(|e| e.rsplit_once('@')) else {
-            continue;
-        };
-        let domain = domain.to_lowercase();
-        // It becomes the name of an owner, which has a limit.
-        if domain.is_empty() || domain.chars().count() > 40 || domain.contains(char::is_control) {
-            continue;
-        }
-        match found.iter_mut().find(|(known, _)| *known == domain) {
-            Some((_, of)) => of.push(account),
-            None => found.push((domain, vec![account])),
-        }
-    }
-    let said = accounts.iter().any(|account| account.owner().is_some());
-    // They matter only where a session could go from one to the other.
-    let apart = found.iter().any(|(domain, of)| {
-        of.iter().any(|account| {
-            let other = |(name, others): &(String, Vec<&AccountRecord>)| {
-                name != domain && others.iter().any(|o| o.provider == account.provider)
-            };
-            found.iter().any(other)
-        })
+/// The accounts of each owner, if the email domains alone keep a session from one to the other.
+fn apart_by_email(accounts: &[AccountRecord]) -> Vec<(Option<&str>, Vec<&AccountRecord>)> {
+    let by_email = |a: &AccountRecord| a.said_owner().is_none() && a.owner().is_some();
+    let matters = accounts.iter().filter(|a| by_email(a)).any(|account| {
+        let others = accounts.iter().filter(|o| o.provider == account.provider);
+        others.into_iter().any(|other| !other.has_owner_of(account))
     });
-    if said || !apart {
-        return Vec::new();
+    let mut found: Vec<(Option<&str>, Vec<&AccountRecord>)> = Vec::new();
+    for account in accounts.iter().filter(|_| matters) {
+        match found
+            .iter_mut()
+            .find(|(owner, _)| same_owner(*owner, account.owner()))
+        {
+            Some((_, of)) => of.push(account),
+            None => found.push((account.owner(), vec![account])),
+        }
     }
+    found.sort_by_key(|(owner, _)| owner.is_none());
     found
+}
+
+/// Once, to a person: what an update to this version changes for somebody with such accounts, or
+/// what a second login brings with it.
+pub fn say_apart_once(store: &AccountStore) {
+    if !std::io::stderr().is_terminal() || asked().apart {
+        return;
+    }
+    let accounts = store.list(None).unwrap_or_default();
+    let groups = apart_by_email(&accounts);
+    if groups.is_empty() {
+        return;
+    }
+    say_apart(&groups);
+    // It is said again next time if this cannot be kept.
+    let _ = remember(|asked| asked.apart = true);
+}
+
+fn say_apart(groups: &[(Option<&str>, Vec<&AccountRecord>)]) {
+    eprintln!("aas keeps accounts of different email domains apart:");
+    for (owner, of) in groups {
+        eprintln!("  {}  {}", owner.unwrap_or("others"), ids(of));
+    }
+    eprintln!(
+        "  By a provider's name (aas exec claude) it picks only among those of your default account, and it sends \
+         a conversation to the others only after your y.\n  \
+         Whose one is, if not its domain's:  aas owner <account> <whose>\n  \
+         Pick among all of them instead:      aas owner --together"
+    );
 }
 
 /// The CLIs of stored accounts, by whether new terminals start them through aas.
@@ -148,52 +166,13 @@ fn ask(store: &AccountStore, again: bool, stored: &[String]) -> anyhow::Result<(
         ));
     }
 
-    let domains = domains(&accounts);
-    if !domains.is_empty() && (again || !asked().owners) {
-        println!("\nYour accounts are of different email domains:");
-        for (domain, of) in &domains {
-            println!("  {domain}  {}", ids(of));
-        }
-        if !can_ask {
-            println!(
-                "aas picks among all of them. To keep them apart:  aas owner <account> <whose>"
-            );
-            return Ok(());
-        }
-        let yes = yes(
-            "Keep these apart? aas then goes from one group to another only after your y, or in a folder \
-             that you give to both.",
-        )?;
-        remember(|asked| asked.owners = true)?;
-        if yes {
-            for (domain, of) in &domains {
-                for account in of {
-                    // It may have been removed meanwhile, which is no reason to leave out the others.
-                    if let Err(error) =
-                        store.set_owner(&account.provider, &account.name, Some(domain))
-                    {
-                        ui::warn(format!("{}/{}: {error}", account.provider, account.name));
-                    }
-                }
-            }
-            ui::success("They are kept apart. To see or change whose they are:  aas owner");
-            let rest: Vec<_> = accounts
-                .iter()
-                .filter(|a| {
-                    !domains.iter().any(|(_, of)| {
-                        of.iter()
-                            .any(|o| o.name == a.name && o.provider == a.provider)
-                    })
-                })
-                .collect();
-            if !rest.is_empty() {
-                ui::hint(format!(
-                    "no email says whose these are: {}. Say it:  aas owner <account> <whose>",
-                    ids(&rest)
-                ));
-            }
+    let groups = apart_by_email(&accounts);
+    if !groups.is_empty() {
+        if again {
+            say_apart(&groups);
+            remember(|asked| asked.apart = true)?;
         } else {
-            ui::hint("aas picks among all of them. To change that later:  aas setup");
+            say_apart_once(store);
         }
     } else if accounts.iter().any(|account| account.owner().is_some()) {
         // A new one belongs with none of them until somebody says so.
@@ -208,7 +187,11 @@ fn ask(store: &AccountStore, again: bool, stored: &[String]) -> anyhow::Result<(
             ));
         }
     } else if again {
-        ui::success("no accounts of different email domains to keep apart");
+        ui::success(if store.together() {
+            "aas picks among all accounts. To keep email domains apart:  aas owner --by-email"
+        } else {
+            "no accounts of different email domains to keep apart"
+        });
     }
     Ok(())
 }

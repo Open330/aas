@@ -19,7 +19,13 @@ All notable user-facing changes are recorded here. The format follows
   emails differ and no owner is set.
 - `aas owner <account> <company or client>` says whose an account is. aas then picks only among accounts of the
   same owner as the default one, and at the usage limit moves a conversation to another owner's account only
-  after a `y`. Accounts without an owner belong together, so nothing changes until one is set.
+  after a `y`. Accounts without an owner belong together.
+- **Accounts of different email domains are kept apart by default.** As long as you say nothing, an account is of the
+  domain of its email. `aas exec claude` then picks only among the accounts of the default one's domain, even if
+  another has more quota, and at the usage limit a conversation goes to another domain only after a `y`. Nothing
+  changes if all your emails are of one domain or of public mail services such as gmail.com, if no account is the
+  default one, or for an account that you name. An account with a public or an unknown email has no owner. aas says
+  so once in a terminal. To pick among all as before: `aas owner --together`; back: `aas owner --by-email`.
   An account called `owner` now runs with `aas exec owner` only.
 - `aas usage` ends with the open sessions that aas started, by account and folder; `aas sessions` lists each, also as
   `--json`. `aas switch` names those that are open on the account before, and `aas candidates --json` has `openSessions`.
@@ -27,9 +33,8 @@ All notable user-facing changes are recorded here. The format follows
   several that start at the same moment. `--pick spread` does it for one start. Without either, the account is picked
   as before; the line of the pick says how many sessions are open on it, and names the command.
   Accounts called `sessions` or `spread` now run with `aas exec <name>` only.
-- `aas setup` asks two things: whether plain `claude` and `codex` may start through aas, and whether accounts of different
-  email domains are kept apart (`aas owner`). `aas load` and `aas login` ask the same once, in a terminal, when a
-  second account is stored. Enter alone changes nothing. An account called `setup` now runs with `aas exec setup` only.
+- `aas setup` asks whether plain `claude` and `codex` may start through aas, and shows which accounts are kept apart.
+  `aas load` and `aas login` do the same once, in a terminal, when a second account is stored. Enter alone changes nothing. An account called `setup` now runs with `aas exec setup` only.
 - The README has the first steps only; the details moved to `docs/guide.md`.
 - `aas work switch` and other commands after the account start nothing any more: aas gives the right order. Before, the word
   went to the agent as a prompt. `aas exec work -- <word>` still passes it on. A mistyped account as the first word gets
