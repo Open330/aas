@@ -239,6 +239,18 @@ enum Command {
         #[arg(long, conflicts_with = "address")]
         clear: bool,
     },
+    /// Say whose an account is, such as a company's or a client's; list the owners without arguments.
+    ///
+    /// aas then never goes from one owner's account to another's by itself: not when it picks an
+    /// account, and at the usage limit only after a yes. Accounts without an owner belong together.
+    Owner {
+        account: Option<String>,
+        /// A short name: `aas owner work acme`
+        owner: Option<String>,
+        /// Forget whose it is.
+        #[arg(long, conflicts_with = "owner", requires = "account")]
+        clear: bool,
+    },
     /// Remove a stored account.
     #[command(visible_alias = "rm")]
     Remove {
@@ -461,6 +473,11 @@ async fn main() {
             address,
             clear,
         } => cmd_email(&store, &name, address.as_deref(), clear),
+        Command::Owner {
+            account,
+            owner,
+            clear,
+        } => here::owner(&store, account.as_deref(), owner.as_deref(), clear),
         Command::Remove { args, yes } => cmd_remove(&store, &args, yes),
         Command::Sharing { name, share } => cmd_sharing(&store, &name, &share),
         Command::Hide { args } => cmd_set_hidden(&store, &args, true),
@@ -708,7 +725,13 @@ async fn cmd_list(
         // Rules and hidden accounts are found by the provider's own name.
         let provider = provider.map(normalize_provider_key);
         let ranked = match single_name {
-            None => candidates::rank_items(store, provider.as_deref(), &[], items.clone(), false)?,
+            None => candidates::rank_items(
+                store,
+                provider.as_deref(),
+                &[],
+                items.clone(),
+                Some(here::Scope::Here),
+            )?,
             Some(_) => Vec::new(),
         };
         let rows: Vec<UsageRow> = items
@@ -816,6 +839,7 @@ async fn cmd_list(
                 sharing,
                 hidden: a.hidden,
                 folder: here::kept_folders(p.id(), &a.name),
+                owner: a.owner().map(String::from),
             });
         }
     }
@@ -1020,7 +1044,7 @@ async fn cmd_active(store: &AccountStore, provider: &str) -> anyhow::Result<()> 
             // that another folder keeps.
             let (kept, free): (Vec<_>, Vec<_>) = accounts
                 .into_iter()
-                .partition(|account| place.leaves_out(&account.name).is_some());
+                .partition(|account| place.is_kept(&account.name));
             let mut is_free = false;
             for account in &free {
                 is_free |= exec::is_current_system_profile(&key, &account.name).await;

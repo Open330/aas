@@ -104,6 +104,30 @@ impl AccountRecord {
         }
     }
 
+    /// Whose account it is, if the person has said so (`aas owner`): a company, a client.
+    pub fn owner(&self) -> Option<&str> {
+        self.meta.as_ref()?.get("owner")?.as_str()
+    }
+
+    pub fn set_owner(&mut self, owner: Option<&str>) {
+        if let Some(owner) = owner {
+            let meta = self.meta.get_or_insert_with(|| serde_json::json!({}));
+            if let Some(meta) = meta.as_object_mut() {
+                meta.insert("owner".into(), serde_json::json!(owner));
+            }
+        } else if let Some(meta) = self.meta.as_mut().and_then(|m| m.as_object_mut()) {
+            meta.remove("owner");
+            if meta.is_empty() {
+                self.meta = None;
+            }
+        }
+    }
+
+    /// Those without an owner belong together, as all accounts do as long as none has one.
+    pub fn has_owner_of(&self, other: &Self) -> bool {
+        same_owner(self.owner(), other.owner())
+    }
+
     /// The Claude organization the stored login was made in. Its credential does not say, and
     /// Anthropic tells only while it is valid.
     pub fn organization(&self) -> Option<&str> {
@@ -180,6 +204,10 @@ pub fn profile_organization(name: &str) -> Option<(Option<String>, String)> {
         return None;
     }
     claude_config_organization(&std::fs::read_to_string(path).ok()?)
+}
+
+pub fn same_owner(a: Option<&str>, b: Option<&str>) -> bool {
+    a.map(str::to_lowercase) == b.map(str::to_lowercase)
 }
 
 /// The email and organization in a `.claude.json`.

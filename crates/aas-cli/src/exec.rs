@@ -855,7 +855,7 @@ async fn auto_pick(
             Some(provider),
             exclude,
             aas_providers::UsageCacheMode::PreferCache,
-            everywhere,
+            (!everywhere).then_some(crate::here::Scope::Here),
         ),
     )
     .await
@@ -886,6 +886,7 @@ async fn auto_pick(
             continue;
         }
         let of = place.folder().map(|folder| format!(", for {folder}"));
+        let of = of.or_else(|| place.owner().map(|owner| format!(", of {owner}")));
         let summary = pick_summary(candidate, Some(eligible));
         eprintln!("aas: → {summary}{}", of.unwrap_or_default());
         // It may be the best only because others were set aside.
@@ -920,6 +921,11 @@ async fn auto_pick(
         Some(folder) => eprintln!(
             "aas: no {provider} account for {folder} is known to have quota left. No other is used \
              here; to run one once: aas exec <account> --anyway"
+        ),
+        None if place.leaves_out_owners() => eprintln!(
+            "aas: no {provider} account {} has usable quota; using {instead}. To pick among all: aas \
+             exec {provider} --anyway",
+            crate::here::whose(place.owner())
         ),
         None => eprintln!("aas: no {provider} account has usable quota; using {instead}."),
     }

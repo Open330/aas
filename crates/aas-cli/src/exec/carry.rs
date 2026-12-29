@@ -2,6 +2,7 @@
 //! closed, aas looks at whether the conversation ended at a usage limit and offers to open it with
 //! the next account, or without a terminal prints the command that does.
 
+use crate::here::whose;
 use aas_core::naming::shell_arg;
 use aas_core::{model::now_iso, store::AccountStore, AccountRecord};
 use serde_json::Value;
@@ -152,12 +153,14 @@ impl Watch {
         let projects = self.home.join("projects");
         if let Some(own) = self.own.first() {
             let folders = std::fs::read_dir(projects).into_iter().flatten().flatten();
-            let mut files = folders.map(|folder| folder.path().join(format!("{own}.jsonl")));
-            let file = files.find(|file| file.is_file());
-            let id = own.clone();
-            return file
-                .map(|file| (Conversation { id, ours: true }, file))
-                .into_iter()
+            let files = folders.map(|folder| folder.path().join(format!("{own}.jsonl")));
+            // One that was opened in two folders is in both; the one written to now is this run's.
+            return files
+                .filter(|file| file.is_file())
+                .map(|file| {
+                    let id = own.clone();
+                    (Conversation { id, ours: true }, file)
+                })
                 .collect();
         }
         // It did not say which one it is in, so these are only of the same folder.
@@ -560,36 +563,67 @@ pub(crate) fn shares_conversations(account: &AccountRecord) -> bool {
     share.is_none_or(|parts| parts.iter().any(|part| part == "sessions"))
 }
 
-/// The account that goes on: the best one with quota that may run in this folder and sees the
-/// conversation.
-async fn next(
-    store: &AccountStore,
-    from: &AccountRecord,
-) -> anyhow::Result<Option<(AccountRecord, String)>> {
+/// The account that goes on.
+struct Next {
+    account: AccountRecord,
+    summary: String,
+    /// It is of another owner, and no account of the same one has quota left.
+    crosses: bool,
+}
+
+/// The best account with quota that may run in this folder and sees the conversation. One of another
+/// owner (`aas owner`) only if the same owner has none.
+async fn next(store: &AccountStore, from: &AccountRecord) -> anyhow::Result<Option<Next>> {
+    use crate::here::Scope;
     let spent = SPENT.lock().map(|spent| spent.clone()).unwrap_or_default();
-    let ranked = tokio::time::timeout(
-        super::PICK_TIMEOUT,
-        crate::candidates::rank(
-            store,
-            Some(&from.provider),
-            &spent,
-            aas_providers::UsageCacheMode::PreferCache,
-            false,
-        ),
-    )
-    .await??;
-    for candidate in ranked.iter().filter(|candidate| candidate.eligible) {
-        let Some(account) = store.get(&candidate.provider, &candidate.name)? else {
-            continue;
-        };
-        if account.endpoint() == from.endpoint()
-            && shares_conversations(&account)
-            && super::can_run(store, &account).await
+    for scope in [Scope::From(from), Scope::AnyOwner] {
+        let ranked = tokio::time::timeout(
+            super::PICK_TIMEOUT,
+            crate::candidates::rank(
+                store,
+                Some(&from.provider),
+                &spent,
+                aas_providers::UsageCacheMode::PreferCache,
+                Some(scope),
+            ),
+        )
+        .await??;
+        for candidate in ranked.iter().filter(|candidate| candidate.eligible) {
+            let Some(account) = store.get(&candidate.provider, &candidate.name)? else {
+                continue;
+            };
+            if account.endpoint() == from.endpoint()
+                && shares_conversations(&account)
+                && super::can_run(store, &account).await
+            {
+                return Ok(Some(Next {
+                    crosses: !account.has_owner_of(from),
+                    account,
+                    summary: crate::exec::pick_summary(candidate, None),
+                }));
+            }
+        }
+        if !ranked
+            .iter()
+            .any(|candidate| candidate.reason == "other_owner")
         {
-            return Ok(Some((account, crate::exec::pick_summary(candidate, None))));
+            break;
         }
     }
     Ok(None)
+}
+
+/// Said before the next account is, if it is someone else's.
+fn say_crossing(next: &Next, from: &AccountRecord) {
+    if next.crosses {
+        eprintln!(
+            "     No other {} account {} is known to have quota left. {} is {}.",
+            from.provider,
+            whose(from.owner()),
+            next.account.name,
+            whose(next.account.owner())
+        );
+    }
 }
 
 /// After the agent closed: the account and arguments to start next, if the person says so.
@@ -636,12 +670,14 @@ pub async fn offer(
     let place = crate::here::Place::now(store, provider)?;
     let of = place.folder().map(|folder| format!(" for {folder}"));
     let of = of.unwrap_or_default();
-    let Some((to, summary)) = next(store, from).await.unwrap_or_default() else {
+    let Some(next) = next(store, from).await.unwrap_or_default() else {
         eprintln!(
             "     No other {provider} account{of} is known to have quota left (see: aas usage)."
         );
         return Ok(None);
     };
+    say_crossing(&next, from);
+    let (to, summary) = (&next.account, &next.summary);
     let id = stopped.id.unwrap_or_default();
     let (args, left_out) = again(provider, &id, forward);
     let mut rest: Vec<String> = options.iter().map(|option| option.to_string()).collect();
@@ -661,9 +697,16 @@ pub async fn offer(
     eprintln!("     Next{of}: {summary}");
     // In a folder that is kept to its accounts the choice was made; elsewhere the next account may
     // be of another employer or client, and the conversation goes to it.
-    let decided = left_out.is_empty() && enter_is_yes(&place, from);
+    let decided = left_out.is_empty() && !next.crosses && enter_is_yes(&place, from);
     let question = if decided {
         format!("     Go on with this conversation on {}?", to.name)
+    } else if next.crosses {
+        format!(
+            "     Send this conversation, which is {}, to {} {}?",
+            whose(from.owner()),
+            to.name,
+            whose(to.owner())
+        )
     } else {
         format!(
             "     Go on with this conversation on {} instead of {}? It is then sent with that login.",
@@ -671,7 +714,7 @@ pub async fn offer(
         )
     };
     if yes(question, decided).await? {
-        return Ok(Some((to.name, rest)));
+        return Ok(Some((to.name.clone(), rest)));
     }
     eprintln!("     Later:  {command}");
     Ok(None)
@@ -725,7 +768,7 @@ pub async fn offer_at_start(
     if let Ok(mut spent) = SPENT.lock() {
         spent.push(from.name.clone());
     }
-    let Some((to, summary)) = next(store, from).await.unwrap_or_default() else {
+    let Some(next) = next(store, from).await.unwrap_or_default() else {
         return Ok(None);
     };
     let place = crate::here::Place::now(store, provider)?;
@@ -733,9 +776,16 @@ pub async fn offer_at_start(
         "aas: {provider}/{} has nothing left of its {window}",
         from.name
     );
-    eprintln!("     Next: {summary}");
-    let question = format!("     Start on {} instead?", to.name);
-    Ok(yes(question, enter_is_yes(&place, from))
+    say_crossing(&next, from);
+    let to = next.account;
+    eprintln!("     Next: {}", next.summary);
+    let of = if next.crosses {
+        format!(" {}", whose(to.owner()))
+    } else {
+        String::new()
+    };
+    let question = format!("     Start on {}{of} instead?", to.name);
+    Ok(yes(question, !next.crosses && enter_is_yes(&place, from))
         .await?
         .then_some(to))
 }

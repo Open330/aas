@@ -27,7 +27,8 @@ now=$(date -u +%Y-%m-%dT%H:%M:%S.999Z)
 if [ -z "$SILENT" ]; then
   mkdir -p "$home/sessions"
   echo '{"sessionId":"'$id'","startedAt":'$(date +%s)000'}' > "$home/sessions/$$.json"
-  sleep 0.6
+  # Long enough to be seen on a busy computer.
+  sleep 3
 fi
 [ -z "$BESIDE" ] || echo "$BESIDE" | sed "s/NOW/$now/" > "$folder/beside.jsonl"
 case "$login" in
@@ -497,5 +498,105 @@ fn the_next_account_keeps_to_the_rules_however_the_provider_is_written() {
             said.contains("aas exec claude → claude/home"),
             "{provider}: {said}"
         );
+    }
+}
+
+#[test]
+fn without_an_owner_nothing_changes() {
+    let f = Fixture::new();
+    f.run("project", &["switch", "home"]);
+    let file = f.dir.join("aas/accounts.json");
+    let before = std::fs::read_to_string(&file).unwrap();
+    let all = || {
+        let said = [
+            &["exec", "claude"][..],
+            &["candidates", "claude"],
+            &["list"],
+            &["status"],
+        ]
+        .map(|args| f.run("project", args).1);
+        // How old a reading is differs from one moment to the next.
+        said.map(|said| said.split(", cached").next().unwrap().to_string())
+    };
+    // Read once, so that every later answer is the kept one.
+    f.run("project", &["usage"]);
+    let first = all();
+    assert!(first[0].contains("ran work"), "{first:?}");
+    assert!(!first.concat().contains("owner"), "{first:?}");
+    f.run("project", &["owner", "tight", "acme"]);
+    assert_ne!(first, all());
+    f.run("project", &["owner", "tight", "--clear"]);
+    assert_eq!(first, all());
+    let json = |text: &str| serde_json::from_str::<serde_json::Value>(text).unwrap();
+    let after = std::fs::read_to_string(&file).unwrap();
+    assert_eq!(json(&before)["accounts"], json(&after)["accounts"]);
+}
+
+#[test]
+fn an_account_is_picked_only_for_its_owner() {
+    let f = Fixture::new();
+    f.run("project", &["switch", "home"]);
+    f.run("project", &["owner", "work", "Company"]);
+    f.run("project", &["owner", "work.codex", "company"]);
+    let ran = |args: &[&str]| f.run("project", args).1;
+    // `work` has the most left, and is not mine.
+    let said = ran(&["exec", "claude"]);
+    assert!(said.contains("ran tight"), "{said}");
+    let said = ran(&["candidates", "claude"]);
+    let line = said.lines().find(|line| line.contains("claude/work"));
+    assert!(line.unwrap().contains("other_owner"), "{said}");
+    assert!(ran(&["exec", "work"]).contains("ran work"));
+    let said = ran(&["exec", "claude", "--anyway"]);
+    assert!(
+        said.contains("ran work") && said.contains("every owner"),
+        "{said}"
+    );
+    // The other way round.
+    ran(&["switch", "work"]);
+    let said = ran(&["exec", "claude"]);
+    assert!(
+        said.contains("ran work") && said.contains("1 candidate"),
+        "{said}"
+    );
+    let said = ran(&["owner"]);
+    assert!(
+        said.contains("Company  claude/work, codex/work.codex"),
+        "{said}"
+    );
+    // It stays through a rename, and when the account is stored again without it.
+    ran(&["rename", "work", "office"]);
+    ran(&["rename", "office", "work"]);
+    ran(&["import", f.dir.join("bundle.json").to_str().unwrap()]);
+    assert_eq!(ran(&["owner", "work"]).trim(), "Company");
+    // An owner stands for its accounts in a folder, whatever is the default.
+    ran(&["switch", "home"]);
+    let (_, said) = f.run("client", &["here", "company", "--exec-only"]);
+    assert!(said.contains("work.codex"), "{said}");
+    let (_, said) = f.run("client", &["exec", "claude"]);
+    assert!(said.contains("ran work"), "{said}");
+}
+
+#[test]
+fn a_conversation_crosses_to_another_owner_only_after_a_yes() {
+    let f = Fixture::new();
+    f.run("project", &["owner", "work", "company"]);
+    f.run("project", &["owner", "home", "company"]);
+    // `tight` has more left, but is of another owner.
+    let (_, said) = f.run("project", &["exec", "work"]);
+    assert!(said.contains("aas exec home -- --resume"), "{said}");
+    assert!(!said.contains("tight"), "{said}");
+
+    f.run("project", &["owner", "home", "acme"]);
+    let (_, said) = f.run("project", &["exec", "work"]);
+    let whose = "No other claude account of company is known to have quota left. tight is without an owner.";
+    assert!(said.contains(whose), "{said}");
+    for (answer, moved) in [("\n", false), ("y\n", true)] {
+        // Also where Enter means yes among the folder's accounts.
+        f.run("client", &["here", "work", "home", "--exec-only"]);
+        let start = f.command("client", &["exec", "work"]);
+        let (_, said) = f.answered(start, &[answer]);
+        let question = "Send this conversation, which is of company, to home of acme? [y/N]";
+        assert!(said.contains(question), "{said}");
+        assert_eq!(said.contains("ran home"), moved, "{said}");
     }
 }

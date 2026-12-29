@@ -371,7 +371,10 @@ impl AccountStore {
                 rec.email = rec.email.or_else(|| existing.email.clone());
                 rec.share = rec.share.or_else(|| existing.share.clone());
                 rec.profile_type = rec.profile_type.or(existing.profile_type);
+                // Signing in again notes the organization, and must not take away whose it is.
+                let owner = rec.owner().or(existing.owner()).map(str::to_string);
                 rec.meta = rec.meta.or_else(|| existing.meta.clone());
+                rec.set_owner(owner.as_deref());
                 // Signing in again or restoring a bundle written before the flag existed must not
                 // bring a hidden account back into automatic picks; only `unhide` does that.
                 rec.hidden = rec.hidden || existing.hidden;
@@ -509,6 +512,29 @@ impl AccountStore {
                     name: name.into(),
                 })?;
             acc.hidden = hidden;
+            self.save_unlocked(&store)
+        })
+    }
+
+    /// Say whose account it is, or with `None` that it is nobody's in particular.
+    pub fn set_owner(
+        &self,
+        provider: &str,
+        name: &str,
+        owner: Option<&str>,
+    ) -> Result<(), StoreError> {
+        self.with_exclusive(|| {
+            let prov = canonical_provider(provider);
+            let mut store = self.load_unlocked()?;
+            let acc = store
+                .accounts
+                .iter_mut()
+                .find(|a| canonical_provider(&a.provider) == prov && a.name == name)
+                .ok_or_else(|| StoreError::NotFound {
+                    provider: provider.into(),
+                    name: name.into(),
+                })?;
+            acc.set_owner(owner);
             self.save_unlocked(&store)
         })
     }

@@ -159,10 +159,93 @@ pub struct Place {
     only: Option<(String, Vec<String>)>,
     /// Accounts that other folders keep for themselves, and those folders.
     kept: Vec<(String, String)>,
+    /// Whose accounts are picked: those of the account in use. Counts only if there are `others`.
+    owner: Option<String>,
+    /// Accounts of another owner, which are not picked, and whose they are.
+    others: Vec<(String, Option<String>)>,
+}
+
+/// Whose accounts may be picked, besides what the folder says.
+#[derive(Clone, Copy)]
+pub enum Scope<'a> {
+    /// For a new start: those of the owner of the account in use. Where a folder names its accounts,
+    /// the choice was made there.
+    Here,
+    /// To go on with a conversation of this account.
+    From(&'a AccountRecord),
+    AnyOwner,
+}
+
+/// Whose accounts are picked, and the others with their owners.
+type Owners = (Option<String>, Vec<(String, Option<String>)>);
+
+/// The accounts that are left out because they are someone else's, and whose the picked ones are.
+/// None is left out as long as no account has an owner.
+fn of_others(
+    store: &AccountStore,
+    provider: &str,
+    scope: Scope,
+    limited: bool,
+) -> anyhow::Result<Owners> {
+    let accounts = store.list(Some(provider))?;
+    if accounts.iter().all(|account| account.owner().is_none()) {
+        return Ok((None, Vec::new()));
+    }
+    let owner = match scope {
+        Scope::AnyOwner => return Ok((None, Vec::new())),
+        Scope::Here if limited => return Ok((None, Vec::new())),
+        Scope::From(account) => account.owner(),
+        Scope::Here => {
+            let active = store.get_active(provider)?;
+            // Nothing was switched to yet: then it is the login that the CLI has.
+            let current = || {
+                tokio::task::block_in_place(|| {
+                    tokio::runtime::Handle::current().block_on(async {
+                        for account in &accounts {
+                            if crate::exec::is_current_system_profile(provider, &account.name).await
+                            {
+                                return Some(account.name.clone());
+                            }
+                        }
+                        None
+                    })
+                })
+            };
+            let in_use = active.or_else(current);
+            let in_use = in_use.and_then(|name| accounts.iter().find(|a| a.name == name));
+            match in_use {
+                Some(account) => account.owner(),
+                None => {
+                    let first = accounts[0].owner();
+                    let all = accounts
+                        .iter()
+                        .all(|a| aas_core::model::same_owner(a.owner(), first));
+                    first.filter(|_| all)
+                }
+            }
+        }
+    };
+    let owner = owner.map(str::to_string);
+    let others = accounts
+        .iter()
+        .filter(|account| !aas_core::model::same_owner(account.owner(), owner.as_deref()))
+        .map(|account| (account.name.clone(), account.owner().map(str::to_string)))
+        .collect();
+    Ok((owner, others))
 }
 
 impl Place {
     pub fn now(store: &AccountStore, provider: &str) -> anyhow::Result<Self> {
+        Self::scoped(store, provider, Scope::Here)
+    }
+
+    pub fn scoped(store: &AccountStore, provider: &str, scope: Scope) -> anyhow::Result<Self> {
+        let mut place = Self::by_folder(store, provider)?;
+        (place.owner, place.others) = of_others(store, provider, scope, place.is_limited())?;
+        Ok(place)
+    }
+
+    fn by_folder(store: &AccountStore, provider: &str) -> anyhow::Result<Self> {
         let rules = Rules::load()?;
         if rules.folders.is_empty() {
             return Ok(Self::default());
@@ -187,7 +270,11 @@ impl Place {
                 kept.push((account.name, folders.join(" and ")));
             }
         }
-        Ok(Self { only, kept })
+        Ok(Self {
+            only,
+            kept,
+            ..Self::default()
+        })
     }
 
     pub fn is_limited(&self) -> bool {
@@ -203,17 +290,34 @@ impl Place {
 
     /// Why an automatic pick here must leave the account out, as `aas candidates` says it.
     pub fn leaves_out(&self, name: &str) -> Option<&'static str> {
-        if self.is_limited() {
-            (!self.names(name)).then_some("not_for_this_folder")
+        if self.is_limited() && !self.names(name) {
+            Some("not_for_this_folder")
+        } else if !self.is_limited() && self.is_kept(name) {
+            Some("kept_for_another_folder")
         } else {
-            let mut kept = self.kept.iter();
-            kept.any(|(kept, _)| kept == name)
-                .then_some("kept_for_another_folder")
+            let mut others = self.others.iter();
+            others
+                .any(|(other, _)| other == name)
+                .then_some("other_owner")
         }
     }
 
+    /// Whether another folder keeps the account for itself.
+    pub fn is_kept(&self, name: &str) -> bool {
+        self.kept.iter().any(|(kept, _)| kept == name)
+    }
+
     pub fn leaves_out_any(&self) -> bool {
-        self.is_limited() || !self.kept.is_empty()
+        self.is_limited() || !self.kept.is_empty() || !self.others.is_empty()
+    }
+
+    /// Whose accounts are picked, if others are left out for that.
+    pub fn owner(&self) -> Option<&str> {
+        self.owner.as_deref().filter(|_| !self.others.is_empty())
+    }
+
+    pub fn leaves_out_owners(&self) -> bool {
+        !self.others.is_empty()
     }
 
     /// `~/work (client, client.codex)`, for a message.
@@ -288,6 +392,18 @@ impl Place {
             .iter()
             .map(|(name, folder)| format!("{name} for {folder}"))
             .collect();
+        if !self.others.is_empty() {
+            let others = self.others.iter().filter(|(name, _)| !self.is_kept(name));
+            let others = others.map(|(name, owner)| format!("{name} {}", whose(owner.as_deref())));
+            let all: Vec<_> = kept.into_iter().chain(others).collect();
+            return anyhow::anyhow!(
+                "No {provider} account{} can be picked here; the others are: {}. Nothing was started.\n  \
+                 Run one of them:       aas exec <account>\n  \
+                 Pick among them all:   aas exec {provider} --anyway",
+                self.owner.as_ref().map(|o| format!(" of {o}")).unwrap_or_default(),
+                all.join(", ")
+            );
+        }
         anyhow::anyhow!(
             "Every {provider} account is kept for a folder: {}. Nothing was started.\n  \
              Run one here once:  aas exec <account>\n  \
@@ -295,6 +411,82 @@ impl Place {
             kept.join(", ")
         )
     }
+}
+
+/// `of acme`, after the name of an account.
+pub fn whose(owner: Option<&str>) -> String {
+    owner.map_or("without an owner".to_string(), |owner| {
+        format!("of {owner}")
+    })
+}
+
+/// `aas owner`: whose the accounts are. aas does not go from one owner's to another's by itself.
+pub fn owner(
+    store: &AccountStore,
+    account: Option<&str>,
+    owner: Option<&str>,
+    clear: bool,
+) -> anyhow::Result<()> {
+    let Some(word) = account else {
+        let all = store.list(None)?;
+        let mut owners: Vec<&str> = Vec::new();
+        for owner in all.iter().filter_map(AccountRecord::owner) {
+            if !owners.iter().any(|o| o.eq_ignore_ascii_case(owner)) {
+                owners.push(owner);
+            }
+        }
+        if owners.is_empty() {
+            println!("No account has an owner, so aas picks among all of them.");
+            ui::hint("say whose one is:  aas owner <account> <company or client>");
+            return Ok(());
+        }
+        let list = |owner: Option<&str>| {
+            let of = all
+                .iter()
+                .filter(|a| aas_core::model::same_owner(a.owner(), owner));
+            let ids: Vec<_> = of.map(|a| format!("{}/{}", a.provider, a.name)).collect();
+            ids.join(", ")
+        };
+        for owner in &owners {
+            println!("{}  {}", ui::heading(owner), list(Some(owner)));
+        }
+        let rest = list(None);
+        if !rest.is_empty() {
+            println!("{}  {rest}", ui::dim("without an owner"));
+        }
+        return Ok(());
+    };
+    let account = accounts(store, &[word.to_string()], "aas owner")?.remove(0);
+    let id = format!("{}/{}", account.provider, account.name);
+    if clear {
+        store.set_owner(&account.provider, &account.name, None)?;
+        ui::success(format!("{id} has no owner any more"));
+        return Ok(());
+    }
+    let Some(owner) = owner else {
+        println!("{}", account.owner().unwrap_or("(none)"));
+        return Ok(());
+    };
+    let owner = owner.trim();
+    anyhow::ensure!(
+        !owner.is_empty() && owner.chars().count() <= 40 && !owner.contains(char::is_control),
+        "Not a name of an owner: {owner:?}. Take a short one, such as a company or client."
+    );
+    // As it was written first.
+    let all = store.list(None)?;
+    let known = all.iter().filter_map(AccountRecord::owner);
+    let owner = { known }
+        .find(|known| aas_core::model::same_owner(Some(known), Some(owner)))
+        .unwrap_or(owner);
+    store.set_owner(&account.provider, &account.name, Some(owner))?;
+    ui::success(format!("{id} is {}", whose(Some(owner))));
+    println!(
+        "  aas now picks it only while the default {0} account is {1} too, or in a folder that names it.\n  \
+         While it is the default, aas picks no {0} account that is not {1}.",
+        account.provider,
+        whose(Some(owner))
+    );
+    Ok(())
 }
 
 /// The folders that keep an account for themselves, for `aas list`.
@@ -342,6 +534,8 @@ pub fn say_anyway(store: &AccountStore, target: &str) -> anyhow::Result<()> {
             "aas: --anyway: this run is outside the rule of {}",
             place.described()
         );
+    } else if place.leaves_out_owners() && store.get_by_name(target)?.is_none() {
+        eprintln!("aas: --anyway: accounts of every owner may be picked");
     }
     Ok(())
 }
@@ -467,9 +661,21 @@ fn accounts(
             _ => (None, word.as_str()),
         };
         let wanted = provider.take().or(prefix);
-        let account = store
-            .get_by_name(name)?
-            .filter(|account| wanted.as_ref().is_none_or(|w| *w == account.provider));
+        let named = store.get_by_name(name)?;
+        if named.is_none() && command.starts_with("aas here") {
+            // An owner stands for the accounts it has now.
+            let of = store.list(wanted.as_deref())?.into_iter();
+            let of: Vec<_> = of
+                .filter(|a| a.owner().is_some())
+                .filter(|a| aas_core::model::same_owner(a.owner(), Some(name)))
+                .collect();
+            if !of.is_empty() {
+                found.extend(of);
+                continue;
+            }
+        }
+        let account =
+            named.filter(|account| wanted.as_ref().is_none_or(|w| *w == account.provider));
         match account {
             Some(account) => found.push(account),
             None => {
@@ -892,15 +1098,15 @@ mod tests {
     fn a_place_leaves_out_what_is_not_its_own() {
         let limited = Place {
             only: Some(("~/w".into(), vec!["client".into()])),
-            kept: vec![],
+            ..Place::default()
         };
         assert_eq!(limited.leaves_out("client"), None);
         assert_eq!(limited.leaves_out("home"), Some("not_for_this_folder"));
         assert!(limited.check("claude", "client").is_ok());
         assert!(limited.check("claude", "home").is_err());
         let open = Place {
-            only: None,
             kept: vec![("client".into(), "~/w".into())],
+            ..Place::default()
         };
         assert_eq!(open.leaves_out("client"), Some("kept_for_another_folder"));
         assert_eq!(open.leaves_out("home"), None);

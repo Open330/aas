@@ -248,6 +248,29 @@ directory (`folders.json`), not in the project, and are not part of `aas export 
 already running is not moved. `aas export` and `aas proxy` only warn, but plain `claude` in a shell that is
 still on another account by `aas export` does not start in the folder.
 
+## Whose account it is
+
+If some accounts are a company's or a client's, say so once:
+
+```bash
+aas owner work company          # and the same for each other account of it
+aas owner client acme
+```
+
+aas then never goes from one owner's account to another's by itself. Accounts without an owner belong together,
+so as long as you set none, nothing changes.
+
+- `aas exec claude` picks among the accounts of the same owner as your default account (`aas switch`). To pick
+  among all of them: `aas exec claude --anyway`. An account that you name always runs.
+- At the usage limit the next account of the same owner is offered. If there is none with quota left, aas names
+  the best other one and whose it is, and moves the conversation only after a `y`; Enter alone means no.
+- In a folder kept to its accounts the folder decides which are picked. `aas here acme` names all accounts that
+  `acme` has at that time.
+- `aas owner` lists who has which, `aas list` shows it, and `aas owner work --clear` takes it back.
+
+It does not hide anything: accounts still see each other's conversations, as in the agent's own list, unless you
+separate them with `aas sharing <account> --isolate sessions`.
+
 ## Agent skill and account fallback
 
 The bundled [aas skill](skills/aas/SKILL.md) teaches agents to discover registered
@@ -274,7 +297,7 @@ aas exec primary.codex --fallback backup.codex -- <agent arguments>
 100, where `aas usage --json` reports `null` for it.
 Eligible entries sort first, then by pace (below) descending, remaining quota descending, the
 active account, and ID ascending.
-Reasons are `quota_available`, `not_for_this_folder`, `kept_for_another_folder`, `hidden`, `excluded`, `usage_rate_limited`, `usage_error`,
+Reasons are `quota_available`, `not_for_this_folder`, `kept_for_another_folder`, `other_owner`, `hidden`, `excluded`, `usage_rate_limited`, `usage_error`,
 `usage_unknown`, or `quota_exhausted`. Eligibility is quota evidence, not a model
 compatibility or inference-auth guarantee. `--fresh` bypasses success and failure caches;
 usage endpoint cooldowns remain authoritative, except that a Claude long-lived token is
@@ -342,6 +365,7 @@ request is blocked. Start with `--fallback` to handle that case at the proxy lay
 | `exec <name> [target] [args…]` (alias `e`) | Run the native CLI under a profile. `<name>` is a stored account, or a provider to auto-pick from (`aas exec codex`; `--pick active` runs its active account instead). If `target` ≠ the profile's provider, requests route through the local **aas proxy** (cross-provider). `-b` full-access bypass; cross-run share flags `-s/-i/--share/--isolate/--keep-context`; `--` passes the rest to the agent. |
 | `export [name]` or `export <provider> <name>` `--all`, `--vault`, `-o <file>`, `--shell posix\|fish\|powershell` | Print shell env to use a profile in the current shell (`eval "$(aas export <name>)"`), or `--all` for a portable bundle of **every account + credential**. `--vault` encrypts it with an age/scrypt passphrase. |
 | `here [account…]` `--shared <account>`, `--setup`, `--clear`, `--list` | Show or set the accounts that this folder and everything below it may use ([Accounts of a folder](#accounts-of-a-folder)). |
+| `owner [account] [owner]` `--clear` | Say whose an account is, so that aas does not go from one owner's to another's by itself ([Whose account it is](#whose-account-it-is)). |
 | `sharing <name>` *share flags* | Show or change which state (sessions/skills/agents/hooks/settings) an isolated profile shares from the provider's home. |
 | `rename <from> <to>` | Rename an account, moving its profile home + markers. Codex rollout index paths follow the move; close its sessions and daemon first. |
 | `remove [provider] <name>` (alias `rm`) `--yes` | Remove a stored account, after a yes or with `--yes`. The agent's own CLI stays signed in if it was using that account; the command then says how to give that login up. |

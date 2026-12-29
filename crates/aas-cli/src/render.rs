@@ -75,6 +75,8 @@ pub struct ListRow {
     pub hidden: bool,
     /// The folder the account is kept for (`aas here`).
     pub folder: Option<String>,
+    /// Whose it is (`aas owner`).
+    pub owner: Option<String>,
 }
 
 pub fn render_list_table(rows: &[ListRow]) {
@@ -88,6 +90,9 @@ pub fn render_list_table(rows: &[ListRow]) {
         };
         if r.hidden {
             txt.push_str(" · hidden");
+        }
+        if let Some(owner) = &r.owner {
+            txt.push_str(&format!(" · of {owner}"));
         }
         if let Some(folder) = &r.folder {
             txt.push_str(&format!(" · for {folder}"));

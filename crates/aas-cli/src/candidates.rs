@@ -103,12 +103,12 @@ pub async fn rank(
     provider: Option<&str>,
     exclude: &[String],
     mode: UsageCacheMode,
-    everywhere: bool,
+    scope: Option<crate::here::Scope<'_>>,
 ) -> anyhow::Result<Vec<Candidate>> {
     let items =
         aas_providers::snapshot_sorted_with_cache(store, provider, AccountSort::Name, mode).await?;
     crate::background::refresh_stale(&items);
-    rank_items(store, provider, exclude, items, everywhere)
+    rank_items(store, provider, exclude, items, scope)
 }
 
 /// The same, of readings that are there already.
@@ -117,15 +117,15 @@ pub fn rank_items(
     provider: Option<&str>,
     exclude: &[String],
     items: Vec<aas_providers::AccountUsage>,
-    everywhere: bool,
+    scope: Option<crate::here::Scope<'_>>,
 ) -> anyhow::Result<Vec<Candidate>> {
-    // What `aas here` says about the current folder, for each provider.
+    // What `aas here` says about the current folder, and `aas owner`, for each provider.
     let mut places = std::collections::HashMap::new();
-    if !everywhere {
+    if let Some(scope) = scope {
         for account in store.list(provider)? {
             let key = account.provider.to_lowercase();
             if let std::collections::hash_map::Entry::Vacant(entry) = places.entry(key) {
-                entry.insert(crate::here::Place::now(store, &account.provider)?);
+                entry.insert(crate::here::Place::scoped(store, &account.provider, scope)?);
             }
         }
     }
@@ -216,7 +216,12 @@ pub async fn print_next(store: &AccountStore, ranked: &[Candidate]) -> anyhow::R
                 crate::exec::pick_summary(next, None)
             )),
             None => lines.push(format!(
-                "  {start:15}   no account is known to have quota left"
+                "  {start:15}   no account is known to have quota left{}",
+                if of.iter().any(|c| c.reason == "other_owner") {
+                    " (other owners' are not counted)"
+                } else {
+                    ""
+                }
             )),
         }
         let now = now_ms();
@@ -251,7 +256,12 @@ pub async fn print_next(store: &AccountStore, ranked: &[Candidate]) -> anyhow::R
         };
         // Accounts that share their sessions can go on with each other's conversations.
         if let Some(last) = last.filter(|_| ready.first().is_some_and(|c| !c.active)) {
-            if shared(&active.name)? && shared(&next.name)? {
+            let records = (
+                store.get(provider, &active.name)?,
+                store.get(provider, &next.name)?,
+            );
+            let same = matches!(&records, (Some(a), Some(b)) if a.has_owner_of(b));
+            if same && shared(&active.name)? && shared(&next.name)? {
                 lines.push(format!(
                     "  {:15}   go on with your last conversation in this folder, then on {}:  aas exec {provider} -- {last}",
                     "", next.name
@@ -302,7 +312,14 @@ pub async fn run(
     } else {
         UsageCacheMode::PreferCache
     };
-    let ranked = rank(store, provider.as_deref(), exclude, mode, false).await?;
+    let ranked = rank(
+        store,
+        provider.as_deref(),
+        exclude,
+        mode,
+        Some(crate::here::Scope::Here),
+    )
+    .await?;
     if !json {
         // Aligned for a person; one tab between the fields for a program.
         let terminal = std::io::IsTerminal::is_terminal(&std::io::stdout());

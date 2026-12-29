@@ -479,6 +479,37 @@ fn a_kept_account_that_the_cli_is_signed_in_to_does_not_run_elsewhere() {
 }
 
 #[test]
+fn before_the_first_switch_the_owner_is_the_one_of_the_login_in_use() {
+    let f = Fixture::new();
+    let native = f.dir.join("home/.claude");
+    std::fs::create_dir_all(&native).unwrap();
+    let login = json!({"claudeAiOauth":{"accessToken":"native","refreshToken":"r-native",
+        "expiresAt":4_000_000_000_000i64}});
+    std::fs::write(native.join(".credentials.json"), login.to_string()).unwrap();
+    f.ok("home", &["load", "claude", "native"]);
+    f.ok("home", &["owner", "native", "company"]);
+    let ran = f.ok("home", &["exec", "claude"]);
+    assert!(ran.contains("ran native"), "{ran}");
+    // Plain `claude` keeps the login it has.
+    f.ok("home", &["shim", "install"]);
+    let ran = text(&f.plain("claude", "home/mine"));
+    assert!(ran.contains("ran native"), "{ran}");
+    // The login is of no stored account: those without an owner belong together.
+    let other = login.to_string().replace("native", "other");
+    std::fs::write(native.join(".credentials.json"), other).unwrap();
+    let ran = f.ok("home", &["exec", "claude"]);
+    assert!(ran.contains("ran client"), "{ran}");
+    for (name, owner) in [("client", "acme"), ("home", "me"), ("spare", "me")] {
+        f.ok("home", &["owner", name, owner]);
+    }
+    let said = f.refused("home", &["exec", "claude"]);
+    assert!(
+        said.contains("client of acme") && said.contains("--anyway"),
+        "{said}"
+    );
+}
+
+#[test]
 fn the_login_the_cli_has_is_kept_if_it_is_not_the_one_of_the_folder() {
     let f = Fixture::new();
     let home = f.dir.join("home");
