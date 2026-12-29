@@ -257,9 +257,9 @@ impl Place {
             "This shell is on {provider}/{name}, which is not one of the {provider} accounts for {}. \
              Nothing was started.\n  \
              Run one of them:        aas exec {provider}\n  \
-             Take the shell off it:  unset {}",
+             Take the shell off it:  {}",
             self.described(),
-            shell_vars(provider)
+            leave_shell(provider)
         )
     }
 
@@ -305,21 +305,26 @@ pub fn kept_folders(provider: &str, name: &str) -> Option<String> {
     (!shown.is_empty()).then(|| shown.join(" and "))
 }
 
-/// What puts a shell on one account, for `unset`.
-fn shell_vars(provider: &str) -> String {
+/// How a shell is taken off the account it was put on.
+fn leave_shell(provider: &str) -> String {
+    let home = crate::exec::agent_home_env(provider);
+    if home == Some(aas_core::platform::AGY_HOME_ENV) {
+        // No shell can do without its `HOME`.
+        return "open a new terminal".to_string();
+    }
     let mut vars = vec![crate::exec::agent_home_env(provider).unwrap_or_default()];
     if provider == "claude" {
         vars.push("CLAUDE_CODE_OAUTH_TOKEN");
     }
-    vars.join(" ")
+    format!("unset {}", vars.join(" "))
 }
 
 /// After a switch: a terminal that `aas export` has put on another account does not follow it.
 pub fn warn_shell(store: &AccountStore, provider: &str, name: &str) -> anyhow::Result<()> {
     if let Some(other) = shell_account(store, provider)?.filter(|other| other != name) {
         ui::warn(format!(
-            "this terminal stays on {provider}/{other}, which was exported in it. To follow the switch:  unset {}",
-            shell_vars(provider)
+            "this terminal stays on {provider}/{other}, which was exported in it. To follow the switch:  {}",
+            leave_shell(provider)
         ));
     }
     Ok(())
@@ -559,7 +564,7 @@ fn whole_rule(providers: &[&str], words: &[String], shared: &[String]) -> anyhow
         .filter(|bin| !crate::shim::follows(bin) && crate::shim::shim_dir().join(bin).is_file())
         .collect();
     let (file, line) = crate::shim::path_line();
-    if miss.is_empty() || cfg!(windows) || crate::shim::has_line(&file, &line) {
+    if miss.is_empty() || cfg!(windows) || crate::shim::is_set_up(&file, &line, &miss) {
         return Ok(false);
     }
     let bins: Vec<_> = miss.iter().map(|bin| format!("`{bin}`")).collect();
@@ -608,10 +613,9 @@ fn print_bare(limited: &[String], setup: bool) -> anyhow::Result<()> {
     let (file, line) = crate::shim::path_line();
     let at = shown(&file);
     let possible = there && !cfg!(windows);
-    let mut added = crate::shim::has_line(&file, &line);
+    let mut added = crate::shim::is_set_up(&file, &line, &miss);
     if possible && !added && setup {
-        crate::shim::add_line(&file, &line)
-            .map_err(|error| anyhow::anyhow!("could not add the line to {at}: {error}"))?;
+        crate::shim::add_line(&file, &line)?;
         added = true;
     }
     if possible && added {
@@ -646,7 +650,8 @@ fn print_bare(limited: &[String], setup: bool) -> anyhow::Result<()> {
 
 /// Whether an interactive shell that is not a login shell reads the file as well.
 fn at_startup(file: &Path) -> bool {
-    file.file_name().is_some_and(|name| name != ".bash_profile")
+    let login = [".bash_profile", ".bash_login", ".profile"];
+    !login.iter().any(|name| file.ends_with(name))
 }
 
 /// Ask before a startup file is changed.

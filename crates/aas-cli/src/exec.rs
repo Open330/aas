@@ -713,7 +713,8 @@ async fn pick_in_place(
     let mut accounts = store.list(Some(provider))?;
     let free = match &active {
         Some(active) => !left_out(active),
-        None => accounts.is_empty() || accounts.iter().any(|a| !left_out(&a.name)),
+        // The login the CLI has may then be one that another folder keeps.
+        None => !accounts.iter().any(|a| left_out(&a.name)),
     };
     if !place.is_limited() && free {
         return Ok(None);
@@ -734,7 +735,7 @@ async fn pick_in_place(
 }
 
 /// Not a system profile whose stored login may be out of date.
-async fn can_run(store: &AccountStore, account: &aas_core::AccountRecord) -> bool {
+pub(crate) async fn can_run(store: &AccountStore, account: &aas_core::AccountRecord) -> bool {
     account.profile_type != Some(ProfileType::System)
         || !matches!(
             system_run(store, &account.provider, &account.name).await,
@@ -1224,7 +1225,8 @@ pub async fn cmd_exec(store: &AccountStore, name: &str, rest: &[String]) -> anyh
     if !use_proxy {
         let home = env.get(spec.home_env).map(PathBuf::from);
         let home = home.or_else(|| platform::system_home_for(&profile_provider));
-        watch = home.and_then(|home| carry::Watch::start(&profile_provider, home));
+        watch = home
+            .and_then(|home| carry::Watch::start(&profile_provider, home, &exec_args.forward_args));
     }
     let code = match cmd.spawn() {
         Ok(mut child) => {

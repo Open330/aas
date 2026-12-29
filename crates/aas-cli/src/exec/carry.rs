@@ -28,7 +28,16 @@ pub struct Watch {
     folder: PathBuf,
     since: SystemTime,
     since_iso: String,
+    /// What the agent was started with.
+    forward: Vec<String>,
     own: Option<String>,
+}
+
+/// A conversation that was written to while the agent ran.
+struct Conversation {
+    id: String,
+    /// Whether it can be tied to this run, and is not only of the same folder.
+    ours: bool,
 }
 
 /// A conversation that ended at a usage limit.
@@ -41,7 +50,7 @@ struct Stopped {
 
 impl Watch {
     /// `None` for an agent whose conversations aas cannot read.
-    pub fn start(provider: &str, home: PathBuf) -> Option<Self> {
+    pub fn start(provider: &str, home: PathBuf, forward: &[String]) -> Option<Self> {
         if !matches!(provider, "claude" | "codex") {
             return None;
         }
@@ -51,6 +60,7 @@ impl Watch {
             folder: std::env::current_dir().ok()?,
             since: SystemTime::now(),
             since_iso: now_iso(),
+            forward: forward.to_vec(),
             own: None,
         })
     }
@@ -87,28 +97,25 @@ impl Watch {
     /// The conversation of this run, if a usage limit ended it. Another one in the same folder at
     /// the same time is not taken for it.
     fn stopped(&self) -> Option<Stopped> {
-        let mut changed = match self.provider.as_str() {
+        let changed = match self.provider.as_str() {
             "claude" => self.claude_conversations(),
             _ => self.codex_conversations(),
         };
-        if let Some(own) = &self.own {
-            changed.retain(|(id, _)| id == own);
-        }
         // The file may have been written in the second before this run; what it says is exact.
         let during: Vec<_> = changed
             .into_iter()
-            .filter_map(|(id, file)| {
+            .filter_map(|(conversation, file)| {
                 let end = tail(&file)?;
                 let why = || limit_at_the_end(&self.provider, &end, &self.since_iso);
-                said_since(&end, &self.since_iso).then(|| (id, why()))
+                said_since(&end, &self.since_iso).then(|| (conversation, why()))
             })
             .collect();
-        let certain = during.len() == 1;
-        let (id, why) = during
+        let one = during.len() == 1;
+        let (conversation, why) = during
             .into_iter()
-            .find_map(|(id, why)| why.map(|why| (id, why)))?;
+            .find_map(|(conversation, why)| why.map(|why| (conversation, why)))?;
         Some(Stopped {
-            id: certain.then_some(id),
+            id: (one && conversation.ours).then_some(conversation.id),
             why,
         })
     }
@@ -119,7 +126,19 @@ impl Watch {
         changed.is_ok_and(|at| at + Duration::from_secs(1) >= self.since)
     }
 
-    fn claude_conversations(&self) -> Vec<(String, PathBuf)> {
+    fn claude_conversations(&self) -> Vec<(Conversation, PathBuf)> {
+        let projects = self.home.join("projects");
+        if let Some(own) = &self.own {
+            let folders = std::fs::read_dir(projects).into_iter().flatten().flatten();
+            let mut files = folders.map(|folder| folder.path().join(format!("{own}.jsonl")));
+            let file = files.find(|file| file.is_file());
+            let id = own.clone();
+            return file
+                .map(|file| (Conversation { id, ours: true }, file))
+                .into_iter()
+                .collect();
+        }
+        // It did not say which one it is in, so these are only of the same folder.
         let folder = self.folder.to_string_lossy();
         let name: String = folder
             .encode_utf16()
@@ -128,7 +147,7 @@ impl Watch {
                 _ => '-',
             })
             .collect();
-        let files = std::fs::read_dir(self.home.join("projects").join(name));
+        let files = std::fs::read_dir(projects.join(name));
         files
             .into_iter()
             .flatten()
@@ -136,11 +155,15 @@ impl Watch {
             .map(|entry| entry.path())
             .filter(|file| file.extension().is_some_and(|ext| ext == "jsonl"))
             .filter(|file| self.changed_since(file))
-            .filter_map(|file| Some((file.file_stem()?.to_str()?.to_string(), file)))
+            .filter_map(|file| {
+                let id = file.file_stem()?.to_str()?.to_string();
+                Some((Conversation { id, ours: false }, file))
+            })
             .collect()
     }
 
-    fn codex_conversations(&self) -> Vec<(String, PathBuf)> {
+    fn codex_conversations(&self) -> Vec<(Conversation, PathBuf)> {
+        let account = self.codex_account();
         // sessions/<year>/<month>/<day>/rollout-*.jsonl; a resumed one stays where it was.
         let mut folders = vec![(self.home.join("sessions"), 0)];
         let mut found = Vec::new();
@@ -154,8 +177,8 @@ impl Watch {
                 } else if path.extension().is_some_and(|ext| ext == "jsonl")
                     && self.changed_since(&path)
                 {
-                    if let Some(id) = self.codex_id(&path) {
-                        found.push((id, path));
+                    if let Some(found_one) = self.codex_conversation(&path, account.as_deref()) {
+                        found.push((found_one, path));
                     }
                 }
             }
@@ -163,16 +186,38 @@ impl Watch {
         found
     }
 
-    /// The id of a conversation of this folder that a person can go on with, not of a subagent.
-    fn codex_id(&self, file: &Path) -> Option<String> {
+    /// The ChatGPT account of this run.
+    fn codex_account(&self) -> Option<String> {
+        let auth = std::fs::read(self.home.join("auth.json")).ok()?;
+        let auth: Value = serde_json::from_slice(&auth).ok()?;
+        auth["tokens"]["account_id"].as_str().map(str::to_string)
+    }
+
+    /// A conversation of this folder that a person can go on with, not of a subagent. Codex says
+    /// which account began it, but not which process is in it.
+    fn codex_conversation(&self, file: &Path, account: Option<&str>) -> Option<Conversation> {
         let mut first = String::new();
         let file = std::fs::File::open(file).ok()?.take(TAIL);
         std::io::BufReader::new(file).read_line(&mut first).ok()?;
         let line: Value = serde_json::from_str(&first).ok()?;
         let meta = &line["payload"];
         let here = Path::new(meta["cwd"].as_str()?) == self.folder;
-        (line["type"] == "session_meta" && here && meta["source"].is_string())
-            .then(|| meta["id"].as_str().map(str::to_string))?
+        if line["type"] != "session_meta" || !here || !meta["source"].is_string() {
+            return None;
+        }
+        let id = meta["id"].as_str()?.to_string();
+        let began = meta["timestamp"].as_str().unwrap_or_default();
+        let ours = if began >= self.since_iso.as_str() {
+            match (meta["creator_account_id"].as_str(), account) {
+                // Another account's session beside this one.
+                (Some(creator), Some(account)) if creator != account => return None,
+                (creator, account) => creator.is_some() && account.is_some(),
+            }
+        } else {
+            // An older one is ours if this run was started to open it.
+            self.forward.contains(&id)
+        };
+        Some(Conversation { id, ours })
     }
 }
 
@@ -209,11 +254,11 @@ fn limit_at_the_end(provider: &str, end: &str, since: &str) -> Option<String> {
         return None;
     }
     let said = if provider == "claude" {
+        // A request that was only turned away for the moment has neither.
         let limit = last["isApiErrorMessage"] == true
             && last["error"] == "rate_limit"
-            && last["apiErrorStatus"]
-                .as_u64()
-                .is_none_or(|status| status == 429);
+            && (last["apiError"] == "usage_limit_reached"
+                || last["quotaLimits"]["status"] == "rejected");
         limit.then(|| last["message"]["content"][0]["text"].as_str())?
     } else {
         let error = &last["payload"]["error"];
@@ -231,92 +276,147 @@ fn limit_at_the_end(provider: &str, end: &str, since: &str) -> Option<String> {
     })
 }
 
+/// Options with one value, with any number of values, and with none, that a conversation is opened
+/// again with; and those that made sense only for the first start.
+struct Options {
+    valued: &'static [&'static str],
+    several: &'static [&'static str],
+    plain: &'static [&'static str],
+    dropped: &'static [&'static str],
+}
+
+const CLAUDE: Options = Options {
+    valued: &[
+        "--model",
+        "--fallback-model",
+        "--permission-mode",
+        "--effort",
+        "--settings",
+        "--setting-sources",
+        "--agent",
+        "--agents",
+        "--system-prompt",
+        "--system-prompt-file",
+        "--append-system-prompt",
+        "--append-system-prompt-file",
+        "--permission-prompt-tool",
+        "--plugin-dir",
+    ],
+    several: &[
+        "--allowedTools",
+        "--allowed-tools",
+        "--disallowedTools",
+        "--disallowed-tools",
+        "--tools",
+        "--add-dir",
+        "--mcp-config",
+        "--betas",
+    ],
+    plain: &[
+        "--dangerously-skip-permissions",
+        "--allow-dangerously-skip-permissions",
+        "--strict-mcp-config",
+        "--disable-slash-commands",
+        "--verbose",
+        "--ide",
+        "--chrome",
+        "--no-chrome",
+    ],
+    dropped: &[
+        "-c",
+        "--continue",
+        "-r",
+        "--resume",
+        "--session-id",
+        "--fork-session",
+        "-n",
+        "--name",
+        "-p",
+        "--print",
+    ],
+};
+
+const CODEX: Options = Options {
+    valued: &[
+        "-m",
+        "--model",
+        "-p",
+        "--profile",
+        "-s",
+        "--sandbox",
+        "-a",
+        "--ask-for-approval",
+        "-c",
+        "--config",
+        "-C",
+        "--cd",
+        "--add-dir",
+        "--enable",
+        "--disable",
+        "--local-provider",
+    ],
+    several: &[],
+    plain: &[
+        "--yolo",
+        "--dangerously-bypass-approvals-and-sandbox",
+        "--dangerously-bypass-hook-trust",
+        "--full-auto",
+        "--search",
+        "--oss",
+        "--no-daemon",
+        "--no-alt-screen",
+    ],
+    dropped: &["--last", "--all"],
+};
+
 /// The arguments that open a conversation again as it was started, and the options that are left
-/// out because only the agent knows whether they take a value.
+/// out because aas does not know them.
 fn again(provider: &str, id: &str, forward: &[String]) -> (Vec<String>, Vec<String>) {
-    let (mut args, valued, plain, dropped): (_, &[&str], &[&str], &[&str]) = match provider {
-        "claude" => (
-            vec!["--resume".to_string(), id.to_string()],
-            &[
-                "--model",
-                "--permission-mode",
-                "--effort",
-                "--settings",
-                "--agent",
-                "--append-system-prompt",
-            ],
-            &[
-                "--dangerously-skip-permissions",
-                "--allow-dangerously-skip-permissions",
-                "--verbose",
-                "--ide",
-                "--chrome",
-            ],
-            &[
-                "-c",
-                "--continue",
-                "-r",
-                "--resume",
-                "--session-id",
-                "--fork-session",
-                "-n",
-                "--name",
-                "-p",
-                "--print",
-            ],
-        ),
-        _ => (
-            vec!["resume".to_string(), id.to_string()],
-            &[
-                "-m",
-                "--model",
-                "-p",
-                "--profile",
-                "-s",
-                "--sandbox",
-                "-a",
-                "--ask-for-approval",
-                "-c",
-                "--config",
-            ],
-            &[
-                "--yolo",
-                "--dangerously-bypass-approvals-and-sandbox",
-                "--full-auto",
-                "--search",
-                "--no-daemon",
-                "--no-alt-screen",
-            ],
-            &["--last", "--all"],
-        ),
+    let (open, known) = match provider {
+        "claude" => ("--resume", &CLAUDE),
+        _ => ("resume", &CODEX),
     };
+    let mut args = vec![open.to_string(), id.to_string()];
     let mut left_out = Vec::new();
-    let mut words = forward.iter();
+    let mut words = forward
+        .iter()
+        .take_while(|word| *word != "--")
+        .cloned()
+        .peekable();
     while let Some(word) = words.next() {
-        if word == "--" {
-            break;
-        }
-        let option = word.split('=').next().unwrap_or(word);
-        if plain.contains(&word.as_str()) || (word != option && valued.contains(&option)) {
-            args.push(word.clone());
-        } else if valued.contains(&word.as_str()) {
-            if let Some(value) = words.next() {
-                args.extend([word.clone(), value.clone()]);
+        let option = word.split('=').next().unwrap_or(&word).to_string();
+        let option = option.as_str();
+        let has_value = option != word;
+        if known.plain.contains(&word.as_str())
+            || (has_value && (known.valued.contains(&option) || known.several.contains(&option)))
+        {
+            args.push(word);
+        } else if known.valued.contains(&option) {
+            args.push(word);
+            args.extend(words.next());
+        } else if known.several.contains(&option) {
+            args.push(word);
+            while let Some(value) = words.next_if(|value| !value.starts_with('-')) {
+                args.push(value);
             }
-        } else if word.starts_with('-') && !dropped.contains(&option) {
+        } else if word.starts_with('-') && !known.dropped.contains(&option) {
             left_out.push(option.to_string());
         }
     }
     (args, left_out)
 }
 
-/// A run that prints an answer and ends, as in a script.
-fn asks_nothing(provider: &str, forward: &[String]) -> bool {
-    let mut own = forward.iter().take_while(|word| *word != "--");
-    match provider {
-        "claude" => own.any(|word| word == "-p" || word == "--print"),
-        _ => own.any(|word| word == "exec" || word == "e" || word == "review"),
-    }
+/// Whether a person sits in front of what this starts: not for a run that prints an answer and ends,
+/// nor for another command of the agent, such as `mcp` or `logout`.
+fn opens_a_conversation(agent: &str, args: &[String]) -> bool {
+    let mut own = args.iter().take_while(|word| *word != "--");
+    let ends = |word: &str| match word {
+        "-h" | "--help" | "-V" | "--version" => true,
+        "-v" | "-p" | "--print" => agent == "claude",
+        "resume" | "fork" => false,
+        word => crate::names::agent_commands(agent).contains(&word),
+    };
+    !own.any(|word| ends(word))
 }
 
 /// Whether the account's conversations are the ones that others see as well.
@@ -377,9 +477,9 @@ pub async fn offer(
             "resume"
         };
         eprintln!(
-            "aas: a conversation of this folder ended at a usage limit, but several ran at the same \
-             time and aas cannot tell which was this one.\n     To choose it from a list and go on \
-             with another account:  aas exec {provider} -- {open}"
+            "aas: a conversation of this folder ended at a usage limit, but aas cannot tell whether \
+             it was this one.\n     To choose one from a list and go on with another account:  \
+             aas exec {provider} -- {open}"
         );
         return Ok(None);
     }
@@ -418,7 +518,7 @@ pub async fn offer(
         eprintln!("     Not carried over: {}", left_out.join(" "));
     }
     let can_ask = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
-    if !can_ask || asks_nothing(provider, forward) {
+    if !can_ask || !opens_a_conversation(provider, forward) {
         eprintln!("     Next{of}: {summary}");
         eprintln!("     To go on with this conversation there:  {command}");
         return Ok(None);
@@ -426,7 +526,7 @@ pub async fn offer(
     eprintln!("     Next{of}: {summary}");
     // In a folder that is kept to its accounts the choice was made; elsewhere the next account may
     // be of another employer or client, and the conversation goes to it.
-    let decided = place.is_limited();
+    let decided = left_out.is_empty() && enter_is_yes(&place, from);
     let question = if decided {
         format!("     Go on with this conversation on {}?", to.name)
     } else {
@@ -467,14 +567,19 @@ pub async fn offer_at_start(
 ) -> anyhow::Result<Option<AccountRecord>> {
     let provider = &from.provider;
     let can_ask = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
+    // The first word may name another agent to run on this account.
+    let other = rest
+        .first()
+        .and_then(|word| aas_core::naming::normalize_provider(word));
+    let mut agents = rest[usize::from(other.is_some())..].to_vec();
+    let agent = other.unwrap_or_else(|| provider.clone());
     // Here `--` still separates what is aas's own from what is the agent's.
-    let mut agents = rest.to_vec();
     if let Some(end) = agents.iter().position(|word| word == "--") {
         agents.remove(end);
     }
     let fallback = |word: &String| word == "--fallback" || word.starts_with("--fallback=");
     if !can_ask
-        || asks_nothing(provider, &agents)
+        || !opens_a_conversation(&agent, &agents)
         || rest.iter().take_while(|word| *word != "--").any(fallback)
         // What it was asked to open would not be there.
         || !shares_conversations(from)
@@ -495,7 +600,15 @@ pub async fn offer_at_start(
     );
     eprintln!("     Next: {summary}");
     let question = format!("     Start on {} instead?", to.name);
-    Ok(yes(question, place.is_limited()).await?.then_some(to))
+    Ok(yes(question, enter_is_yes(&place, from))
+        .await?
+        .then_some(to))
+}
+
+/// In a folder that is kept to its accounts the choice was made, unless this run is outside its rule
+/// by `--anyway`. On Windows an Enter typed for the agent may still be waiting to be read.
+fn enter_is_yes(place: &crate::here::Place, from: &AccountRecord) -> bool {
+    place.is_limited() && place.names(&from.name) && !cfg!(windows)
 }
 
 /// What was typed for the agent is not an answer.
@@ -521,6 +634,7 @@ mod tests {
             line["isApiErrorMessage"] = json!(true);
             line["error"] = json!(error);
             line["apiErrorStatus"] = json!(429);
+            line["quotaLimits"] = json!({"status":"rejected"});
         }
         line.to_string()
     }
@@ -538,6 +652,12 @@ mod tests {
         assert!(ended(&[limit.clone(), answer]).is_none());
         assert!(ended(&[claude("2026-12-29T10:05:00.000Z", Some("server_error"))]).is_none());
         assert!(ended(&[claude("2026-12-28T10:05:00.000Z", Some("rate_limit"))]).is_none());
+        // Turned away for the moment only.
+        let mut moment: Value = serde_json::from_str(&limit).unwrap();
+        moment["quotaLimits"] = Value::Null;
+        assert!(ended(&[moment.to_string()]).is_none());
+        moment["apiError"] = json!("usage_limit_reached");
+        assert!(ended(&[moment.to_string()]).is_some());
         // Cut off in the middle of a line, as at the start of what is read.
         assert!(ended(&[limit[40..].to_string(), limit]).is_some());
         assert!(ended(&[]).is_none());
@@ -563,14 +683,27 @@ mod tests {
         let (args, left_out) = again(
             "claude",
             "id",
-            &words("--model opus --resume old --mcp-config x.json --effort=high -- --model no"),
+            &words("--model opus --resume old --disallowedTools A B --new x --effort=high -- --model no"),
         );
-        assert_eq!(args, words("--resume id --model opus --effort=high"));
-        assert_eq!(left_out, ["--mcp-config"]);
+        assert_eq!(
+            args,
+            words("--resume id --model opus --disallowedTools A B --effort=high")
+        );
+        assert_eq!(left_out, ["--new"]);
         let (args, left_out) = again("codex", "id", &words("resume --last --yolo -m gpt fix it"));
         assert_eq!(args, words("resume id --yolo -m gpt"));
         assert!(left_out.is_empty());
-        assert!(asks_nothing("claude", &words("-p hello")));
-        assert!(!asks_nothing("claude", &words("-- -p")));
+        for (agent, line, opens) in [
+            ("claude", "-p hello", false),
+            ("claude", "-- -p", true),
+            ("claude", "--version", false),
+            ("claude", "mcp list", false),
+            ("claude", "--model opus fix", true),
+            ("codex", "logout", false),
+            ("codex", "--yolo exec hi", false),
+            ("codex", "-p work resume --last", true),
+        ] {
+            assert_eq!(opens_a_conversation(agent, &words(line)), opens, "{line}");
+        }
     }
 }

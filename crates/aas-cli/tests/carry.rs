@@ -24,8 +24,14 @@ echo "$BEFORE" > "$folder/before.jsonl"
 id=11111111-1111-4111-8111-111111111111
 case "$*" in *--resume*) [ -f "$folder/$id.jsonl" ] && echo "found it" || echo "no such conversation";; esac
 now=$(date -u +%Y-%m-%dT%H:%M:%S.999Z)
+if [ -z "$SILENT" ]; then
+  mkdir -p "$home/sessions"
+  echo '{"sessionId":"'$id'","startedAt":'$(date +%s)000'}' > "$home/sessions/$$.json"
+  sleep 0.6
+fi
+[ -z "$BESIDE" ] || echo "$BESIDE" | sed "s/NOW/$now/" > "$folder/beside.jsonl"
 case "$login" in
-work|tight) echo '{"type":"assistant","isApiErrorMessage":true,"error":"rate_limit","apiErrorStatus":429,"timestamp":"'$now'","message":{"content":[{"type":"text","text":"You have hit your session limit"}]}}' >> "$folder/$id.jsonl"; exit 3;;
+work|tight) echo '{"type":"assistant","isApiErrorMessage":true,"error":"rate_limit","apiErrorStatus":429,"quotaLimits":{"status":"rejected"},"timestamp":"'$now'","message":{"content":[{"type":"text","text":"You have hit your session limit"}]}}' >> "$folder/$id.jsonl"; exit 3;;
 *) echo '{"type":"assistant","timestamp":"'$now'","message":{"content":[{"type":"text","text":"done"}]}}' >> "$folder/$id.jsonl";;
 esac
 "#;
@@ -53,10 +59,11 @@ day="$CODEX_HOME/sessions/2026/12/29"
 mkdir -p "$day"
 now=$(date -u +%Y-%m-%dT%H:%M:%S.999Z)
 [ "$login" = work.codex ] || exit 0
-{ echo '{"type":"session_meta","payload":{"id":"abc","cwd":"'$(pwd)'","source":"cli"}}'
+{ echo '{"type":"session_meta","payload":{"id":"abc","cwd":"'$(pwd)'","source":"cli","timestamp":"'${BEGAN:-$now}'","creator_account_id":"'${CREATOR:-a-work.codex}'"}}'
   echo '{"type":"event_msg","timestamp":"'$now'","payload":{"type":"task_complete","error":{"message":"Used up","codex_error_info":"usage_limit_exceeded"}}}'
 } > "$day/rollout-1.jsonl"
-{ echo '{"type":"session_meta","payload":{"id":"sub","cwd":"'$(pwd)'","source":{"subagent":"review"}}}'
+{ echo '{"type":"session_meta","payload":{"id":"sub","cwd":"'$(pwd)'","source":{"subagent":"review"},"timestamp":"'$now'","creator_account_id":"a-work.codex"}}'
+  echo '{"type":"event_msg","timestamp":"'$now'","payload":{"type":"task_complete","error":{"message":"Used up","codex_error_info":"usage_limit_exceeded"}}}'
 } > "$day/rollout-2.jsonl"
 "#;
 
@@ -84,7 +91,8 @@ impl Fixture {
                 json!({"claudeAiOauth":{"accessToken":name,"refreshToken":format!("r-{name}"),
                     "expiresAt":4_000_000_000_000i64}})
             } else {
-                json!({"tokens":{"access_token":jwt,"id_token":jwt,"refresh_token":name}})
+                json!({"tokens":{"access_token":jwt,"id_token":jwt,"refresh_token":name,
+                    "account_id":format!("a-{name}")}})
             };
             json!({"provider":provider,"name":name,"addedAt":"2026-01-01",
                 "profileType":"isolated","credential":credential.to_string()})
@@ -313,18 +321,52 @@ fn nothing_is_offered_for_a_conversation_that_is_kept_or_not_certain() {
     assert!(said.contains("Its conversations are its own"), "{said}");
     assert!(!said.contains("--resume"), "{said}");
 
+    // Another conversation of the folder ends at a limit as well.
+    let beside = r#"{"type":"assistant","isApiErrorMessage":true,"error":"rate_limit","quotaLimits":{"status":"rejected"},"timestamp":"NOW"}"#;
     let f = Fixture::new();
-    // Another session in the same folder ended meanwhile.
-    f.program(
-        "claude",
-        &CLAUDE.replace(
-            "exit 3;;",
-            "cp \"$folder/$id.jsonl\" \"$folder/2.jsonl\"; exit 3;;",
-        ),
+    let run = |account: &str, silent: &str| {
+        let mut command = f.command("project", &["exec", account]);
+        command.env("BESIDE", beside).env("SILENT", silent);
+        let output = command.output().unwrap();
+        String::from_utf8([output.stdout, output.stderr].concat()).unwrap()
+    };
+    let said = run("work", "");
+    assert!(said.contains(&format!("--resume {ID}")), "{said}");
+    let said = run("work", "1");
+    assert!(
+        said.contains("cannot tell whether it was this one"),
+        "{said}"
     );
-    let (_, said) = f.run("project", &["exec", "work"]);
-    assert!(said.contains("cannot tell which was this one"), "{said}");
     assert!(!said.contains(ID), "{said}");
+    // Only the other one ended there.
+    let said = run("home", "");
+    assert!(
+        !said.contains("usage limit") && !said.contains("--resume"),
+        "{said}"
+    );
+
+    let codex = |creator: &str, began: &str, args: &[&str]| {
+        let mut command = f.command("project", &["exec", "work.codex"]);
+        command
+            .args(args)
+            .env("CREATOR", creator)
+            .env("BEGAN", began);
+        let output = command.output().unwrap();
+        String::from_utf8([output.stdout, output.stderr].concat()).unwrap()
+    };
+    let said = codex("a-home.codex", "", &[]);
+    assert!(
+        !said.contains("aas exec home.codex") && !said.contains("cannot tell"),
+        "{said}"
+    );
+    let old = "2026-01-01T00:00:00.000Z";
+    let said = codex("a-home.codex", old, &[]);
+    assert!(
+        said.contains("cannot tell whether it was this one"),
+        "{said}"
+    );
+    let said = codex("a-home.codex", old, &["resume", "abc"]);
+    assert!(said.contains("aas exec home.codex -- resume abc"), "{said}");
 }
 
 #[test]
@@ -400,4 +442,48 @@ fn an_account_with_nothing_left_is_not_started_without_asking() {
     let (_, said) = f.run("project", &["exec", "work"]);
     assert!(said.contains("ran work"), "{said}");
     assert!(!said.contains("Start on"), "{said}");
+}
+
+#[test]
+fn only_a_conversation_is_moved_to_another_account() {
+    let f = Fixture::new();
+    std::fs::write(f.dir.join("spent"), "").unwrap();
+    f.run("project", &["usage"]);
+    for args in [
+        &["exec", "work", "--", "mcp", "logout"][..],
+        &["exec", "work", "--version"],
+        &["exec", "work", "codex", "logout"],
+    ] {
+        let (_, said) = f.answered(f.command("project", args), &[]);
+        assert!(!said.contains("Start on"), "{said}");
+        assert!(!said.contains("ran home"), "{said}");
+    }
+}
+
+#[test]
+fn enter_alone_does_not_undo_anyway() {
+    let f = Fixture::new();
+    f.run("client", &["here", "home", "tight", "--exec-only"]);
+    let start = f.command("client", &["exec", "work", "--anyway"]);
+    let (_, said) = f.answered(start, &["\n"]);
+    assert!(
+        said.contains("It is then sent with that login. [y/N]"),
+        "{said}"
+    );
+    assert_eq!(said.matches("ran ").count(), 1, "{said}");
+}
+
+#[test]
+fn the_next_account_keeps_to_the_rules_however_the_provider_is_written() {
+    let f = Fixture::new();
+    for name in ["work", "tight"] {
+        f.run("project", &["hide", name]);
+    }
+    for provider in ["claude", "Claude"] {
+        let (_, said) = f.run("project", &["usage", provider]);
+        assert!(
+            said.contains("aas exec claude → claude/home"),
+            "{provider}: {said}"
+        );
+    }
 }

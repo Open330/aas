@@ -145,7 +145,7 @@ pub fn not_found(
 
 /// The commands of an agent's own CLI. A word that is none of these and stands where an account
 /// name would is not passed on without `--`.
-fn agent_commands(bin: &str) -> &'static [&'static str] {
+pub(crate) fn agent_commands(bin: &str) -> &'static [&'static str] {
     match bin {
         "claude" => &[
             "accept-program",

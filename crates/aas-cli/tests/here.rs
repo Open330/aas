@@ -9,6 +9,19 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 
+/// The Keychain as a directory: what is written can be read.
+const SECURITY: &str = r#"
+dir=$(dirname "$0")/items; mkdir -p "$dir"
+if [ "$1" = -q ]; then
+  read -r line
+  service=$(printf '%s' "$line" | sed 's/^add-generic-password -s "\([^"]*\)".*/\1/')
+  printf '%s' "$line" | sed 's/.* -X //' | xxd -r -p > "$dir/$service"
+  exit
+fi
+[ "$1" = find-generic-password ] && [ -e "$dir/$3" ] && exec cat "$dir/$3"
+exit 44
+"#;
+
 struct Fixture {
     dir: PathBuf,
 }
@@ -31,7 +44,7 @@ impl Fixture {
         let f = Self {
             dir: dir.canonicalize().unwrap(),
         };
-        f.program("security", "exit 44");
+        f.program("security", SECURITY);
         // Says whose login it runs with.
         f.program(
             "claude",
@@ -428,4 +441,76 @@ fn what_would_be_lost_or_misunderstood_stops_first() {
         let said = f.ok("home", &["exec", "home"]);
         assert_eq!(said.contains("nearly out: 5h 4% left"), says, "{said}");
     }
+}
+
+#[test]
+fn a_kept_account_that_the_cli_is_signed_in_to_does_not_run_elsewhere() {
+    let f = Fixture::new();
+    let native = f.dir.join("home/.claude");
+    std::fs::create_dir_all(&native).unwrap();
+    let login = json!({"claudeAiOauth":{"accessToken":"native","refreshToken":"r-native",
+        "expiresAt":4_000_000_000_000i64}});
+    std::fs::write(native.join(".credentials.json"), login.to_string()).unwrap();
+    f.ok("home", &["load", "claude", "native"]);
+    f.ok("home/client", &["here", "native", "--setup"]);
+    let ran = text(&f.plain("claude", "home/client"));
+    assert!(ran.contains("ran native"), "{ran}");
+    // Nothing was switched to, so no account is active.
+    let ran = text(&f.plain("claude", "home/mine"));
+    assert!(ran.contains("ran ") && !ran.contains("ran native"), "{ran}");
+    // Rules that cannot be read stop it, too.
+    std::fs::write(f.dir.join("aas/folders.json"), "{").unwrap();
+    let stopped = f.plain("claude", "home/client");
+    assert!(!stopped.status.success(), "{stopped:?}");
+    assert!(!text(&stopped).contains("ran "), "{stopped:?}");
+    assert!(text(&stopped).contains("✗"), "{stopped:?}");
+}
+
+#[test]
+fn a_line_that_something_after_it_overrides_is_not_taken_for_set_up() {
+    let f = Fixture::new();
+    let startup = f.dir.join("home/.zshrc");
+    f.ok("home/client", &["here", "client", "--setup"]);
+    let mut text_now = std::fs::read_to_string(&startup).unwrap();
+    text_now.push_str("export PATH=/somewhere:$PATH\n");
+    std::fs::write(&startup, &text_now).unwrap();
+    // A terminal that read it: aas's directory is there, but after the real CLI.
+    let new_terminal = |args: &[&str]| {
+        let mut command = f.command(env!("CARGO_BIN_EXE_aas"), false, "home/mine", args);
+        let (bin, shims) = (f.dir.join("bin"), f.dir.join("aas/shims"));
+        let path = format!("{}:{}:/usr/bin:/bin", bin.display(), shims.display());
+        command.env("PATH", path).output().unwrap()
+    };
+    let refused = new_terminal(&["here", "home"]);
+    assert!(!refused.status.success(), "{refused:?}");
+    let again = new_terminal(&["here", "home", "--setup"]);
+    assert!(again.status.success(), "{again:?}");
+    let after = std::fs::read_to_string(&startup).unwrap();
+    assert!(after.starts_with(&text_now), "{after}");
+    assert!(after.trim_end().ends_with("shims:$PATH\""), "{after}");
+    // It is the last line now, and still another one comes first.
+    let refused = new_terminal(&["here", "home", "--setup"]);
+    assert!(!refused.status.success(), "{refused:?}");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_login_shell_keeps_its_own_startup_file() {
+    let f = Fixture::new();
+    let own = f.dir.join("home/.profile");
+    std::fs::write(&own, "export MINE=1\n").unwrap();
+    let mut command = f.command(
+        env!("CARGO_BIN_EXE_aas"),
+        false,
+        "home/client",
+        &["here", "client", "--setup"],
+    );
+    let output = command.env("SHELL", "/bin/bash").output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let text = std::fs::read_to_string(&own).unwrap();
+    assert!(
+        text.starts_with("export MINE=1\n") && text.contains("shims"),
+        "{text}"
+    );
+    assert!(!f.dir.join("home/.bash_profile").exists());
 }

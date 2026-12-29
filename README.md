@@ -200,7 +200,8 @@ aas: claude/work: You've hit your session limit · resets 3pm
      Go on with this conversation on home instead of work? It is then sent with that login. [y/N]
 ```
 
-- `y` opens the same conversation there, with the model and permission options it was started with. Your default
+- `y` opens the same conversation there, with the model, permission and tool options it was started with, and
+  says which options it does not know and leaves out. Your default
   login stays as it was. Otherwise aas prints the command for later: `aas exec home -- --resume <id>`.
 - If aas already knows that nothing is left when you start (`aas usage` or an earlier session showed it), it asks
   before the start whether to use the next account instead.

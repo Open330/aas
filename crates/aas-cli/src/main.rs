@@ -490,7 +490,7 @@ async fn main() {
         } => cmd_refresh(&store, &provider, name.as_deref(), no_login).await,
         Command::Exec { name, rest } => exec::cmd_exec(&store, &name, &rest).await,
         Command::Proxy { name, frontend } => exec::cmd_proxy(&store, &name, &frontend).await,
-        Command::Active { provider } => cmd_active(&store, &provider),
+        Command::Active { provider } => cmd_active(&store, &provider).await,
         Command::Update {
             providers,
             dry_run,
@@ -705,8 +705,10 @@ async fn cmd_list(
         let items =
             aas_providers::snapshot_sorted_with_cache(store, provider, sort, cache_mode).await?;
         background::refresh_stale(&items);
+        // Rules and hidden accounts are found by the provider's own name.
+        let provider = provider.map(normalize_provider_key);
         let ranked = match single_name {
-            None => candidates::rank_items(store, provider, &[], items.clone(), false)?,
+            None => candidates::rank_items(store, provider.as_deref(), &[], items.clone(), false)?,
             Some(_) => Vec::new(),
         };
         let rows: Vec<UsageRow> = items
@@ -740,7 +742,7 @@ async fn cmd_list(
             hint_first_account(store)?;
         } else {
             render::render_usage_table(&rows);
-            candidates::print_next(store, &ranked)?;
+            candidates::print_next(store, &ranked).await?;
         }
         return Ok(());
     }
@@ -994,18 +996,36 @@ fn usage_json_response(items: &[aas_providers::AccountUsage]) -> UsageJsonRespon
 
 /// Machine-readable half of `status`, for scripts and the generated shims: just the name on
 /// stdout, or exit 1 so a caller can fall back without parsing anything.
-fn cmd_active(store: &AccountStore, provider: &str) -> anyhow::Result<()> {
+async fn cmd_active(store: &AccountStore, provider: &str) -> anyhow::Result<()> {
     let key = normalize_provider_key(provider);
     let mut active = store.get_active(&key)?;
     if active.is_none() && std::env::var_os(shim::ASKS_ENV).is_some() {
         // Without an account the shim would run the bare CLI, past the folder's rule.
-        let place = here::Place::now(store, &key)?;
+        let not_here = |why: String| -> ! {
+            eprintln!("✗ {why}");
+            std::process::exit(shim::NOT_HERE)
+        };
+        let place = match here::Place::now(store, &key) {
+            Ok(place) => place,
+            Err(error) => not_here(error.to_string()),
+        };
+        let accounts = store.list(Some(&key))?;
         if place.is_limited() {
-            active = store
-                .list(Some(&key))?
-                .into_iter()
-                .map(|account| account.name)
-                .next();
+            active = accounts.into_iter().map(|account| account.name).next();
+            if active.is_none() {
+                not_here(place.none_left(&key).to_string());
+            }
+        } else if place.leaves_out_any() {
+            // Nothing was switched to yet, so the bare CLI has the login it had: it may be one
+            // that another folder keeps.
+            for account in accounts {
+                if place.leaves_out(&account.name).is_some()
+                    && exec::is_current_system_profile(&key, &account.name).await
+                {
+                    active = Some(account.name);
+                    break;
+                }
+            }
         }
     }
     match active {
@@ -1030,11 +1050,13 @@ async fn cmd_status(store: &AccountStore, provider: Option<&str>) -> anyhow::Res
     for prov in provs {
         let provider = prov.clone();
         let mut active = store.get_active(&provider)?;
+        let mut current = "";
         if active.is_none() {
             // Nothing was switched to yet: the CLI uses the login it had, which `aas load` stored.
             for account in store.list(Some(&provider))? {
                 if exec::is_current_system_profile(&provider, &account.name).await {
-                    active = Some(format!("{} (current in system)", account.name));
+                    active = Some(account.name);
+                    current = " (current in system)";
                     break;
                 }
             }
@@ -1048,7 +1070,7 @@ async fn cmd_status(store: &AccountStore, provider: Option<&str>) -> anyhow::Res
         };
         rows.push(render::StatusRow {
             provider: prov,
-            active,
+            active: active.map(|name| format!("{name}{current}")),
             here,
         });
     }
@@ -1791,6 +1813,10 @@ fn cmd_remove(store: &AccountStore, args: &[String], yes: bool) -> anyhow::Resul
         [prov, name] => (normalize_provider_key(prov), name.clone()),
         _ => anyhow::bail!("Usage: aas remove [provider] <name>"),
     };
+    // Asked before the lock is taken: every start and renewal of the provider waits for that.
+    if !yes && store.get(&prov, &name)?.is_some() {
+        confirm_removal(store, &prov, &name)?;
+    }
     let provider_key = normalize_provider_key(&prov);
     let _lifecycle =
         aas_core::keyed_lock::acquire("credential-lifecycle", &provider_key).map_err(|error| {
@@ -1815,9 +1841,6 @@ fn cmd_remove(store: &AccountStore, args: &[String], yes: bool) -> anyhow::Resul
         );
         return Ok(());
     };
-    if !yes {
-        confirm_removal(store, &prov, &name)?;
-    }
     let home = aas_core::naming::profile_home(&prov, &name);
     if cfg!(windows) && home.is_dir() {
         // A session that was killed may have left a change to a shared file only here.

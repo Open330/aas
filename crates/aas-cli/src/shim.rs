@@ -255,8 +255,14 @@ fn shim_body(provider: &str, real: &Path, aas: &Path) -> String {
     s.push_str("done\n\n");
     s.push_str("# No active account (or aas unavailable) must never block the real CLI.\n");
     s.push_str(&format!(
-        "active=$({ASKS_ENV}=1 {aas} active {provider} 2>/dev/null) || active=''\n"
+        "active=$({ASKS_ENV}=1 {aas} active {provider} 2>/dev/null)\n"
     ));
+    s.push_str("case $? in\n  0) ;;\n");
+    s.push_str("  # Except where the rule of a folder (`aas here`) says that it may not start.\n");
+    s.push_str(&format!(
+        "  {NOT_HERE}) {ASKS_ENV}=1 {aas} active {provider} >/dev/null; exit 1 ;;\n"
+    ));
+    s.push_str("  *) active='' ;;\nesac\n");
     s.push_str("if [ -z \"$active\" ]; then\n");
     s.push_str(&format!("  exec {real} \"$@\"\n"));
     s.push_str("fi\n\n");
@@ -348,10 +354,8 @@ pub fn install(
         ui::success("shim directory already precedes the real CLIs on PATH.");
     } else if setup && !cfg!(windows) {
         let (file, line) = path_line();
-        if !has_line(&file, &line) {
-            add_line(&file, &line).map_err(|error| {
-                anyhow::anyhow!("could not add the line to {}: {error}", file.display())
-            })?;
+        if !is_set_up(&file, &line, &installed_shims(&dir)) {
+            add_line(&file, &line)?;
         }
         ui::success(format!(
             "every new terminal starts them through aas ({} puts the shim directory first on PATH)",
@@ -379,7 +383,7 @@ pub(crate) fn hint_set_up(provider: &str) {
     let Some(bin) = agent_bin(provider).filter(|bin| !follows(bin)) else {
         return;
     };
-    if !has_line(&file, &line) {
+    if !is_set_up(&file, &line, &[bin]) {
         ui::hint(format!(
             "plain `{bin}` starts without aas, so aas cannot go on with another account when this \
              one runs out. To change that, once:  aas shim install --setup"
@@ -448,7 +452,11 @@ pub(crate) fn path_line() -> (PathBuf, String) {
         let own = std::env::var_os("ZDOTDIR").filter(|v| !v.is_empty());
         own.map_or(home, PathBuf::from).join(".zshrc")
     } else if cfg!(target_os = "macos") {
-        home.join(".bash_profile")
+        // A login shell reads only the first of these. A new one would hide the user's own.
+        let names = [".bash_profile", ".bash_login", ".profile"];
+        let mut own = names.iter().map(|name| home.join(name));
+        own.find(|file| file.exists())
+            .unwrap_or_else(|| home.join(names[0]))
     } else {
         home.join(".bashrc")
     };
@@ -459,8 +467,36 @@ pub(crate) fn has_line(file: &Path, line: &str) -> bool {
     std::fs::read_to_string(file).is_ok_and(|text| text.lines().any(|l| l.trim() == line))
 }
 
-/// Append the line to the startup file, leaving what is there as it is.
-pub(crate) fn add_line(file: &Path, line: &str) -> std::io::Result<()> {
+/// Whether new terminals start these through aas. The line alone does not say so: something after it
+/// may have put another directory first, which shows in a terminal that has read it.
+pub(crate) fn is_set_up(file: &Path, line: &str, bins: &[&str]) -> bool {
+    has_line(file, line) && !(on_path() && bins.iter().any(|bin| !follows(bin)))
+}
+
+fn on_path() -> bool {
+    let dir = shim_dir();
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let found = std::env::split_paths(&path).any(|entry| same_dir(&entry, &dir));
+    found
+}
+
+/// Append the line to the startup file, leaving what is there as it is. Not if it is the last one
+/// already and still another directory comes first.
+pub(crate) fn add_line(file: &Path, line: &str) -> anyhow::Result<()> {
+    let text = std::fs::read_to_string(file).unwrap_or_default();
+    let last = text.lines().map(str::trim).rfind(|line| !line.is_empty());
+    anyhow::ensure!(
+        last != Some(line),
+        "{} already ends with the line that puts aas first on PATH, but another directory with the \
+         same CLI still comes before it. Find what adds that one after {0} was read, such as another \
+         startup file.",
+        file.display()
+    );
+    append(file, line)
+        .map_err(|error| anyhow::anyhow!("could not add the line to {}: {error}", file.display()))
+}
+
+fn append(file: &Path, line: &str) -> std::io::Result<()> {
     use std::io::Write;
     if let Some(parent) = file.parent() {
         std::fs::create_dir_all(parent)?;

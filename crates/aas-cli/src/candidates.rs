@@ -184,7 +184,7 @@ pub fn rank_items(
 
 /// Under the usage table: what `aas exec <provider>` would start now, and whether the account that
 /// plain `claude` or `codex` uses is nearly out.
-pub fn print_next(store: &AccountStore, ranked: &[Candidate]) -> anyhow::Result<()> {
+pub async fn print_next(store: &AccountStore, ranked: &[Candidate]) -> anyhow::Result<()> {
     let mut providers: Vec<&str> = ranked.iter().map(|c| c.provider.as_str()).collect();
     providers.sort_unstable();
     providers.dedup();
@@ -194,8 +194,17 @@ pub fn print_next(store: &AccountStore, ranked: &[Candidate]) -> anyhow::Result<
         if of.len() < 2 {
             continue;
         }
+        // As the automatic pick does, pass over an account that would not start.
+        let mut ready = Vec::new();
+        for candidate in of.iter().filter(|c| c.eligible) {
+            if let Some(account) = store.get(provider, &candidate.name)? {
+                if crate::exec::can_run(store, &account).await {
+                    ready.push(*candidate);
+                }
+            }
+        }
         let start = format!("aas exec {provider}");
-        match of.iter().find(|c| c.eligible) {
+        match ready.first() {
             Some(next) => lines.push(format!(
                 "  {start:15} → {}",
                 crate::exec::pick_summary(next, None)
@@ -222,7 +231,7 @@ pub fn print_next(store: &AccountStore, ranked: &[Candidate]) -> anyhow::Result<
             "  {:15}   {}, the active one, is nearly out: {} {left:.0}% left",
             "", active.name, meter.label
         ));
-        let Some(next) = of.iter().find(|c| c.eligible && !c.active) else {
+        let Some(next) = ready.iter().find(|c| !c.active) else {
             continue;
         };
         let shared = |name: &str| -> anyhow::Result<bool> {
@@ -235,9 +244,7 @@ pub fn print_next(store: &AccountStore, ranked: &[Candidate]) -> anyhow::Result<
             _ => None,
         };
         // Accounts that share their sessions can go on with each other's conversations.
-        if let Some(last) =
-            last.filter(|_| of.iter().find(|c| c.eligible).is_some_and(|c| !c.active))
-        {
+        if let Some(last) = last.filter(|_| ready.first().is_some_and(|c| !c.active)) {
             if shared(&active.name)? && shared(&next.name)? {
                 lines.push(format!(
                     "  {:15}   go on with your last conversation in this folder, then on {}:  aas exec {provider} -- {last}",
