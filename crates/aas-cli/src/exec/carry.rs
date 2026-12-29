@@ -639,8 +639,24 @@ pub async fn offer(
         return Ok(None);
     };
     // Whose it is may have been said while the agent ran, and it may have been removed.
-    let Some(from) = &store.get(&from.provider, &from.name)? else {
-        return Ok(None);
+    let from = &match store.get(&from.provider, &from.name)? {
+        Some(now) => now,
+        None if from.owner().is_none()
+            && store
+                .list(Some(&from.provider))?
+                .iter()
+                .all(|a| a.owner().is_none()) =>
+        {
+            from.clone()
+        }
+        None => {
+            eprintln!(
+                "aas: {0}/{1}: {2}\n     {1} is no longer stored under that name, so aas cannot tell whose this \
+                 conversation is and offers no other account.",
+                from.provider, from.name, stopped.why
+            );
+            return Ok(None);
+        }
     };
     let provider = &from.provider;
     if stopped.id.is_none() {

@@ -504,6 +504,26 @@ fn before_the_first_switch_the_owner_is_the_one_of_the_login_in_use() {
     );
     assert!(!said.contains("ran "), "{said}");
     assert!(f.ok("home", &["exec", "client"]).contains("ran client"));
+    let said = f.ok("home", &["candidates", "claude"]);
+    assert_eq!(said.matches("owner_unclear").count(), 4, "{said}");
+    // The refresh token is still the same, so it is certainly `native`.
+    let renewed = login.to_string().replace("\"native\"", "\"renewed\"");
+    std::fs::write(native.join(".credentials.json"), renewed).unwrap();
+    let said = f.ok("home", &["candidates", "claude"]);
+    assert_eq!(said.matches("other_owner").count(), 3, "{said}");
+    // It is in a Keychain that cannot be read, which is not the same as signed out.
+    if cfg!(target_os = "macos") {
+        std::fs::remove_file(native.join(".credentials.json")).unwrap();
+        f.program("security", "exit 36");
+        let said = f.refused("home", &["exec", "claude"]);
+        assert!(
+            said.contains("cannot tell") && !said.contains("ran "),
+            "{said}"
+        );
+        f.program("security", SECURITY);
+    }
+    let renewed = login.to_string().replace("native", "renewed");
+    std::fs::write(native.join(".credentials.json"), renewed).unwrap();
     // It is no other than `native` once each account is known to be of the same owner.
     for name in ["client", "home", "spare"] {
         f.ok("home", &["owner", name, "Company"]);

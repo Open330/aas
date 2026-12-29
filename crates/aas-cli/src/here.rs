@@ -195,12 +195,25 @@ async fn maybe_signed_in(
     if let Some(names) = asked.and_then(|asked| asked.as_ref()?.get(provider).cloned()) {
         return names;
     }
-    let each = accounts.iter().map(|account| async {
-        let may_be = crate::exec::may_be_signed_in_as(store, provider, &account.name).await;
-        may_be.then(|| account.name.clone())
-    });
-    let names = futures_util::future::join_all(each).await;
-    let names: Vec<_> = names.into_iter().flatten().collect();
+    let adapter = aas_providers::get_adapter(provider);
+    let names: Vec<String> = if adapter.is_some_and(|a| a.native_login_is_unreadable()) {
+        accounts.iter().map(|a| a.name.clone()).collect()
+    } else {
+        let each = accounts.iter().map(|account| async {
+            futures_util::future::join(
+                crate::exec::is_signed_in_as(provider, &account.name),
+                crate::exec::may_be_signed_in_as(store, provider, &account.name),
+            )
+            .await
+        });
+        let told = futures_util::future::join_all(each).await;
+        // One that it certainly is rules out those that are only not known.
+        let certain = told.iter().any(|(is, _)| *is);
+        let of = accounts.iter().zip(told);
+        of.filter(|(_, (is, may_be))| if certain { *is } else { *may_be })
+            .map(|(account, _)| account.name.clone())
+            .collect()
+    };
     if let Ok(mut asked) = ASKED.lock() {
         let asked = asked.get_or_insert_default();
         asked.insert(provider.to_string(), names.clone());
@@ -334,9 +347,12 @@ impl Place {
             Some("kept_for_another_folder")
         } else {
             let mut others = self.others.iter();
-            others
-                .any(|(other, _)| other == name)
-                .then_some("other_owner")
+            let reason = if self.unclear {
+                "owner_unclear"
+            } else {
+                "other_owner"
+            };
+            others.any(|(other, _)| other == name).then_some(reason)
         }
     }
 

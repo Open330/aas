@@ -642,3 +642,34 @@ fn a_conversation_that_cannot_be_told_is_not_sent_to_another_owner() {
     f.run("project", &["owner", "tight", "--clear"]);
     assert!(ended().contains("aas exec claude -- --resume"));
 }
+
+#[test]
+fn an_account_that_is_gone_when_the_agent_ends_stops_nothing_without_owners() {
+    let f = Fixture::new();
+    let file = f.dir.join("aas/accounts.json");
+    let all = std::fs::read_to_string(&file).unwrap();
+    let ended = || {
+        let mut said = String::new();
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(std::time::Duration::from_millis(1500));
+                let text = std::fs::read_to_string(&file).unwrap();
+                let mut store: serde_json::Value = serde_json::from_str(&text).unwrap();
+                let accounts = store["accounts"].as_array_mut().unwrap();
+                accounts.retain(|account| account["name"] != "work");
+                std::fs::write(&file, store.to_string()).unwrap();
+            });
+            said = f.run("project", &["exec", "work"]).1;
+        });
+        said
+    };
+    let said = ended();
+    assert!(said.contains("--resume"), "{said}");
+    std::fs::write(&file, all).unwrap();
+    f.run("project", &["owner", "work", "company"]);
+    let said = ended();
+    assert!(
+        said.contains("no longer stored") && !said.contains("--resume"),
+        "{said}"
+    );
+}

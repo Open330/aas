@@ -515,6 +515,20 @@ pub(crate) async fn is_current_system_profile(provider: &str, name: &str) -> boo
     matches!((stored, live), (Some(s), Some(l)) if same_credential(provider, &s, &l))
 }
 
+/// Whether the login the CLI has is certainly this account's, also if the CLI has renewed it.
+pub(crate) async fn is_signed_in_as(provider: &str, name: &str) -> bool {
+    let live = native_credential(provider).await;
+    let Some((live, adapter)) = live.zip(get_adapter(provider)) else {
+        return false;
+    };
+    // Without a stored login there is nothing to compare with.
+    if adapter.is_signed_out(&live) || secure_store::get_secret(provider, name).is_none() {
+        return false;
+    }
+    let relation = tokio::time::timeout(PICK_TIMEOUT, adapter.relation(name, &live));
+    matches!(relation.await, Ok(aas_providers::Relation::Same))
+}
+
 /// Whether the login the CLI has may be this account's, also if the CLI has renewed it since it was
 /// stored. Not if it is certainly someone else's, or there is none.
 pub(crate) async fn may_be_signed_in_as(store: &AccountStore, provider: &str, name: &str) -> bool {

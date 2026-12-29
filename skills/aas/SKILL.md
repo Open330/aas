@@ -27,7 +27,8 @@ may measure such an account once a minute.
 Repeat `--exclude <name>` to exclude accounts already attempted.
 Reasons `not_for_this_folder` and `kept_for_another_folder` come from the user's
 folder rules (`aas here`), `other_owner` from what the user said about whose the
-accounts are (`aas owner`): never use such an account, nor `--anyway`, unless the
+accounts are (`aas owner`), `owner_unclear` if aas cannot tell which of them is
+in use: never use such an account, nor `--anyway`, unless the
 user asks for it. Run aas in the project folder, so that its rule applies.
 An entry with reason `hidden` was set aside by the user: never pick it as an
 alternate unless the user names it.

@@ -215,6 +215,10 @@ pub async fn print_next(store: &AccountStore, ranked: &[Candidate]) -> anyhow::R
                 "  {start:15} → {}",
                 crate::exec::pick_summary(next, None)
             )),
+            None if of.iter().any(|c| c.reason == "owner_unclear") => lines.push(format!(
+                "  {start:15}   starts nothing: aas cannot tell whose account the CLI is signed in to. Choose the \
+                 default:  aas switch <account>"
+            )),
             None => lines.push(format!(
                 "  {start:15}   no account is known to have quota left{}",
                 if of.iter().any(|c| c.reason == "other_owner") {

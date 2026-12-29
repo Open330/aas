@@ -299,7 +299,7 @@ aas exec primary.codex --fallback backup.codex -- <agent arguments>
 100, where `aas usage --json` reports `null` for it.
 Eligible entries sort first, then by pace (below) descending, remaining quota descending, the
 active account, and ID ascending.
-Reasons are `quota_available`, `not_for_this_folder`, `kept_for_another_folder`, `other_owner`, `hidden`, `excluded`, `usage_rate_limited`, `usage_error`,
+Reasons are `quota_available`, `not_for_this_folder`, `kept_for_another_folder`, `other_owner`, `owner_unclear`, `hidden`, `excluded`, `usage_rate_limited`, `usage_error`,
 `usage_unknown`, or `quota_exhausted`. Eligibility is quota evidence, not a model
 compatibility or inference-auth guarantee. `--fresh` bypasses success and failure caches;
 usage endpoint cooldowns remain authoritative, except that a Claude long-lived token is
