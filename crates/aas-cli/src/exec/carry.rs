@@ -627,6 +627,29 @@ fn say_crossing(next: &Next, from: &AccountRecord) {
     }
 }
 
+/// Whose login the next account is, where no owner tells and the two are signed in with different
+/// emails: a conversation of a company may be about to go to a personal account.
+fn say_logins(to: &AccountRecord, from: &AccountRecord) {
+    let (Some(new), Some(old)) = (&to.email, &from.email) else {
+        return;
+    };
+    if to.owner().is_some() || from.owner().is_some() || new.eq_ignore_ascii_case(old) {
+        return;
+    }
+    eprintln!(
+        "     {} is signed in as {new}, {} as {old}.",
+        to.name, from.name
+    );
+    let domain = |email: &str| email.rsplit('@').next().unwrap_or(email).to_lowercase();
+    if domain(new) != domain(old) {
+        eprintln!(
+            "     If {} belongs to a company or client, say so once and aas keeps to its accounts:  aas owner {} <whose>",
+            from.name,
+            shell_arg(&from.name)
+        );
+    }
+}
+
 /// After the agent closed: the account and arguments to start next, if the person says so.
 pub async fn offer(
     watch: &Watch,
@@ -723,14 +746,27 @@ pub async fn offer(
         eprintln!("     Not carried over: {}", left_out.join(" "));
     }
     let can_ask = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
+    // In a folder that is kept to its accounts the choice was made; elsewhere the next account may
+    // be of another employer or client, and the conversation goes to it.
+    let chosen = place.is_limited() && place.names(&from.name);
     if !can_ask || !opens_a_conversation(provider, forward) {
         eprintln!("     Next{of}: {summary}");
+        if !chosen {
+            say_logins(to, from);
+        }
         eprintln!("     To go on with this conversation there:  {command}");
+        let printed = |word: &String| word == "-p" || word == "--print";
+        if provider == "claude" && forward.iter().take_while(|w| *w != "--").any(printed) {
+            eprintln!(
+                "     That opens it in the terminal. For an answer only, as before, add:  -p <prompt>"
+            );
+        }
         return Ok(None);
     }
     eprintln!("     Next{of}: {summary}");
-    // In a folder that is kept to its accounts the choice was made; elsewhere the next account may
-    // be of another employer or client, and the conversation goes to it.
+    if !chosen {
+        say_logins(to, from);
+    }
     let decided = left_out.is_empty() && !next.crosses && enter_is_yes(&place, from);
     let question = if decided {
         format!("     Go on with this conversation on {}?", to.name)
@@ -835,15 +871,28 @@ pub async fn offer_at_start(
     say_crossing(&next, from);
     let to = next.account;
     eprintln!("     Next: {}", next.summary);
+    if !(place.is_limited() && place.names(&from.name)) {
+        say_logins(&to, from);
+    }
     let of = if next.crosses {
         format!(" {}", whose(to.owner()))
     } else {
         String::new()
     };
     let question = format!("     Start on {}{of} instead?", to.name);
-    Ok(yes(question, !next.crosses && enter_is_yes(&place, from))
-        .await?
-        .then_some(to))
+    if !yes(question, !next.crosses && enter_is_yes(&place, from)).await? {
+        return Ok(None);
+    }
+    // The default one is asked about at every start; the other becomes it only if the person says so.
+    let default = store.get_active(provider)?.as_ref() == Some(&from.name);
+    if default && !next.crosses && !place.is_limited() {
+        eprintln!(
+            "     To start on {} without being asked, in every terminal:  aas switch {}",
+            to.name,
+            shell_arg(&to.name)
+        );
+    }
+    Ok(Some(to))
 }
 
 /// In a folder that is kept to its accounts the choice was made, unless this run is outside its rule

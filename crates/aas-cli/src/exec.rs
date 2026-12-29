@@ -971,19 +971,35 @@ async fn auto_pick(
         });
         let checks = futures_util::future::join_all(checks).await;
         can_start.extend(checks.into_iter().flatten());
-        // One at a time from the count until this one is counted too, or all that start at the same
-        // moment would take the same account.
-        let limit = std::time::Duration::from_secs(5);
-        turn = tokio::task::block_in_place(|| {
-            aas_core::keyed_lock::acquire_within("pick", provider, limit)
-        })
-        .ok()
-        .flatten();
-        let open = crate::sessions::all();
-        for candidate in &mut ranked {
-            candidate.open = crate::sessions::count(&open, provider, &candidate.name);
+        loop {
+            // One at a time from the count until this one is counted too, or all that start at the
+            // same moment would take the same account.
+            let limit = std::time::Duration::from_secs(5);
+            turn = tokio::task::block_in_place(|| {
+                aas_core::keyed_lock::acquire_within("pick", provider, limit)
+            })
+            .ok()
+            .flatten();
+            let open = crate::sessions::all();
+            for candidate in &mut ranked {
+                candidate.open = crate::sessions::count(&open, provider, &candidate.name);
+            }
+            crate::candidates::order(&mut ranked, true);
+            let next = ranked
+                .iter()
+                .filter(|c| c.eligible)
+                .find(|c| can_start.get(&c.name) != Some(&false));
+            let Some(next) = next.filter(|c| !can_start.contains_key(&c.name)) else {
+                break;
+            };
+            // Nobody waits for this answer; meanwhile others start, so all are counted again.
+            drop(turn.take());
+            let starts = match store.get(provider, &next.name)? {
+                Some(account) => can_run(store, &account).await,
+                None => false,
+            };
+            can_start.insert(next.name.clone(), starts);
         }
-        crate::candidates::order(&mut ranked, true);
     }
     let mut passed_over = Vec::new();
     for candidate in ranked.iter().filter(|c| c.eligible) {
@@ -997,11 +1013,7 @@ async fn auto_pick(
         }
         let starts = match can_start.get(&account.name) {
             Some(starts) => *starts,
-            None => {
-                // Nobody waits for this.
-                drop(turn.take());
-                can_run(store, &account).await
-            }
+            None => can_run(store, &account).await,
         };
         if !starts {
             continue;
@@ -1058,10 +1070,11 @@ async fn auto_pick(
         return Ok(Some(account));
     }
     if let Some(account) = only {
-        return the_only(
-            account,
-            "; no quota is known to be left (see: aas candidates)",
-        );
+        let left = match least_left(&account) {
+            Some((label, left)) => format!("; {label} {left:.0}% left"),
+            None => "; what it has left is not known".to_string(),
+        };
+        return the_only(account, &format!("{left} (see: aas candidates)"));
     }
     match place.folder() {
         Some(folder) => eprintln!(
@@ -1078,29 +1091,39 @@ async fn auto_pick(
     Ok(None)
 }
 
+/// With spreading, the account that has more quota than the one picked, and why it was not taken.
+pub(crate) fn passed_for_its_sessions<'a>(
+    others: impl Iterator<Item = &'a crate::candidates::Candidate>,
+    picked: &crate::candidates::Candidate,
+) -> Option<String> {
+    let own = picked.score?;
+    let (ahead, _) = others
+        .filter_map(|c| Some((c, c.score?)))
+        .filter(|(c, score)| {
+            c.open > 0 && aas_core::pick::compare(score, c.active, &own, picked.active).is_lt()
+        })
+        .min_by(|(a, x), (b, y)| aas_core::pick::compare(x, a.active, y, b.active))?;
+    Some(format!(
+        "{} has more quota for the time left, but {} open on it",
+        ahead.name,
+        crate::sessions::sessions_are(ahead.open)
+    ))
+}
+
 /// Why an account other than the one with most quota was picked, or that the sessions pile up on one.
 fn say_open<'a>(
     others: impl Iterator<Item = &'a crate::candidates::Candidate>,
     picked: &crate::candidates::Candidate,
     spread: bool,
 ) {
-    let mut others = others.filter_map(|c| Some((c, c.score?)));
-    let Some(own) = picked.score else { return };
     if spread {
-        let ahead = others
-            .filter(|(c, score)| {
-                c.open > 0 && aas_core::pick::compare(score, c.active, &own, picked.active).is_lt()
-            })
-            .min_by(|(a, x), (b, y)| aas_core::pick::compare(x, a.active, y, b.active));
-        if let Some((ahead, _)) = ahead {
-            eprintln!(
-                "aas: {} has more quota for the time left, but {} open on it",
-                ahead.name,
-                crate::sessions::sessions_are(ahead.open)
-            );
+        if let Some(why) = passed_for_its_sessions(others, picked) {
+            eprintln!("aas: {why}");
         }
         return;
     }
+    let mut others = others.filter_map(|c| Some((c, c.score?)));
+    let Some(own) = picked.score else { return };
     // Said until somebody chose, and only where another account would have been taken.
     let better = |(c, score): (&crate::candidates::Candidate, aas_core::pick::Score)| {
         aas_core::pick::compare(
@@ -1161,6 +1184,9 @@ pub(crate) fn pick_summary(
     let Some(eligible) = eligible else {
         return line;
     };
+    if candidate.score.is_some() {
+        line.push_str(" (1× lasts until the reset)");
+    }
     let plural = if eligible == 1 { "" } else { "s" };
     line.push_str(&format!("  ({eligible} candidate{plural}"));
     if let Some(age) = candidate

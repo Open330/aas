@@ -296,6 +296,43 @@ fn a_yes_goes_on_and_an_account_that_ran_out_is_not_offered_again() {
 }
 
 #[test]
+fn the_question_says_whose_login_is_next() {
+    let f = Fixture::new();
+    f.run("project", &["email", "work", "me@company.example"]);
+    f.run("project", &["email", "tight", "you@company.example"]);
+    f.run("project", &["email", "home", "me@home.example"]);
+    let start = || f.command("project", &["exec", "work"]);
+    let (_, said) = f.answered(start(), &["\n"]);
+    let both = "tight is signed in as you@company.example, work as me@company.example.";
+    assert!(said.contains(both), "{said}");
+    assert!(!said.contains("aas owner"), "{said}");
+    f.run("project", &["hide", "tight"]);
+    let hint = "aas owner work <whose>";
+    let (_, said) = f.answered(start(), &["\n"]);
+    let both = "home is signed in as me@home.example, work as me@company.example.";
+    assert!(said.contains(both) && said.contains(hint), "{said}");
+    let (_, said) = f.run("project", &["exec", "work", "--", "-p", "hello"]);
+    assert!(
+        said.contains(both) && said.contains("add:  -p <prompt>"),
+        "{said}"
+    );
+    // Where it was said whose they are, or which ones a folder has, there is nothing left to hint at.
+    f.run("project", &["owner", "work", "company"]);
+    let (_, said) = f.answered(start(), &["\n"]);
+    assert!(
+        !said.contains(hint) && !said.contains("signed in as"),
+        "{said}"
+    );
+    f.run("project", &["owner", "work", "--clear"]);
+    f.run("client", &["here", "work", "home", "--exec-only"]);
+    let (_, said) = f.answered(f.command("client", &["exec", "work"]), &["n\n"]);
+    assert!(
+        !said.contains(hint) && !said.contains("signed in as"),
+        "{said}"
+    );
+}
+
+#[test]
 fn a_folder_goes_on_only_with_its_accounts() {
     let f = Fixture::new();
     f.run("client", &["here", "work", "home", "--exec-only"]);
@@ -441,6 +478,12 @@ fn an_account_with_nothing_left_is_not_started_without_asking() {
     assert!(said.contains("Start on home instead? [y/N]"), "{said}");
     assert!(said.contains("ran home with: --model opus"), "{said}");
     assert!(!said.contains("ran work"), "{said}");
+    assert!(!said.contains("without being asked"), "{said}");
+    // The default account would be asked about every time.
+    f.run("project", &["switch", "work"]);
+    let (_, said) = f.answered(start(), &["y\n"]);
+    let end = "without being asked, in every terminal:  aas switch home";
+    assert!(said.contains(end), "{said}");
     // The person may know better, and is asked again when it does end there.
     let (_, said) = f.answered(start(), &["\n", "y\n"]);
     assert!(said.contains("ran work with: --model opus"), "{said}");

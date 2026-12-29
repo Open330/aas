@@ -437,6 +437,15 @@ async fn login_in_home(
         provider.id(),
         if device_auth { " (headless)" } else { "" }
     ));
+    // The browser may be signed in as someone else, which is refused only when that is done.
+    let recorded = AccountStore::open_default()
+        .get(provider.id(), target)?
+        .and_then(|account| account.email);
+    if let Some(email) = recorded {
+        ui::hint(format!(
+            "{target} is {email}: sign in as that. For another login, stop here and give a new name"
+        ));
+    }
     if provider == Provider::Agy {
         ui::hint("open the URL agy prints, sign in, then paste the code it shows back here");
         run_agy_login(home).await?;

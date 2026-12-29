@@ -224,10 +224,18 @@ pub async fn print_next(store: &AccountStore, ranked: &[Candidate]) -> anyhow::R
         }
         let start = format!("aas exec {provider}");
         match ready.first() {
-            Some(next) => lines.push(format!(
-                "  {start:15} → {}",
-                crate::exec::pick_summary(next, None)
-            )),
+            Some(next) => {
+                lines.push(format!(
+                    "  {start:15} → {}",
+                    crate::exec::pick_summary(next, None)
+                ));
+                if crate::sessions::spread() == Some(true) {
+                    let others = of.iter().copied().filter(|c| c.eligible && c.name != next.name);
+                    if let Some(why) = crate::exec::passed_for_its_sessions(others, next) {
+                        lines.push(format!("  {:15}   {why} (aas spread is on)", ""));
+                    }
+                }
+            }
             None if of.iter().any(|c| c.reason == "owner_unclear") => lines.push(format!(
                 "  {start:15}   starts nothing: aas cannot tell whose account the CLI is signed in to. Choose the \
                  default:  aas switch <account>"
@@ -347,6 +355,7 @@ pub async fn run(
         let (id, reason) = (width(Candidate::id), width(|c| c.reason.into()));
         let (state, gap) = if terminal { (11, "  ") } else { (0, "\t") };
         let now = now_ms();
+        let spread = crate::sessions::spread() == Some(true);
         for c in &ranked {
             let status = if c.eligible {
                 "candidate"
@@ -354,11 +363,16 @@ pub async fn run(
                 "unavailable"
             };
             let pace = c.score.map(|score| score.pace);
+            let mut detail = detail(&c.meters, pace, c.uncertain, now);
+            // Spreading ranks by these too.
+            if c.open > 0 && spread {
+                let gap = if detail.is_empty() { "" } else { " · " };
+                detail.push_str(&format!("{gap}shared with {} open", c.open));
+            }
             let line = format!(
-                "{:id$}{gap}{status:state$}{gap}{:reason$}{gap}{}",
+                "{:id$}{gap}{status:state$}{gap}{:reason$}{gap}{detail}",
                 c.id(),
-                c.reason,
-                detail(&c.meters, pace, c.uncertain, now)
+                c.reason
             );
             println!("{}", line.trim_end());
         }

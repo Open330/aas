@@ -198,6 +198,8 @@ account comes next and asks whether to go on:
 ```
 aas: claude/work: You've hit your session limit · resets 3pm
      Next: claude/home  7d 58% left · resets 3d 23h · 5h 82% left · pace 1.02×
+     home is signed in as me@home.example, work as me@company.example.
+     If work belongs to a company or client, say so once and aas keeps to its accounts:  aas owner work <whose>
      Go on with this conversation on home instead of work? It is then sent with that login. [y/N]
 ```
 
@@ -205,7 +207,8 @@ aas: claude/work: You've hit your session limit · resets 3pm
   says which options it does not know and leaves out. Your default
   login stays as it was. Otherwise aas prints the command for later: `aas exec home -- --resume <id>`.
 - If aas already knows that nothing is left when you start (`aas usage` or an earlier session showed it), it asks
-  before the start whether to use the next account instead.
+  before the start whether to use the next account instead. After a `y` for your default account it gives the
+  `aas switch` that ends the question.
 - In a folder kept to its accounts (below) only those are offered, and Enter alone usually means yes: the
   question then ends in `[Y/n]`.
 - Without a terminal, or for `claude -p` and `codex exec`, nothing is asked: only the command is printed.
@@ -349,7 +352,7 @@ within 10 minutes sinks it below the rest. So 40% of a week that resets tomorrow
 70% with six days to go (0.82). Windowless meters such as credits score their remaining share.
 
 The choice and its reason go to stderr (`aas: → codex/work  7d 40% left · resets 1d 0h · 5h 90% left ·
-pace 2.80×  (3 candidates, cached 2m)`). `aas usage` ends with the same line for each provider and says when
+pace 2.80× (1× lasts until the reset)  (3 candidates, cached 2m)`). `aas usage` ends with the same line for each provider and says when
 the active account is nearly out, with the command that goes on with your last conversation on the next one
 (accounts share their sessions unless you isolate them), and `aas candidates <provider>` lists the whole ranking, with
 what is left of each window and the pace of every account. Usage

@@ -15,7 +15,8 @@ All notable user-facing changes are recorded here. The format follows
 - When a Claude Code or Codex conversation started through aas ends at the usage limit, aas offers to open the
   same conversation on the next account with quota, or without a terminal prints the command. Only accounts
   that may run in the folder and share their conversations are offered. If it is known at the start that the
-  account has nothing left, aas asks then whether to use the next one.
+  account has nothing left, aas asks then whether to use the next one. The question names both logins if their
+  emails differ and no owner is set.
 - `aas owner <account> <company or client>` says whose an account is. aas then picks only among accounts of the
   same owner as the default one, and at the usage limit moves a conversation to another owner's account only
   after a `y`. Accounts without an owner belong together, so nothing changes until one is set.
@@ -46,6 +47,8 @@ All notable user-facing changes are recorded here. The format follows
   shows all windows of the account, not only the tightest.
 - `aas exec <account>`, and plain `claude` or `codex` through aas's wrappers, say so if the account was nearly out
   at the last reading of its usage.
+- `aas login` says which email the account has before the browser opens, and `aas export -o` says what to do if the
+  file exists.
 - `aas switch` says so if the terminal stays on another account because of `aas export`.
 - `aas candidates` takes the provider without `--provider` too, and `usage`, `list`, `login` and `--fallback`
   suggest a command for a mistyped name or a wrong order, as the other commands do.

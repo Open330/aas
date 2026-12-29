@@ -306,6 +306,13 @@ fn export_all(out: Option<&Path>, vault: bool) -> anyhow::Result<()> {
     match out {
         Some(path) => {
             secure_store::write_private_new(path, &bytes).map_err(|error| {
+                if error.kind() == std::io::ErrorKind::AlreadyExists {
+                    return anyhow::anyhow!(
+                        "{} exists already, and aas does not write over it. Give another name with -o, or move \
+                         that file away first.",
+                        path.display()
+                    );
+                }
                 anyhow::anyhow!(
                     "could not create export destination {}: {error}",
                     path.display()

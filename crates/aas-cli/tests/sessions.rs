@@ -203,7 +203,7 @@ fn started_at_the_same_moment_they_are_shared_out_by_quota() {
 }
 
 /// Says whose a login is, but takes its time.
-fn slow_server() -> String {
+fn slow_server(answers_after: Duration) -> String {
     use std::io::{Read, Write};
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
@@ -217,7 +217,7 @@ fn slow_server() -> String {
                         _ => return,
                     }
                 }
-                std::thread::sleep(Duration::from_millis(700));
+                std::thread::sleep(answers_after);
                 let request = String::from_utf8_lossy(&request).to_lowercase();
                 let who = ["work", "home", "low"];
                 let who = who
@@ -240,11 +240,21 @@ fn slow_server() -> String {
 
 #[test]
 fn a_slow_network_does_not_keep_them_from_being_shared_out() {
+    shared_out_when_the_network_answers_after(Duration::from_millis(700));
+}
+
+/// Longer than aas waits before it picks: it then asks again, and others start meanwhile.
+#[test]
+fn nor_does_one_that_answers_too_late() {
+    shared_out_when_the_network_answers_after(Duration::from_millis(4300));
+}
+
+fn shared_out_when_the_network_answers_after(delay: Duration) {
     let f = Fixture::new();
     f.as_system_profiles();
     f.ok("app", &["switch", "low"]);
     f.ok("app", &["spread", "on"]);
-    let server = slow_server();
+    let server = slow_server(delay);
     let start = |_| {
         let mut command = f.command("app", &["exec", "claude"]);
         command
@@ -295,10 +305,23 @@ fn it_can_be_asked_for_one_start_and_declined_for_good() {
     f.wait_for(1);
     started.push(f.start("app", &["exec", "claude", "--pick", "spread"]));
     assert_eq!(f.wait_for(2), ["home", "work"]);
+    // With it on, the lists say why the order is another one: three on `work`, one on `home`.
+    f.ok("app", &["spread", "on"]);
+    started.push(f.start("app", &["exec", "work"]));
+    f.wait_for(3);
+    started.push(f.start("app", &["exec", "work"]));
+    f.wait_for(4);
+    let said = f.ok("app", &["candidates", "claude"]);
+    assert!(said.contains("shared with 3 open"), "{said}");
+    let said = f.ok("app", &["usage", "claude"]);
+    let why = "work has more quota for the time left, but 3 sessions are open on it";
+    assert!(said.contains(why), "{said}");
     f.ok("app", &["spread", "off"]);
+    let said = f.ok("app", &["candidates", "claude"]);
+    assert!(!said.contains("shared with"), "{said}");
     let said = f.ok("app", &["exec", "claude", "--", "quick"]);
     assert!(
-        said.contains("claude/work") && said.contains("1 open on it"),
+        said.contains("claude/work") && said.contains("3 open on it"),
         "{said}"
     );
     assert!(!said.contains("spread"), "{said}");
