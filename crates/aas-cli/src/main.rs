@@ -6,6 +6,7 @@ mod candidates;
 mod exec;
 mod export;
 mod login;
+mod names;
 mod render;
 mod shim;
 #[cfg(all(test, unix))]
@@ -485,13 +486,18 @@ fn rewrite_default_exec_args(
     Ok(args)
 }
 
+/// The stored account of `<provider> <name>` or `<name>`. `command` is only for the error.
 fn resolve_provider_name(
     store: &AccountStore,
+    command: &str,
     a: &str,
     b: Option<&str>,
 ) -> anyhow::Result<(String, String)> {
     if let Some(b) = b {
         let prov = normalize_provider(a).unwrap_or_else(|| a.to_lowercase());
+        if store.get(&prov, b)?.is_none() {
+            return Err(names::not_found(store, command, Some(a), b));
+        }
         return Ok((prov, b.to_string()));
     }
     match store.get_by_name(a)? {
@@ -499,7 +505,7 @@ fn resolve_provider_name(
         None if normalize_provider(a).is_some() => {
             anyhow::bail!("Name the account too: <provider> <name>. See them with: aas list {a}")
         }
-        None => anyhow::bail!("Account not found: {a}. See the stored ones with: aas list"),
+        None => Err(names::not_found(store, command, None, a)),
     }
 }
 
@@ -1448,7 +1454,7 @@ async fn hint_use_account(
 }
 
 async fn cmd_switch(store: &AccountStore, a: &str, b: Option<&str>) -> anyhow::Result<()> {
-    let (prov, name) = resolve_provider_name(store, a, b)?;
+    let (prov, name) = resolve_provider_name(store, "aas switch", a, b)?;
     let Some(adapter) = get_adapter(&prov) else {
         anyhow::bail!("Unknown provider: {prov}");
     };
@@ -1464,7 +1470,12 @@ async fn cmd_switch(store: &AccountStore, a: &str, b: Option<&str>) -> anyhow::R
 
 fn cmd_rename(store: &AccountStore, from: &str, to: &str) -> anyhow::Result<()> {
     let Some(account) = store.get_by_name(from)? else {
-        anyhow::bail!("Account not found: {from}. See the stored ones with: aas list");
+        return Err(names::not_found(
+            store,
+            "aas rename {} <new name>",
+            None,
+            from,
+        ));
     };
     let provider_key = normalize_provider_key(&account.provider);
     let _lifecycle =
@@ -1485,7 +1496,7 @@ fn cmd_email(
     clear: bool,
 ) -> anyhow::Result<()> {
     let Some(account) = store.get_by_name(name)? else {
-        anyhow::bail!("Account not found: {name}. See the stored ones with: aas list");
+        return Err(names::not_found(store, "aas email", None, name));
     };
     let id = format!("{}/{name}", account.provider);
     if clear {
@@ -1517,7 +1528,7 @@ fn cmd_remove(store: &AccountStore, args: &[String]) -> anyhow::Result<()> {
     let (prov, name) = match args {
         [name] => {
             let Some(acct) = store.get_by_name(name)? else {
-                anyhow::bail!("Account not found: {name}. See the stored ones with: aas list");
+                return Err(names::not_found(store, "aas remove", None, name));
             };
             (acct.provider, name.clone())
         }
@@ -1538,6 +1549,9 @@ fn cmd_remove(store: &AccountStore, args: &[String]) -> anyhow::Result<()> {
     }
     let Some(acct) = store.get(&prov, &name)? else {
         ui::warn(format!("Not found: {prov}/{name}"));
+        if let [typed, name] = args {
+            ui::hint(names::not_found(store, "aas remove", Some(typed), name).to_string());
+        }
         return Ok(());
     };
     let home = aas_core::naming::profile_home(&prov, &name);
@@ -1617,7 +1631,12 @@ fn cmd_set_hidden(store: &AccountStore, args: &[String], hidden: bool) -> anyhow
         ),
     };
     let Some(account) = account else {
-        anyhow::bail!("Account not found: {}", args.join(" "));
+        let (provider, name) = match args {
+            [provider, name] => (Some(provider.as_str()), name),
+            _ => (None, &args[0]),
+        };
+        let command = if hidden { "aas hide" } else { "aas unhide" };
+        return Err(names::not_found(store, command, provider, name));
     };
     let id = format!("{}/{}", account.provider, account.name);
     if account.hidden == hidden {
@@ -1647,7 +1666,7 @@ fn cmd_set_hidden(store: &AccountStore, args: &[String], hidden: bool) -> anyhow
 
 fn cmd_sharing(store: &AccountStore, name: &str, share: &ShareArgs) -> anyhow::Result<()> {
     let Some(acct) = store.get_by_name(name)? else {
-        anyhow::bail!("Account not found: {name}. See the stored ones with: aas list");
+        return Err(names::not_found(store, "aas sharing", None, name));
     };
     if !matches!(
         normalize_provider_key(&acct.provider).as_str(),
@@ -1704,13 +1723,10 @@ async fn cmd_refresh(
     b: Option<&str>,
     no_login: bool,
 ) -> anyhow::Result<()> {
-    let (prov, name) = resolve_provider_name(store, a, b)?;
+    let (prov, name) = resolve_provider_name(store, "aas refresh", a, b)?;
     let Some(adapter) = get_adapter(&prov) else {
         anyhow::bail!("Unknown provider: {prov}");
     };
-    if store.get(&prov, &name)?.is_none() {
-        anyhow::bail!("Account not found: {prov}/{name}");
-    }
     let r = adapter.refresh(&name).await;
     aas_providers::stop_if_asked().await;
     if r.ok {

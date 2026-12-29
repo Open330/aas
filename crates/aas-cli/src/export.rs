@@ -177,7 +177,7 @@ fn stale_env_vars(
 
 pub async fn cmd_export(store: &AccountStore, name: &str, shell: Shell) -> anyhow::Result<()> {
     let Some(acct) = store.get_by_name(name)? else {
-        anyhow::bail!("Account not found: {name}. See the stored ones with: aas list");
+        return Err(crate::names::not_found(store, "aas export", None, name));
     };
     let key = normalize_provider_key(&acct.provider);
     let mut system = acct.profile_type == Some(ProfileType::System);
@@ -343,9 +343,14 @@ pub async fn run(
     }
     let resolved = match (name, account) {
         (Some(provider), Some(account)) => {
-            let provider = normalize_provider_key(&provider);
-            if store.get(&provider, &account)?.is_none() {
-                anyhow::bail!("Account not found: {provider}/{account}");
+            let key = normalize_provider_key(&provider);
+            if store.get(&key, &account)?.is_none() {
+                return Err(crate::names::not_found(
+                    store,
+                    "aas export",
+                    Some(&provider),
+                    &account,
+                ));
             }
             Some(account)
         }

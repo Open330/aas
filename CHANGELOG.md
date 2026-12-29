@@ -15,9 +15,17 @@ All notable user-facing changes are recorded here. The format follows
   does, instead of `(none)`.
 - `aas candidates` without `--json` also shows what the ranking is made of: what is left of each window,
   when it resets, and the pace. The new part is a fourth column.
+- A single word right after the provider in `aas exec <provider>` or `aas <provider>` now needs `--` before
+  it if it is meant for the agent, as in `aas exec claude -- hello`. Options, sentences, paths, `/commands`
+  and the agent's own commands such as `mcp` or `resume` are passed on as before.
 
 ### Fixed
 
+- `aas exec claude work` no longer runs whichever Claude account aas picks, with `work` as the prompt. If the
+  word is an account, may be a mistyped one, or is not known, nothing starts and aas gives the command to use.
+- For a mistyped account, `provider/name`, or a name and provider in the wrong order, `switch`, `refresh`,
+  `export` and the other account commands name the account that was probably meant. `aas switch` no longer
+  suggests `aas load` there, which would have stored the current login under the mistyped name.
 - `aas export --all -o <file>` works with a file name without a folder, as in the README, instead of
   failing with `No such file or directory`.
 

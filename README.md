@@ -231,6 +231,10 @@ picked while its stored login may be out of date, and accounts named with `--fal
 picked as the primary. The active account is never changed.
 `--pick active` (consumed only for provider targets) restores the active-account behavior.
 
+An account is named in place of the provider, not after it: `aas exec work`. As `aas exec claude work`
+could mean either, aas does not start anything and gives both commands. Put `--` before a single
+word meant for the agent (`aas exec claude -- hello`).
+
 `aas hide <name>` keeps an account out of every automatic pick: `aas exec <provider>` skips it
 and `candidates` lists it as ineligible with reason `hidden`, so tools that rank through
 `candidates` skip it too. It still runs when named (`aas e <name>`), and `aas list` marks it

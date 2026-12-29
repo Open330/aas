@@ -1206,3 +1206,116 @@ fn a_bundle_can_be_written_to_the_current_folder_and_candidates_show_their_quota
         "{text}"
     );
 }
+
+/// `aas exec claude work` ran whichever account was picked, with `work` as the prompt.
+#[test]
+fn a_name_after_a_provider_never_runs_another_account() {
+    let f = Fixture::new();
+    for (agent, home) in [("claude", "CLAUDE_CONFIG_DIR"), ("codex", "CODEX_HOME")] {
+        f.program(
+            agent,
+            &format!("echo \"ran {agent} in ${{{home}##*/}} with [$*]\""),
+        );
+    }
+    let account = |provider: &str, name: &str, credential: String| {
+        json!({"provider":provider,"name":name,"addedAt":"2026-01-01",
+            "profileType":"isolated","credential":credential})
+    };
+    let accounts = [
+        account("claude", "home", claude("new", FAR)),
+        account("claude", "work", claude("new", FAR)),
+        account("codex", "home.codex", codex(FAR, "r-new")),
+        account("codex", "review", codex(FAR, "r-new")),
+    ];
+    let bundle = f.dir.join("bundle.json");
+    std::fs::write(
+        &bundle,
+        json!({"version":1,"accounts":accounts}).to_string(),
+    )
+    .unwrap();
+    let output = f.aas(&["import", bundle.to_str().unwrap()]);
+    assert!(output.status.success(), "{output:?}");
+    let run = |line: &str| {
+        let r = f.aas(&line.split(' ').collect::<Vec<_>>());
+        let text = [r.stdout, r.stderr].concat();
+        (r.status.success(), String::from_utf8(text).unwrap())
+    };
+
+    for (line, right) in [
+        ("exec claude work", "Run it with `aas exec work`."),
+        ("claude work", "Run it with `aas exec work`."),
+        ("e claude work -p hi", "Run it with `aas exec work`."),
+        (
+            "exec claude --pick active work",
+            "Run it with `aas exec work`.",
+        ),
+        ("exec claude -b work", "Run it with `aas exec work`."),
+        (
+            "exec claude --fallback home work",
+            "Run it with `aas exec work`.",
+        ),
+        ("exec claude wrok", "Did you mean `aas exec work`?"),
+        ("exec claude claude/work", "Did you mean `aas exec work`?"),
+        ("exec claude/work", "Did you mean `aas exec work`?"),
+        ("exec wrok", "Did you mean `aas exec work`?"),
+        ("exec claude personal", "aas exec <account>"),
+        ("exec claude personal", "aas exec claude -- personal"),
+        // Another provider's account runs this agent through the proxy.
+        ("exec claude home.codex", "`aas exec home.codex claude`"),
+        ("exec claude codex work", "`aas exec work codex`"),
+        ("exec claude codex wrok", "aas exec claude codex -- wrok"),
+        ("switch claude wrok", "Did you mean `aas switch work`?"),
+        ("switch claude/work", "Did you mean `aas switch work`?"),
+        ("switch wrok", "Did you mean `aas switch work`?"),
+        ("switch work claude", "Did you mean `aas switch work`?"),
+        ("switch wrok claude", "Did you mean `aas switch work`?"),
+        ("switch codex home", "home is a claude account."),
+        ("switch codex home", "`aas switch home.codex`"),
+        ("switch claude home.codex", "`aas switch home.codex`"),
+        ("refresh claude wrok", "Did you mean `aas refresh work`?"),
+        ("export claude wrok", "Did you mean `aas export work`?"),
+        ("hide wrok", "Did you mean `aas hide work`?"),
+        ("remove wrok", "Did you mean `aas remove work`?"),
+        ("rename wrok job", "`aas rename work <new name>`"),
+        ("proxy wrok codex", "`aas proxy work codex`"),
+        (
+            "switch claude personal",
+            "Account not found: claude/personal. See",
+        ),
+    ] {
+        let (ok, text) = run(line);
+        assert!(!ok && !text.contains("ran "), "{line}: {text}");
+        assert!(text.contains(right), "{line}: {text}");
+        assert!(!text.contains("aas load"), "{line}: {text}");
+    }
+
+    for (line, ran) in [
+        ("exec work", "ran claude in claude-work with []"),
+        ("exec work hoem", "ran claude in claude-work with [hoem]"),
+        (
+            "exec work claude home",
+            "ran claude in claude-work with [home]",
+        ),
+        ("exec claude", "ran claude in claude-"),
+        ("exec claude -- work", "with [work]"),
+        ("exec claude --pick active -- work", "with [work]"),
+        ("exec claude -p work", "with [-p work]"),
+        ("exec claude --model work", "with [--model work]"),
+        ("exec claude mcp list", "with [mcp list]"),
+        ("claude mcp get work", "with [mcp get work]"),
+        ("exec claude /usage", "with [/usage]"),
+        ("exec claude ./work", "with [./work]"),
+        ("exec codex resume", "with [resume]"),
+        // The agent's own command goes before an account of that name, as it always did.
+        ("exec codex review", "with [review]"),
+    ] {
+        if line.contains("--pick active") {
+            assert!(run("switch claude home").0);
+        }
+        let (ok, text) = run(line);
+        assert!(ok && text.contains(ran), "{line}: {text}");
+    }
+    let output = f.aas(&["exec", "claude", "fix the work"]);
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(text.contains("with [fix the work]"), "{output:?}");
+}

@@ -531,7 +531,7 @@ fn resolve_target(store: &AccountStore, name: &str) -> anyhow::Result<aas_core::
             "No active account for provider '{provider}'. Name an account, or run: aas switch <account>"
         );
     }
-    anyhow::bail!("Account not found: {name}. See the stored ones with: aas list");
+    Err(crate::names::not_found(store, "aas exec", None, name))
 }
 
 /// How long `aas exec <provider>` waits for usage before falling back to the active account.
@@ -557,6 +557,7 @@ async fn resolve_exec_target(
         return Ok((resolve_target(store, name)?, rest.to_vec()));
     };
     let (mode, rest) = take_pick_mode(rest)?;
+    refuse_account_as_argument(store, name, &rest)?;
     if mode == PickMode::Auto {
         // Accounts named as `--fallback` are already spoken for; picking one as the primary
         // would make the fallback pool reject it as a duplicate.
@@ -578,6 +579,35 @@ async fn resolve_exec_target(
         }
     }
     Ok((resolve_target(store, name)?, rest))
+}
+
+/// Stop `aas exec <provider> <word>` when the word may be the account that was asked for.
+fn refuse_account_as_argument(
+    store: &AccountStore,
+    target: &str,
+    rest: &[String],
+) -> anyhow::Result<()> {
+    let (agent, rest) = match rest.first() {
+        Some(first) if is_known_provider(first) => (first.as_str(), &rest[1..]),
+        _ => (target, rest),
+    };
+    let Some(spec) = normalize_provider(agent).and_then(|agent| agent_spec(&agent)) else {
+        return Ok(());
+    };
+    // What follows `--` is the agent's, whatever it looks like.
+    let end = rest.iter().position(|arg| arg == "--");
+    let own = &rest[..end.unwrap_or(rest.len())];
+    // Share flags of a cross-provider run are taken out as well; a wrong option is reported later.
+    let cross = normalize_provider(agent) != normalize_provider(target);
+    let Ok(args) = parse_exec_args(own, cross, None) else {
+        return Ok(());
+    };
+    match args.forward_args.first() {
+        Some(word) => {
+            crate::names::refuse_account_as_argument(store, target, agent, spec.bin, word)
+        }
+        None => Ok(()),
+    }
 }
 
 /// The best-paced usable account for `provider`, or `None` to fall back to the active account.
@@ -1002,6 +1032,10 @@ async fn cleanup(proxy: Option<aas_proxy::ProxyHandle>, cross_home: &Option<Path
 }
 
 pub async fn cmd_proxy(store: &AccountStore, name: &str, frontend: &str) -> anyhow::Result<()> {
+    if store.get_by_name(name)?.is_none() && !is_known_provider(name) {
+        let command = format!("aas proxy {{}} {frontend}");
+        return Err(crate::names::not_found(store, &command, None, name));
+    }
     let acct = resolve_target(store, name)?;
     let backend_provider = acct.provider.clone();
     let frontend_norm = normalize_provider(frontend).unwrap_or_else(|| frontend.to_lowercase());
