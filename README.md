@@ -117,7 +117,7 @@ any work? Enter alone changes nothing. aas asks the same once when you store a s
 **Company and private accounts stay apart.** If your logins have different email domains, aas picks only among those of
 your default account's domain (among all while you have no default), and at a usage limit sends a conversation to another
 only after your `y`. When that would start you on a nearly empty account, aas asks once whether to go on this way or
-to pick among all, and keeps your answer. A script cannot be asked: until you have answered, it starts nothing then, and
+to pick among all, and keeps your answer. A script cannot be asked: until you have answered, it starts nothing if the other account has more than a tenth left, and
 prints the command to run instead. Addresses of public services such as gmail.com, and accounts without a known email, count as one group. Say it yourself with `aas owner work acme`, or
 let aas pick among all: `aas owner --together`.
 

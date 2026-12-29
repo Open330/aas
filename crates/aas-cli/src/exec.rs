@@ -1041,7 +1041,11 @@ async fn auto_pick(
         }
     }
     let mut passed_over = Vec::new();
-    for candidate in ranked.iter().filter(|c| c.eligible) {
+    let picked_here = |c: &&crate::candidates::Candidate| {
+        // It was ranked for a new start; one that goes on with a conversation may leave out more.
+        c.eligible && place.leaves_out(&c.name).is_none()
+    };
+    for candidate in ranked.iter().filter(picked_here) {
         passed_over.push(&candidate.name);
         let Some(account) = store.get(&candidate.provider, &candidate.name)? else {
             continue;

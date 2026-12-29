@@ -999,7 +999,7 @@ fn the_question_about_email_domains_is_announced_only_where_it_comes() {
     assert!(said.contains(aside) && said.contains("ran home"), "{said}");
     let (_, said) = f.run("project", &["usage", "claude"]);
     assert!(
-        !said.contains(asks) && said.contains("one of company.example has more left"),
+        !said.contains(asks) && said.contains("One that has more runs by its name"),
         "{said}"
     );
 }
@@ -1470,7 +1470,14 @@ fn with_nothing_left_of_an_owner_another_one_is_named_before_the_start() {
         "{said}"
     );
     let long = "word ".repeat(40);
+    // Whole for a script, which has nobody to fill it in.
     let (_, said) = f.run("project", &["exec", "claude", "-p", &long]);
+    assert!(
+        said.contains(&format!("aas exec home -p '{long}'\n")),
+        "{said}"
+    );
+    let (_, said) = f.answered(start(&["exec", "claude", "-p", &long]), &[]);
+    let said = said.replace('\r', "");
     assert!(
         said.contains("aas exec home <the same arguments>\n"),
         "{said}"

@@ -966,7 +966,13 @@ pub async fn refuse_spent(
         .iter()
         .map(|word| format!(" {}", shell_arg(word)))
         .collect();
-    let same = if typed.chars().count() > 100 || typed.contains('\n') {
+    // For a script it is whole, as nobody there has the arguments at hand.
+    let most = if std::io::stderr().is_terminal() {
+        100
+    } else {
+        4000
+    };
+    let same = if typed.chars().count() > most || (most == 100 && typed.contains('\n')) {
         " <the same arguments>".to_string()
     } else {
         typed
@@ -1007,14 +1013,14 @@ pub async fn refuse_spent(
 }
 
 /// The account that `which` would name beside this one at a start in a terminal, found as
-/// `offer_at_start` does; `spent` if this one has nothing left at all.
+/// `offer_at_start` does; `spent` if this one has nothing left at all. The last says whether it asks:
+/// not for one that keeps its conversations to itself, which without a terminal does not start either.
 pub(crate) async fn asked_about(
     store: &AccountStore,
     from: &AccountRecord,
     spent: bool,
-) -> anyhow::Result<Option<(AccountRecord, String)>> {
+) -> anyhow::Result<Option<(AccountRecord, String, bool)>> {
     if store.said_together().is_some()
-        || !shares_conversations(from)
         || crate::here::Place::by_folder(store, &from.provider)?.is_limited()
     {
         return Ok(None);
@@ -1026,7 +1032,7 @@ pub(crate) async fn asked_about(
     let next = next.unwrap_or(Ok(None)).unwrap_or_default();
     Ok(next
         .filter(|next| next.crosses && is_undecided(store, from, &next.account))
-        .map(|next| (next.account, next.summary)))
+        .map(|next| (next.account, next.summary, shares_conversations(from))))
 }
 
 /// What was found while picking, unless a question has said it.

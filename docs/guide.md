@@ -198,7 +198,8 @@ default login; name it to run it (`aas exec client`). `--shared <account>` leave
 
 Each provider is limited on its own. One that the folder does not name is kept to the owners of the accounts it does
 name ([Whose account it is](#whose-account-it-is)): with only a client's Claude account named, `aas exec codex` picks
-among the Codex accounts of that client, and starts nothing if there is none. Your own Codex account still runs by its
+among the Codex accounts of that client, and starts nothing if there is none. If your default Codex account is not the
+client's, going on with a conversation (`aas exec codex -- resume`) starts nothing there either: name its account. Your own Codex account still runs by its
 name (`aas exec home.codex`), and is picked there too after `aas here home.codex --shared home.codex`. Where owners tell nothing (all
 emails of one domain, no known email, `aas owner --together`, or `--by-email` said before this version), such a provider stays free, and
 `aas here` lists it as `not limited here`. In nested folders the nearest one that names an account of the provider

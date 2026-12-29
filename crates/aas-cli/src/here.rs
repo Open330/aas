@@ -170,6 +170,12 @@ pub struct Place {
     by_email: bool,
     /// The folder that names accounts of other providers only: `others` are of none of their owners.
     of_folder: Option<String>,
+    /// That folder names accounts of more than one owner.
+    several: bool,
+    /// Whose the account in use is, if that keeps everything from being picked in that folder.
+    default_of: Option<Option<String>>,
+    /// Accounts that run only by their name.
+    hidden: Vec<String>,
 }
 
 /// Whose accounts a folder names, for a provider that it does not name.
@@ -361,22 +367,29 @@ impl Place {
     pub fn scoped(store: &AccountStore, provider: &str, scope: Scope) -> anyhow::Result<Self> {
         let mut place = Self::by_folder(store, provider)?;
         let (owner, others, unclear) = of_others(store, provider, scope, place.is_limited())?;
-        // For a new start the folder's owners come before the one of the account in use. A
-        // conversation that goes on is asked about, or its account was named.
-        let new = matches!(scope, Scope::Here | Scope::Resume);
-        let narrower = unclear
-            || (!others.is_empty()
-                && !place
-                    .others
-                    .iter()
-                    .any(|(_, of)| aas_core::model::same_owner(of.as_deref(), owner.as_deref())));
         let accounts = store.list(Some(provider))?;
         place.by_email = accounts
             .iter()
             .all(|account| account.said_owner().is_none());
-        if !new || place.others.is_empty() || narrower {
+        let named = matches!(scope, Scope::From(_) | Scope::AnyOwner);
+        let foreign = |owner: Option<&str>| {
+            let mut others = place.others.iter();
+            others.any(|(_, of)| aas_core::model::same_owner(of.as_deref(), owner))
+        };
+        if named || unclear || place.others.is_empty() {
             (place.owner, place.others, place.unclear) = (owner, others, unclear);
             place.of_folder = None;
+        } else if !others.is_empty() && !foreign(owner.as_deref()) {
+            // The account in use is one that the folder's owners allow: those of its owner.
+            (place.owner, place.others) = (owner, others);
+        } else if !others.is_empty() && (matches!(scope, Scope::Resume) || place.several) {
+            // It is someone else's. For a new start the folder says whose are picked instead, if that
+            // is one owner; a conversation may be of the account in use, and does not go to them.
+            place.default_of = Some(owner);
+            place.others = accounts
+                .iter()
+                .map(|account| (account.name.clone(), account.owner().map(str::to_string)))
+                .collect();
         }
         Ok(place)
     }
@@ -424,6 +437,9 @@ impl Place {
                 .collect();
             if !place.others.is_empty() {
                 place.owner = of.name();
+                place.several = of.owners.len() > 1;
+                let hidden = accounts.iter().filter(|account| account.hidden);
+                place.hidden = hidden.map(|account| account.name.clone()).collect();
                 place.of_folder = Some(of.folder);
             }
         }
@@ -479,6 +495,11 @@ impl Place {
         } else {
             ""
         }
+    }
+
+    /// The folder that names accounts of other providers only, where that leaves some of this one out.
+    pub fn of_folder(&self) -> Option<&str> {
+        self.of_folder.as_deref()
     }
 
     pub fn leaves_out_owners(&self) -> bool {
@@ -580,11 +601,25 @@ impl Place {
                 );
             }
             if let Some(folder) = &self.of_folder {
+                let known = |name: &String| {
+                    self.is_kept(name) || self.others.iter().any(|(other, _)| other == name)
+                };
+                let hidden = self.hidden.iter().filter(|name| !known(name));
+                let hidden = hidden.map(|name| format!("{name} (hidden)"));
+                let all: Vec<_> = all.into_iter().chain(hidden).collect();
                 return anyhow::anyhow!(
-                    "{folder} is for accounts {}, and no {provider} account is; there are: {}. Nothing was started.\n  \
+                    "No {provider} account is picked by itself here: {folder} is for accounts {}{}. There are: {}. \
+                     Nothing was started.\n  \
                      Run one of them once:  aas exec <account>\n  \
                      Use one here always:   aas here <account>",
                     whose(self.owner()),
+                    match &self.default_of {
+                        Some(of) => format!(
+                            ", and the default {provider} account is {}",
+                            whose(of.as_deref())
+                        ),
+                        None => String::new(),
+                    },
                     all.join(", ")
                 );
             }
@@ -1032,26 +1067,28 @@ fn print_rule(store: &AccountStore, rules: &Rules, dir: &Path) -> anyhow::Result
     let mut free = Vec::new();
     for provider in open {
         let accounts = store.list(Some(&provider))?;
-        let of = FolderOwners::of(store, rules, dir, &provider)?;
-        let (picked, others): (Vec<_>, Vec<_>) = accounts
-            .iter()
-            .partition(|account| of.as_ref().is_none_or(|of| of.has(account.owner())));
-        let Some(of) = of.filter(|_| !others.is_empty()) else {
+        // As a start would pick.
+        let place = Place::scoped(store, &provider, Scope::Here)?;
+        if place.of_folder().is_none() {
             free.push(provider);
             continue;
-        };
+        }
+        let (picked, others): (Vec<_>, Vec<_>) = accounts
+            .iter()
+            .partition(|account| !account.hidden && place.leaves_out(&account.name).is_none());
         let others: Vec<_> = others.iter().map(|a| a.name.as_str()).collect();
-        let (whose, others) = (whose(of.name().as_deref()), others.join(", "));
+        let (whose, others) = (whose(place.owner()), others.join(", "));
         println!(
             "  {}",
             ui::dim(&if picked.is_empty() {
-                format!("{provider}: no account {whose}, so none is picked. By its name one runs: {others}")
+                format!("{provider}: none is picked, as this is for accounts {whose}. By its name one runs: {others}")
             } else {
                 format!(
                     "{provider}: picked only among those {whose}. By its name also runs: {others}"
                 )
             })
         );
+        limited.push(provider);
     }
     let open = free;
     if !open.is_empty() {
@@ -1259,6 +1296,15 @@ pub fn run(
                 // Useful without a rule too: plain `claude` then goes on when an account runs out.
                 return crate::shim::install(&[], None, true);
             }
+            // And those that are kept to the owners of these.
+            let stored = store.list(None)?;
+            if store.folders_keep_owners() && stored.iter().any(|a| a.owner().is_some()) {
+                for account in stored {
+                    if !all.contains(&account.provider) {
+                        all.push(account.provider);
+                    }
+                }
+            }
             all.iter()
                 .for_each(|provider| crate::shim::ensure(provider));
             return print_bare(&all, true);
@@ -1329,6 +1375,9 @@ pub fn run(
         shown(&dir)
     ));
     let limited = print_rule(store, &rules, &dir)?;
+    for provider in &limited {
+        crate::shim::ensure(provider);
+    }
     print_bare(&limited, setup)
 }
 

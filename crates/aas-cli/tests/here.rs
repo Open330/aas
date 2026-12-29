@@ -214,6 +214,55 @@ fn a_folder_keeps_the_providers_it_does_not_name_to_its_owners() {
         said.contains("not home.codex, which is of home.example"),
         "{said}"
     );
+    // Plain `codex` is said to keep to it or not, as plain `claude` is.
+    let said = f.ok("home/client", &["here"]);
+    assert!(
+        said.contains("plain `claude` and `codex` do not keep to this yet"),
+        "{said}"
+    );
+    // A conversation may be one of the default account: it is not opened on the client's.
+    for go_on in [
+        &["exec", "codex", "--", "resume", "--last"][..],
+        &["exec", "codex", "exec", "resume", "--last"],
+    ] {
+        let why = f.refused(there, go_on);
+        assert!(
+            why.contains("the default codex account is of home.example")
+                && why.contains("client.codex of client.example"),
+            "{why}"
+        );
+    }
+    let shim = f.dir.join("aas/shims/codex");
+    let resumed = f.start(shim.to_str().unwrap(), true, there, &["resume", "--last"]);
+    assert!(
+        !resumed.status.success() && !text(&resumed).contains("ran "),
+        "{resumed:?}"
+    );
+    f.ok("home", &["switch", "client.codex"]);
+    let ran = f.ok(there, &["exec", "codex", "--", "resume", "--last"]);
+    assert!(ran.contains("ran client.codex"), "{ran}");
+    f.ok("home", &["switch", "home.codex"]);
+    // One that is hidden is named, too.
+    f.ok("home", &["hide", "client.codex"]);
+    let why = f.refused(there, &["exec", "codex"]);
+    assert!(why.contains("client.codex (hidden)"), "{why}");
+    let said = f.ok(there, &["here"]);
+    assert!(said.contains("codex: none is picked"), "{said}");
+    f.ok("home", &["unhide", "client.codex"]);
+    // Two owners: with the default account of one of them only that one's are picked.
+    f.ok("home/client", &["here", "client", "home", "--exec-only"]);
+    let ran = f.ok(there, &["exec", "codex"]);
+    assert!(ran.contains("ran home.codex"), "{ran}");
+    // With one of a third, aas does not choose between them.
+    emails(&[
+        ("home.codex", "me@third.example"),
+        ("spare", "me@home.example"),
+    ]);
+    let why = f.refused(there, &["exec", "codex"]);
+    assert!(why.contains("is of third.example"), "{why}");
+    emails(&[("home.codex", "me@home.example")]);
+    f.ok("home", &["email", "spare", "--clear"]);
+    f.ok("home/client", &["here", "client", "--exec-only"]);
     // Outside nothing changes.
     let ran = f.ok("home/mine", &["exec", "codex"]);
     assert!(ran.contains("ran home.codex"), "{ran}");
@@ -224,7 +273,7 @@ fn a_folder_keeps_the_providers_it_does_not_name_to_its_owners() {
     emails(&[("client.codex", "you@home.example")]);
     let why = f.refused(there, &["exec", "codex"]);
     for part in [
-        "~/client is for accounts of client.example",
+        "~/client is for accounts of client.example. There are",
         "home.codex of home.example",
         "aas exec <account>",
         "aas here <account>",
@@ -238,7 +287,7 @@ fn a_folder_keeps_the_providers_it_does_not_name_to_its_owners() {
     );
     let said = f.ok(there, &["here"]);
     assert!(
-        said.contains("codex: no account of client.example, so none is picked"),
+        said.contains("codex: none is picked, as this is for accounts of client.example"),
         "{said}"
     );
     let said = f.ok(there, &["candidates", "codex"]);
