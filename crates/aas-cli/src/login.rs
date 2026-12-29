@@ -441,7 +441,7 @@ async fn login_in_home(
     let recorded = AccountStore::open_default()
         .get(provider.id(), target)?
         .and_then(|account| account.email);
-    if let Some(email) = recorded {
+    if let Some(email) = recorded.filter(|_| !replace) {
         ui::hint(format!(
             "{target} is {email}: sign in as that. For another login, stop here and give a new name"
         ));

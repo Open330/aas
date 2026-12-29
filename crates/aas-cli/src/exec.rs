@@ -1013,7 +1013,11 @@ async fn auto_pick(
         }
         let starts = match can_start.get(&account.name) {
             Some(starts) => *starts,
-            None => can_run(store, &account).await,
+            None => {
+                // Nobody waits for this.
+                drop(turn.take());
+                can_run(store, &account).await
+            }
         };
         if !starts {
             continue;

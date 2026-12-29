@@ -230,7 +230,10 @@ pub async fn print_next(store: &AccountStore, ranked: &[Candidate]) -> anyhow::R
                     crate::exec::pick_summary(next, None)
                 ));
                 if crate::sessions::spread() == Some(true) {
-                    let others = of.iter().copied().filter(|c| c.eligible && c.name != next.name);
+                    // Those before it in this order would have been taken, had they started: their
+                    // sessions are not the reason.
+                    let others = of.iter().copied().filter(|c| c.eligible);
+                    let others = others.skip_while(|c| c.name != next.name).skip(1);
                     if let Some(why) = crate::exec::passed_for_its_sessions(others, next) {
                         lines.push(format!("  {:15}   {why} (aas spread is on)", ""));
                     }

@@ -249,6 +249,27 @@ fn nor_does_one_that_answers_too_late() {
     shared_out_when_the_network_answers_after(Duration::from_millis(4300));
 }
 
+#[test]
+fn an_account_that_does_not_start_is_not_said_to_be_passed_for_its_sessions() {
+    let f = Fixture::new();
+    f.as_system_profiles();
+    f.ok("app", &["switch", "low"]);
+    f.ok("app", &["switch", "work"]);
+    let started = f.start("app", &["exec", "work"]);
+    f.wait_for(1);
+    f.ok("app", &["switch", "low"]);
+    f.ok("app", &["spread", "on"]);
+    // `work` and `home` answer too late, so `low` is what the list names.
+    let mut usage = f.command("app", &["usage"]);
+    usage
+        .env("AAS_TEST_USAGE_BASE", slow_server(Duration::from_secs(4)))
+        .env("NO_PROXY", "127.0.0.1");
+    let usage = said(usage.output().unwrap());
+    assert!(usage.contains("aas exec claude → claude/low"), "{usage}");
+    assert!(!usage.contains("more quota for the time left"), "{usage}");
+    f.close(vec![started]);
+}
+
 fn shared_out_when_the_network_answers_after(delay: Duration) {
     let f = Fixture::new();
     f.as_system_profiles();

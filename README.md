@@ -208,7 +208,7 @@ aas: claude/work: You've hit your session limit · resets 3pm
   login stays as it was. Otherwise aas prints the command for later: `aas exec home -- --resume <id>`.
 - If aas already knows that nothing is left when you start (`aas usage` or an earlier session showed it), it asks
   before the start whether to use the next account instead. After a `y` for your default account it gives the
-  `aas switch` that ends the question.
+  `aas switch` that makes the next one the default, so that plain `claude` or `codex` starts there without asking.
 - In a folder kept to its accounts (below) only those are offered, and Enter alone usually means yes: the
   question then ends in `[Y/n]`.
 - Without a terminal, or for `claude -p` and `codex exec`, nothing is asked: only the command is printed.
