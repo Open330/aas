@@ -707,7 +707,7 @@ fn say_crossing(next: &Next, from: &AccountRecord) {
 }
 
 /// Whose login the next account is, where the two are signed in with different emails: a conversation of a company may be about to go to a personal account.
-fn say_logins(to: &AccountRecord, from: &AccountRecord) {
+fn say_logins(store: &AccountStore, to: &AccountRecord, from: &AccountRecord) {
     let (Some(new), Some(old)) = (&to.email, &from.email) else {
         return;
     };
@@ -721,7 +721,8 @@ fn say_logins(to: &AccountRecord, from: &AccountRecord) {
         to.name, from.name
     );
     let domain = |email: &str| email.rsplit('@').next().unwrap_or(email).to_lowercase();
-    if domain(new) != domain(old) && to.has_owner_of(from) {
+    // Not to one who said that domains do not matter.
+    if domain(new) != domain(old) && to.has_owner_of(from) && !store.together() {
         eprintln!(
             "     If {} belongs to a company or client, say so once and aas keeps to its accounts:  aas owner {} <whose>",
             from.name,
@@ -811,6 +812,23 @@ pub async fn offer(
         eprintln!(
             "     No other {provider} account{of} is known to have quota left (see: aas usage)."
         );
+        let mut aside = Vec::new();
+        for account in store.list(Some(provider))? {
+            if account.name == from.name || place.names(&account.name) {
+                continue;
+            }
+            if account.hidden {
+                aside.push(format!("{} (hidden)", account.name));
+            } else if place.leaves_out(&account.name) == Some("kept_for_another_folder") {
+                aside.push(format!("{} (kept for another folder)", account.name));
+            }
+        }
+        if !aside.is_empty() {
+            eprintln!(
+                "     Not offered, but run by name: {}. They may have some.",
+                aside.join(", ")
+            );
+        }
         return Ok(None);
     };
     say_crossing(&next, from);
@@ -837,7 +855,7 @@ pub async fn offer(
     if !can_ask || !opens_a_conversation(provider, forward) {
         eprintln!("     Next{of}: {summary}");
         if !chosen {
-            say_logins(to, from);
+            say_logins(store, to, from);
         }
         eprintln!("     To go on with this conversation there{folder}:  {command}");
         let printed = |word: &String| word == "-p" || word == "--print";
@@ -860,7 +878,7 @@ pub async fn offer(
     }
     eprintln!("     Next{of}: {summary}");
     if !chosen {
-        say_logins(to, from);
+        say_logins(store, to, from);
     }
     let decided = left_out.is_empty() && !next.crosses && enter_is_yes(&place, from);
     let question = if decided {
@@ -1117,7 +1135,7 @@ pub async fn offer_at_start(
     let to = next.account;
     eprintln!("     Next: {}", next.summary);
     if !(place.is_limited() && place.names(&from.name)) {
-        say_logins(&to, from);
+        say_logins(store, &to, from);
     }
     let of = if next.crosses {
         format!(" {}", whose(to.owner()))

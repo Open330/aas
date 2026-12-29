@@ -17,6 +17,12 @@ All notable user-facing changes are recorded here. The format follows
     it does name. With a client's Claude account named, your private Codex account is no longer picked there, and the client's is even if yours is the
     default; also by plain `codex` once it starts through aas. A conversation you go on with does not move to it. `aas here` shows it, and `aas here <account>` adds an account.
 
+### Fixed
+
+- `aas switch codex home` no longer suggests a Claude account.
+- At a usage limit with no account to go on with, aas names those that are hidden or kept for another folder.
+- After `aas owner --together` aas no longer suggests at a usage limit to say whose an account is.
+
 ## [0.3.1] - 2026-12-30
 
 ### Changed

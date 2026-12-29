@@ -392,7 +392,8 @@ fn the_question_says_whose_login_is_next() {
     let hint = "aas owner work <whose>";
     let (_, said) = f.answered(start(), &["\n"]);
     let both = "home is signed in as me@home.example, work as me@company.example.";
-    assert!(said.contains(both) && said.contains(hint), "{said}");
+    // The person said that domains do not matter: it is not put to them again.
+    assert!(said.contains(both) && !said.contains(hint), "{said}");
     let (_, said) = f.run("project", &["exec", "work", "--", "-p", "hello"]);
     assert!(
         said.contains(both) && said.contains("add:  -p <prompt>"),
@@ -900,6 +901,37 @@ fn a_script_waits_for_the_word_about_email_domains() {
     f.run("project", &["owner", "home", "me"]);
     left(4.0, 80.0);
     runs(&script, "home");
+}
+
+/// What was set aside or said already is known at the limit.
+#[test]
+fn a_limit_names_what_is_set_aside_and_repeats_no_answered_question() {
+    let f = Fixture::new();
+    for (name, email) in [
+        ("work", "me@company.example"),
+        ("tight", "me@company.example"),
+        ("home", "me@home.example"),
+    ] {
+        f.run("project", &["email", name, email]);
+    }
+    let (_, said) = f.run("project", &["switch", "codex", "home"]);
+    assert!(
+        said.contains("Did you mean `aas switch home.codex`?"),
+        "{said}"
+    );
+    f.run("project", &["owner", "--together"]);
+    f.run("project", &["hide", "tight"]);
+    let (_, said) = f.run("project", &["exec", "work"]);
+    assert!(said.contains("Next: claude/home"), "{said}");
+    assert!(said.contains("home is signed in as"), "{said}");
+    assert!(!said.contains("aas owner work"), "{said}");
+    f.run("client", &["here", "home", "--exec-only"]);
+    let (_, said) = f.run("project", &["exec", "work"]);
+    assert!(
+        said.contains("run by name: tight (hidden), home (kept for another folder)")
+            || said.contains("run by name: home (kept for another folder), tight (hidden)"),
+        "{said}"
+    );
 }
 
 /// What is said about a nearly empty account is what a start does, whatever else is set.
