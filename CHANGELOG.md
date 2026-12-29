@@ -5,6 +5,8 @@ All notable user-facing changes are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.2] - 2026-12-30
+
 ### Changed
 
 - Two starts by a provider's name (`aas exec claude`) now start nothing where they used to start, unless you have said
@@ -1036,7 +1038,8 @@ real Keychain and renewals of real logins have not been tested yet.
 - Hardened account storage, provider adapters, proxy authentication, retries, installers, and
   portable app packaging.
 
-[Unreleased]: https://github.com/Open330/aas/compare/v0.3.1...HEAD
+[Unreleased]: https://github.com/Open330/aas/compare/v0.3.2...HEAD
+[0.3.2]: https://github.com/Open330/aas/compare/v0.3.1...v0.3.2
 [0.3.1]: https://github.com/Open330/aas/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/Open330/aas/compare/v0.2.18...v0.3.0
 [0.2.18]: https://github.com/Open330/aas/compare/v0.2.17...v0.2.18
