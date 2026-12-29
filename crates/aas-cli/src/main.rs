@@ -1029,7 +1029,7 @@ async fn cmd_active(store: &AccountStore, provider: &str) -> anyhow::Result<()> 
             eprintln!("✗ {why}");
             std::process::exit(shim::NOT_HERE)
         };
-        let place = match here::Place::now(store, &key) {
+        let place = match here::Place::by_folder(store, &key) {
             Ok(place) => place,
             Err(error) => not_here(error.to_string()),
         };

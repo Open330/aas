@@ -254,13 +254,13 @@ pub async fn print_next(store: &AccountStore, ranked: &[Candidate]) -> anyhow::R
             "codex" => Some("resume --last"),
             _ => None,
         };
+        let records = (
+            store.get(provider, &active.name)?,
+            store.get(provider, &next.name)?,
+        );
+        let same = matches!(&records, (Some(a), Some(b)) if a.has_owner_of(b));
         // Accounts that share their sessions can go on with each other's conversations.
         if let Some(last) = last.filter(|_| ready.first().is_some_and(|c| !c.active)) {
-            let records = (
-                store.get(provider, &active.name)?,
-                store.get(provider, &next.name)?,
-            );
-            let same = matches!(&records, (Some(a), Some(b)) if a.has_owner_of(b));
             if same && shared(&active.name)? && shared(&next.name)? {
                 lines.push(format!(
                     "  {:15}   go on with your last conversation in this folder, then on {}:  aas exec {provider} -- {last}",
@@ -268,8 +268,8 @@ pub async fn print_next(store: &AccountStore, ranked: &[Candidate]) -> anyhow::R
                 ));
             }
         }
-        // Where the folder decides, a switch is not what helps.
-        if of.iter().any(|c| c.reason == "not_for_this_folder") {
+        // Where the folder decides, a switch is not what helps; and it changes whose are picked.
+        if !same || of.iter().any(|c| c.reason == "not_for_this_folder") {
             continue;
         }
         lines.push(format!(

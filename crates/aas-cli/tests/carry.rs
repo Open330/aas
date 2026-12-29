@@ -62,12 +62,15 @@ now=$(date -u +%Y-%m-%dT%H:%M:%S.999Z)
 [ "$login" = work.codex ] || exit 0
 { echo '{"type":"session_meta","payload":{"id":"abc","cwd":"'$(pwd)'","source":"cli","timestamp":"'${BEGAN:-$now}'","creator_account_id":"'${CREATOR:-a-work.codex}'"}}'
   echo '{"type":"event_msg","timestamp":"'$now'","payload":{"type":"task_complete","error":{"message":"Used up","codex_error_info":"usage_limit_exceeded"}}}'
-} > "$day/rollout-1.jsonl"
+} > "$day/new"
+# Moved there, as it is not to be seen open while it is written.
+mv "$day/new" "$day/rollout-1.jsonl"
 # The file stays open as long as the conversation does.
 [ -n "$IDLE" ] || { exec 3>> "$day/rollout-1.jsonl"; sleep 4; }
 { echo '{"type":"session_meta","payload":{"id":"sub","cwd":"'$(pwd)'","source":{"subagent":"review"},"timestamp":"'$now'","creator_account_id":"a-work.codex"}}'
   echo '{"type":"event_msg","timestamp":"'$now'","payload":{"type":"task_complete","error":{"message":"Used up","codex_error_info":"usage_limit_exceeded"}}}'
-} > "$day/rollout-2.jsonl"
+} > "$day/new"
+mv "$day/new" "$day/rollout-2.jsonl"
 "#;
 
 struct Fixture {
@@ -599,4 +602,43 @@ fn a_conversation_crosses_to_another_owner_only_after_a_yes() {
         assert!(said.contains(question), "{said}");
         assert_eq!(said.contains("ran home"), moved, "{said}");
     }
+}
+
+#[test]
+fn an_owner_that_is_set_while_the_agent_runs_counts() {
+    let f = Fixture::new();
+    f.run("client", &["here", "work", "home", "--exec-only"]);
+    let start = f.command("client", &["exec", "work"]);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            std::thread::sleep(std::time::Duration::from_millis(1500));
+            f.run("project", &["owner", "work", "company"]);
+        });
+        let (_, said) = f.answered(start, &["\n"]);
+        let question = "which is of company, to home without an owner? [y/N]";
+        assert!(said.contains(question), "{said}");
+        assert!(!said.contains("ran home"), "{said}");
+    });
+}
+
+#[test]
+fn a_conversation_that_cannot_be_told_is_not_sent_to_another_owner() {
+    let f = Fixture::new();
+    f.run("project", &["switch", "home"]);
+    f.run("project", &["owner", "work", "company"]);
+    let ended = || {
+        let mut command = f.command("project", &["exec", "work"]);
+        let output = command.env("SILENT", "1").output().unwrap();
+        String::from_utf8_lossy(&output.stderr).into_owned()
+    };
+    let said = ended();
+    assert!(said.contains("cannot tell whether"), "{said}");
+    assert!(said.contains("is without an owner."), "{said}");
+    assert!(!said.contains("aas exec claude"), "{said}");
+    f.run("project", &["owner", "tight", "company"]);
+    let said = ended();
+    assert!(said.contains("aas exec tight -- --resume"), "{said}");
+    f.run("project", &["owner", "work", "--clear"]);
+    f.run("project", &["owner", "tight", "--clear"]);
+    assert!(ended().contains("aas exec claude -- --resume"));
 }

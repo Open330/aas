@@ -181,7 +181,7 @@ pub async fn cmd_export(store: &AccountStore, name: &str, shell: Shell) -> anyho
     };
     let key = normalize_provider_key(&acct.provider);
     // The agent started from this shell no longer asks aas.
-    crate::here::Place::now(store, &acct.provider)?.warn(&acct.provider, &acct.name);
+    crate::here::Place::by_folder(store, &acct.provider)?.warn(&acct.provider, &acct.name);
     let mut system = acct.profile_type == Some(ProfileType::System);
     let secret = secure_store::get_secret(&acct.provider, &acct.name);
     let mut refused = None;

@@ -575,7 +575,8 @@ struct Next {
 /// owner (`aas owner`) only if the same owner has none.
 async fn next(store: &AccountStore, from: &AccountRecord) -> anyhow::Result<Option<Next>> {
     use crate::here::Scope;
-    let spent = SPENT.lock().map(|spent| spent.clone()).unwrap_or_default();
+    let mut spent = SPENT.lock().map(|spent| spent.clone()).unwrap_or_default();
+    spent.push(from.name.clone());
     for scope in [Scope::From(from), Scope::AnyOwner] {
         let ranked = tokio::time::timeout(
             super::PICK_TIMEOUT,
@@ -637,6 +638,10 @@ pub async fn offer(
     let Some(stopped) = watch.stopped() else {
         return Ok(None);
     };
+    // Whose it is may have been said while the agent ran, and it may have been removed.
+    let Some(from) = &store.get(&from.provider, &from.name)? else {
+        return Ok(None);
+    };
     let provider = &from.provider;
     if stopped.id.is_none() {
         // It may be the other one that ran out, so nothing is concluded about this account.
@@ -647,8 +652,21 @@ pub async fn offer(
         };
         eprintln!(
             "aas: a conversation of this folder ended at a usage limit, but aas cannot tell whether \
-             it was this one.\n     To choose one from a list and go on with another account:  \
-             aas exec {provider} -- {open}"
+             it was this one."
+        );
+        let accounts = store.list(Some(provider))?;
+        let to = if accounts.iter().all(|account| account.owner().is_none()) {
+            provider.clone()
+        } else {
+            // By the provider's name another owner's account could be picked.
+            let Some(next) = next(store, from).await.unwrap_or_default() else {
+                return Ok(None);
+            };
+            say_crossing(&next, from);
+            shell_arg(&next.account.name)
+        };
+        eprintln!(
+            "     To choose one from a list and go on with another account:  aas exec {to} -- {open}"
         );
         return Ok(None);
     }
@@ -667,7 +685,7 @@ pub async fn offer(
         );
         return Ok(None);
     }
-    let place = crate::here::Place::now(store, provider)?;
+    let place = crate::here::Place::by_folder(store, provider)?;
     let of = place.folder().map(|folder| format!(" for {folder}"));
     let of = of.unwrap_or_default();
     let Some(next) = next(store, from).await.unwrap_or_default() else {
@@ -771,7 +789,7 @@ pub async fn offer_at_start(
     let Some(next) = next(store, from).await.unwrap_or_default() else {
         return Ok(None);
     };
-    let place = crate::here::Place::now(store, provider)?;
+    let place = crate::here::Place::by_folder(store, provider)?;
     eprintln!(
         "aas: {provider}/{} has nothing left of its {window}",
         from.name

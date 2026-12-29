@@ -19,6 +19,7 @@ All notable user-facing changes are recorded here. The format follows
 - `aas owner <account> <company or client>` says whose an account is. aas then picks only among accounts of the
   same owner as the default one, and at the usage limit moves a conversation to another owner's account only
   after a `y`. Accounts without an owner belong together, so nothing changes until one is set.
+  An account called `owner` now runs with `aas exec owner` only.
 - `aas shim install --setup` puts the wrappers first on `PATH` in new terminals, with one line in the shell's
   startup file. `aas switch` mentions it as long as plain `claude` or `codex` starts without aas.
 - `aas candidates` has the reasons `not_for_this_folder` and `kept_for_another_folder`, and `aas list` shows

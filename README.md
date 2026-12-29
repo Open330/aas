@@ -258,14 +258,16 @@ aas owner client acme
 ```
 
 aas then never goes from one owner's account to another's by itself. Accounts without an owner belong together,
-so as long as you set none, nothing changes.
+so as long as you set none, nothing changes. If you never used `aas switch`, the login that the CLI has counts as
+the default; where aas cannot tell whose that is, it starts nothing and asks you to name an account.
 
 - `aas exec claude` picks among the accounts of the same owner as your default account (`aas switch`). To pick
-  among all of them: `aas exec claude --anyway`. An account that you name always runs.
+  among all of them: `aas exec claude --anyway`. An account that you name runs, unless the folder is
+  kept to other accounts.
 - At the usage limit the next account of the same owner is offered. If there is none with quota left, aas names
   the best other one and whose it is, and moves the conversation only after a `y`; Enter alone means no.
 - In a folder kept to its accounts the folder decides which are picked. `aas here acme` names all accounts that
-  `acme` has at that time.
+  `acme` has at that time, except hidden ones.
 - `aas owner` lists who has which, `aas list` shows it, and `aas owner work --clear` takes it back.
 
 It does not hide anything: accounts still see each other's conversations, as in the agent's own list, unless you

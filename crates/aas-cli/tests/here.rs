@@ -494,9 +494,26 @@ fn before_the_first_switch_the_owner_is_the_one_of_the_login_in_use() {
     f.ok("home", &["shim", "install"]);
     let ran = text(&f.plain("claude", "home/mine"));
     assert!(ran.contains("ran native"), "{ran}");
-    // The login is of no stored account: those without an owner belong together.
-    let other = login.to_string().replace("native", "other");
-    std::fs::write(native.join(".credentials.json"), other).unwrap();
+    // Claude renewed its login, and nobody can be asked: it may be `native`, so nothing is picked.
+    let renewed = login.to_string().replace("native", "renewed");
+    std::fs::write(native.join(".credentials.json"), renewed).unwrap();
+    let said = f.refused("home", &["exec", "claude"]);
+    assert!(
+        said.contains("cannot tell") && said.contains("native of company"),
+        "{said}"
+    );
+    assert!(!said.contains("ran "), "{said}");
+    assert!(f.ok("home", &["exec", "client"]).contains("ran client"));
+    // It is no other than `native` once each account is known to be of the same owner.
+    for name in ["client", "home", "spare"] {
+        f.ok("home", &["owner", name, "Company"]);
+    }
+    f.ok("home", &["exec", "claude"]);
+    for name in ["client", "home", "spare"] {
+        f.ok("home", &["owner", name, "--clear"]);
+    }
+    // Signed out: those without an owner belong together.
+    std::fs::remove_file(native.join(".credentials.json")).unwrap();
     let ran = f.ok("home", &["exec", "claude"]);
     assert!(ran.contains("ran client"), "{ran}");
     for (name, owner) in [("client", "acme"), ("home", "me"), ("spare", "me")] {
@@ -588,4 +605,81 @@ fn a_login_shell_keeps_its_own_startup_file() {
         "{text}"
     );
     assert!(!f.dir.join("home/.bash_profile").exists());
+}
+
+#[test]
+fn a_renewed_login_keeps_its_owner() {
+    let f = Fixture::new();
+    let home = f.dir.join("home");
+    std::fs::create_dir_all(home.join(".claude")).unwrap();
+    let login = |token: &str| {
+        let login = json!({"claudeAiOauth":{"accessToken":token,"refreshToken":format!("r-{token}"),
+            "expiresAt":4_000_000_000_000i64}});
+        std::fs::write(home.join(".claude/.credentials.json"), login.to_string()).unwrap();
+    };
+    login("native");
+    f.ok("home", &["load", "claude", "native"]);
+    f.ok("home", &["owner", "native", "company"]);
+    // What Claude Code noted at the sign-in says that it is none of the others.
+    let config = |email: &str, organization: &str| {
+        json!({"oauthAccount":{"emailAddress":email,"organizationUuid":organization}}).to_string()
+    };
+    for name in ["client", "home", "spare"] {
+        let profile = f.dir.join(format!("aas/profiles/claude-{name}"));
+        std::fs::create_dir_all(&profile).unwrap();
+        let theirs = config(&format!("{name}@example.com"), "org-2");
+        std::fs::write(profile.join(".claude.json"), theirs).unwrap();
+    }
+    std::fs::write(home.join(".claude.json"), config("n@example.com", "org-1")).unwrap();
+    login("renewed");
+    let output = text(&f.aas("home", &["exec", "claude"]));
+    for name in ["client", "home", "spare"] {
+        assert!(!output.contains(&format!("ran {name}")), "{output}");
+    }
+    let said = f.ok("home", &["candidates", "claude"]);
+    let of = |name: &str| {
+        let line = said
+            .lines()
+            .find(|line| line.contains(&format!("claude/{name}")));
+        line.unwrap().to_string()
+    };
+    assert!(!of("native").contains("other_owner"), "{said}");
+    assert!(of("home").contains("other_owner"), "{said}");
+}
+
+#[test]
+fn an_owner_does_not_stand_for_hidden_accounts_or_an_account_of_its_name() {
+    let f = Fixture::new();
+    for name in ["client", "home", "client.codex"] {
+        f.ok("home", &["owner", name, "acme"]);
+    }
+    f.ok("home", &["hide", "home"]);
+    let said = f.ok("home/mine", &["here", "acme", "--exec-only"]);
+    assert!(said.contains("left out, as hidden: home"), "{said}");
+    let rules = std::fs::read_to_string(f.dir.join("aas/folders.json")).unwrap();
+    assert!(!rules.contains("\"home\""), "{rules}");
+    f.ok("home", &["rename", "client", "acme"]);
+    let said = f.refused("home/client", &["here", "acme", "--exec-only"]);
+    assert!(
+        said.contains("claude/acme") && said.contains("client.codex"),
+        "{said}"
+    );
+    f.ok("home/client", &["here", "claude/acme", "--exec-only"]);
+}
+
+#[test]
+fn a_damaged_store_does_not_keep_the_bare_cli_from_starting() {
+    let f = Fixture::new();
+    std::fs::write(f.dir.join("aas/accounts.json"), "{").unwrap();
+    let held = f.aas("home", &["here", "--holds", "claude"]);
+    assert_eq!(held.status.code(), Some(0), "{held:?}");
+}
+
+#[test]
+fn a_fallback_of_the_only_owner_account_says_what_to_name() {
+    let f = Fixture::new();
+    f.ok("home", &["switch", "home"]);
+    f.ok("home", &["owner", "home", "me"]);
+    let said = f.refused("home", &["exec", "claude", "--fallback", "home"]);
+    assert!(said.contains("of me is left to start with"), "{said}");
 }

@@ -610,10 +610,12 @@ async fn resolve_exec_target(
         crate::here::say_anyway(store, name)?;
     }
     if let Some(account) = store.get_by_name(name)? {
-        let place = place_of(store, &account.provider, anyway)?;
+        // Whose it is does not matter for an account that was named.
+        let place = folder_of(store, &account.provider, anyway)?;
         // The shim names the active account, which nobody chose for this folder.
         let bare = std::env::var_os(SHIM_GUARD_ENV).is_some() && !carry::is_next();
         if bare && (place.is_limited() || place.leaves_out(&account.name).is_some()) {
+            let place = place_of(store, &account.provider, anyway)?;
             let picked = pick_in_place(store, &account.provider, &[], &place, anyway).await?;
             return Ok((picked.unwrap_or(account), rest.to_vec()));
         }
@@ -644,6 +646,15 @@ async fn resolve_exec_target(
         if let Some(account) = pick_in_place(store, &provider, &fallback, &place, anyway).await? {
             return Ok((account, rest));
         }
+        if let Some(active) = store.get_active(&provider)? {
+            anyhow::ensure!(
+                !(place.leaves_out_owners() && fallback.contains(&active)),
+                "No {provider} account {} is left to start with: {active} is the --fallback. Nothing was started.\n  \
+                 Name the first one:    aas exec <account> --fallback {active}\n  \
+                 Pick among them all:   aas exec {provider} --anyway --fallback {active}",
+                crate::here::whose(place.owner())
+            );
+        }
         // Ranking gave no answer and there is no active account to fall back on (an interactive
         // login does not make one): run an account rather than refuse.
         if store.get_active(&provider)?.is_none() {
@@ -660,7 +671,7 @@ async fn resolve_exec_target(
         }
     }
     let account = resolve_target(store, name)?;
-    place_of(store, &provider, anyway)?.check(&account.provider, &account.name)?;
+    folder_of(store, &provider, anyway)?.check(&account.provider, &account.name)?;
     if mode == PickMode::Auto && store.list(Some(&provider))?.len() > 1 {
         let hidden = if account.hidden {
             ", though hidden"
@@ -710,6 +721,18 @@ async fn say_nearly_out(
 }
 
 /// What `aas here` says about the current folder; nothing with `--anyway`.
+fn folder_of(
+    store: &AccountStore,
+    provider: &str,
+    anyway: bool,
+) -> anyhow::Result<crate::here::Place> {
+    if anyway {
+        return Ok(crate::here::Place::default());
+    }
+    crate::here::Place::by_folder(store, provider)
+}
+
+/// The same with `aas owner`, to pick an account.
 fn place_of(
     store: &AccountStore,
     provider: &str,
@@ -1369,7 +1392,7 @@ pub async fn cmd_proxy(store: &AccountStore, name: &str, frontend: &str) -> anyh
     }
     let acct = resolve_target(store, name)?;
     let backend_provider = acct.provider.clone();
-    crate::here::Place::now(store, &backend_provider)?.warn(&backend_provider, &acct.name);
+    crate::here::Place::by_folder(store, &backend_provider)?.warn(&backend_provider, &acct.name);
     let frontend_norm = normalize_provider(frontend).unwrap_or_else(|| frontend.to_lowercase());
     if !matches!(frontend_norm.as_str(), "claude" | "codex" | "grok" | "pi") {
         anyhow::bail!("Frontend must be one of claude, codex, grok, pi (got {frontend}).");

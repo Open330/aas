@@ -350,6 +350,12 @@ impl AccountStore {
             if rec.added_at.is_empty() {
                 rec.added_at = now_iso();
             }
+            // Shown where a person decides to whom a conversation goes.
+            if rec.owner().is_some_and(contains_terminal_control) {
+                return Err(StoreError::Invariant(
+                    "the owner of an account must not contain terminal control characters".into(),
+                ));
+            }
             let mut store = self.load_unlocked()?;
             self.validate_storage_key_in(&store, &rec.provider, &rec.name)?;
             if let Some(c) = store.accounts.iter().find(|a| {

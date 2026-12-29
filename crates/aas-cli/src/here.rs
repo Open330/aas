@@ -163,6 +163,8 @@ pub struct Place {
     owner: Option<String>,
     /// Accounts of another owner, which are not picked, and whose they are.
     others: Vec<(String, Option<String>)>,
+    /// The CLI has a login that may be of accounts of different owners, so all are `others`.
+    unclear: bool,
 }
 
 /// Whose accounts may be picked, besides what the folder says.
@@ -176,8 +178,35 @@ pub enum Scope<'a> {
     AnyOwner,
 }
 
-/// Whose accounts are picked, and the others with their owners.
-type Owners = (Option<String>, Vec<(String, Option<String>)>);
+/// Whose accounts are picked, the others with their owners, and whether that is unclear.
+type Owners = (Option<String>, Vec<(String, Option<String>)>, bool);
+
+/// The accounts that the login of the CLI may belong to, where none has just that one: the CLI
+/// renews its login by itself. Asked once, as it can take a request.
+async fn maybe_signed_in(
+    store: &AccountStore,
+    provider: &str,
+    accounts: &[AccountRecord],
+) -> Vec<String> {
+    use std::collections::HashMap;
+    static ASKED: std::sync::Mutex<Option<HashMap<String, Vec<String>>>> =
+        std::sync::Mutex::new(None);
+    let asked = ASKED.lock().ok();
+    if let Some(names) = asked.and_then(|asked| asked.as_ref()?.get(provider).cloned()) {
+        return names;
+    }
+    let each = accounts.iter().map(|account| async {
+        let may_be = crate::exec::may_be_signed_in_as(store, provider, &account.name).await;
+        may_be.then(|| account.name.clone())
+    });
+    let names = futures_util::future::join_all(each).await;
+    let names: Vec<_> = names.into_iter().flatten().collect();
+    if let Ok(mut asked) = ASKED.lock() {
+        let asked = asked.get_or_insert_default();
+        asked.insert(provider.to_string(), names.clone());
+    }
+    names
+}
 
 /// The accounts that are left out because they are someone else's, and whose the picked ones are.
 /// None is left out as long as no account has an owner.
@@ -189,11 +218,12 @@ fn of_others(
 ) -> anyhow::Result<Owners> {
     let accounts = store.list(Some(provider))?;
     if accounts.iter().all(|account| account.owner().is_none()) {
-        return Ok((None, Vec::new()));
+        return Ok((None, Vec::new(), false));
     }
+    let mut unclear = false;
     let owner = match scope {
-        Scope::AnyOwner => return Ok((None, Vec::new())),
-        Scope::Here if limited => return Ok((None, Vec::new())),
+        Scope::AnyOwner => return Ok((None, Vec::new(), false)),
+        Scope::Here if limited => return Ok((None, Vec::new(), false)),
         Scope::From(account) => account.owner(),
         Scope::Here => {
             let active = store.get_active(provider)?;
@@ -204,34 +234,40 @@ fn of_others(
                         for account in &accounts {
                             if crate::exec::is_current_system_profile(provider, &account.name).await
                             {
-                                return Some(account.name.clone());
+                                return vec![account.name.clone()];
                             }
                         }
-                        None
+                        maybe_signed_in(store, provider, &accounts).await
                     })
                 })
             };
-            let in_use = active.or_else(current);
-            let in_use = in_use.and_then(|name| accounts.iter().find(|a| a.name == name));
-            match in_use {
-                Some(account) => account.owner(),
-                None => {
-                    let first = accounts[0].owner();
-                    let all = accounts
-                        .iter()
-                        .all(|a| aas_core::model::same_owner(a.owner(), first));
-                    first.filter(|_| all)
-                }
+            let names = active.map_or_else(current, |name| vec![name]);
+            let in_use = accounts.iter().filter(|a| names.contains(&a.name));
+            let in_use: Vec<_> = in_use.map(AccountRecord::owner).collect();
+            let same = |owners: &[Option<&str>]| {
+                owners
+                    .windows(2)
+                    .all(|two| aas_core::model::same_owner(two[0], two[1]))
+            };
+            if in_use.is_empty() {
+                // The login is of no stored account, or there is none.
+                let all: Vec<_> = accounts.iter().map(AccountRecord::owner).collect();
+                all[0].filter(|_| same(&all))
+            } else {
+                unclear = !same(&in_use);
+                in_use[0].filter(|_| !unclear)
             }
         }
     };
     let owner = owner.map(str::to_string);
     let others = accounts
         .iter()
-        .filter(|account| !aas_core::model::same_owner(account.owner(), owner.as_deref()))
+        .filter(|account| {
+            unclear || !aas_core::model::same_owner(account.owner(), owner.as_deref())
+        })
         .map(|account| (account.name.clone(), account.owner().map(str::to_string)))
         .collect();
-    Ok((owner, others))
+    Ok((owner, others, unclear))
 }
 
 impl Place {
@@ -241,11 +277,13 @@ impl Place {
 
     pub fn scoped(store: &AccountStore, provider: &str, scope: Scope) -> anyhow::Result<Self> {
         let mut place = Self::by_folder(store, provider)?;
-        (place.owner, place.others) = of_others(store, provider, scope, place.is_limited())?;
+        (place.owner, place.others, place.unclear) =
+            of_others(store, provider, scope, place.is_limited())?;
         Ok(place)
     }
 
-    fn by_folder(store: &AccountStore, provider: &str) -> anyhow::Result<Self> {
+    /// Without whose the accounts are, which can take a request to find out.
+    pub fn by_folder(store: &AccountStore, provider: &str) -> anyhow::Result<Self> {
         let rules = Rules::load()?;
         if rules.folders.is_empty() {
             return Ok(Self::default());
@@ -396,6 +434,16 @@ impl Place {
             let others = self.others.iter().filter(|(name, _)| !self.is_kept(name));
             let others = others.map(|(name, owner)| format!("{name} {}", whose(owner.as_deref())));
             let all: Vec<_> = kept.into_iter().chain(others).collect();
+            if self.unclear {
+                return anyhow::anyhow!(
+                    "Nothing was switched to yet, and aas cannot tell which {provider} account the CLI is signed in to, so \
+                     not whose to pick: {}. Nothing was started.\n  \
+                     Run one of them:       aas exec <account>\n  \
+                     Choose the default:    aas switch <account>\n  \
+                     Pick among them all:   aas exec {provider} --anyway",
+                    all.join(", ")
+                );
+            }
             return anyhow::anyhow!(
                 "No {provider} account{} can be picked here; the others are: {}. Nothing was started.\n  \
                  Run one of them:       aas exec <account>\n  \
@@ -528,13 +576,14 @@ pub fn say_anyway(store: &AccountStore, target: &str) -> anyhow::Result<()> {
         Some(account) => account.provider,
         None => aas_core::naming::normalize_provider(target).unwrap_or_default(),
     };
-    let place = Place::now(store, &provider)?;
+    let place = Place::by_folder(store, &provider)?;
+    let has_owner = |accounts: Vec<AccountRecord>| accounts.iter().any(|a| a.owner().is_some());
     if place.is_limited() {
         eprintln!(
             "aas: --anyway: this run is outside the rule of {}",
             place.described()
         );
-    } else if place.leaves_out_owners() && store.get_by_name(target)?.is_none() {
+    } else if store.get_by_name(target)?.is_none() && has_owner(store.list(Some(&provider))?) {
         eprintln!("aas: --anyway: accounts of every owner may be picked");
     }
     Ok(())
@@ -558,7 +607,7 @@ pub fn in_use(
     // A rule that the bare CLI does not keep to is no answer to what it runs with.
     let bare = bare_bins([provider]);
     let missed = bare.iter().find(|bin| !crate::shim::follows(bin));
-    let rule = Place::now(store, provider)?.instead_of(active);
+    let rule = Place::by_folder(store, provider)?.instead_of(active);
     let rule = rule.map(|rule| match missed {
         Some(bin) => format!(
             "{rule} by `aas exec`, but plain `{bin}` {}",
@@ -607,7 +656,7 @@ fn shell_account(store: &AccountStore, provider: &str) -> anyhow::Result<Option<
 /// Stop the bare CLI if its shell is on an account that this folder does not use. The wrapper would
 /// otherwise leave the choice to the shell, which may have been made for another folder.
 pub fn check_shell(store: &AccountStore, provider: &str) -> anyhow::Result<()> {
-    let place = Place::now(store, provider)?;
+    let place = Place::by_folder(store, provider)?;
     if !place.is_limited() {
         return Ok(());
     }
@@ -662,14 +711,35 @@ fn accounts(
         };
         let wanted = provider.take().or(prefix);
         let named = store.get_by_name(name)?;
-        if named.is_none() && command.starts_with("aas here") {
+        if command.starts_with("aas here") {
             // An owner stands for the accounts it has now.
             let of = store.list(wanted.as_deref())?.into_iter();
-            let of: Vec<_> = of
-                .filter(|a| a.owner().is_some())
+            let of = of.filter(|a| a.owner().is_some());
+            let (hidden, of): (Vec<_>, Vec<_>) = of
                 .filter(|a| aas_core::model::same_owner(a.owner(), Some(name)))
-                .collect();
-            if !of.is_empty() {
+                .partition(|a| a.hidden);
+            if let Some(named) = &named {
+                let others = of.iter().filter(|a| a.name != named.name);
+                let others: Vec<_> = others.map(|a| a.name.as_str()).collect();
+                anyhow::ensure!(
+                    wanted.is_some() || others.is_empty(),
+                    "{name} is an account, and also an owner with other accounts: {}. Name the accounts, this \
+                     one as {}/{name}.",
+                    others.join(", "),
+                    named.provider
+                );
+            } else if !of.is_empty() || !hidden.is_empty() {
+                let hidden: Vec<_> = hidden.iter().map(|a| a.name.as_str()).collect();
+                let hidden = hidden.join(", ");
+                anyhow::ensure!(
+                    !of.is_empty(),
+                    "Every account of {name} is hidden: {hidden}. To use one here, name it."
+                );
+                if !hidden.is_empty() {
+                    ui::warn(format!(
+                        "left out, as hidden: {hidden}. To use one here, name it too."
+                    ));
+                }
                 found.extend(of);
                 continue;
             }
