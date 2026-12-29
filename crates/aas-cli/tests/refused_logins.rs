@@ -62,14 +62,21 @@ fn serve(mut stream: TcpStream, dir: &Path, url: &str) {
             _ => return,
         }
     }
+    let sent = String::from_utf8_lossy(&request[end..]).into_owned();
     let request = head;
     let known = ["bearer new".to_string(), format!("bearer {}", jwt(FAR))]
         .iter()
         .any(|token| request.contains(&token.to_lowercase()));
+    let colleague = request.contains("bearer colleague\r");
     let organization = ["one", "two"]
         .into_iter()
         .find(|name| request.contains(&format!("bearer {name}\r")));
-    let (status, body) = if let Some(organization) = organization {
+    let (status, body) = if colleague {
+        (
+            "200 OK",
+            json!({"account":{"email_address":"you@home.example"},"organization":{"uuid":"one"}}),
+        )
+    } else if let Some(organization) = organization {
         // One person in two organizations.
         (
             "200 OK",
@@ -78,7 +85,14 @@ fn serve(mut stream: TcpStream, dir: &Path, url: &str) {
         )
     } else if request.starts_with("post /token") {
         std::fs::write(dir.join("renewals"), "").unwrap();
-        ("400 Bad Request", json!({"error":"invalid_grant"}))
+        if sent.contains("r-alive") {
+            (
+                "200 OK",
+                json!({"access_token":"new","refresh_token":"r-new","expires_in":3600}),
+            )
+        } else {
+            ("400 Bad Request", json!({"error":"invalid_grant"}))
+        }
     } else if known {
         (
             "200 OK",
@@ -1136,6 +1150,33 @@ fn a_loaded_account_does_not_run_on_a_login_that_may_be_out_of_date() {
         assert!(!stored.with_file_name("settings.json").exists());
         assert_eq!(std::fs::read(&stored).unwrap(), kept);
     }
+}
+
+/// Two people of one organization: only the recorded email tells them apart once the stored login
+/// has expired and the one in use was renewed.
+#[test]
+fn an_expired_loaded_account_runs_beside_a_colleagues() {
+    let f = Fixture::new();
+    f.program("claude", "echo \"in ${CLAUDE_CONFIG_DIR:-$HOME/.claude}\"");
+    let native = f.dir.join("home/.claude/.credentials.json");
+    std::fs::create_dir_all(native.parent().unwrap()).unwrap();
+    std::fs::write(&native, claude("one", FAR)).unwrap();
+    assert!(f.aas(&["load", "claude", "first"]).status.success());
+    let stored = f.dir.join("aas/profiles/claude-first/.credentials.json");
+    // Expired, but with a refresh token the server would still take.
+    std::fs::write(&stored, claude("alive", 1)).unwrap();
+    std::fs::write(&native, claude("colleague", FAR)).unwrap();
+    let before = std::fs::read(&native).unwrap();
+    let r = f.aas(&["exec", "first"]);
+    let out = String::from_utf8_lossy(&r.stdout);
+    assert!(
+        r.status.success() && out.contains("profiles/claude-first\n"),
+        "{r:?}"
+    );
+    assert!(std::fs::read_to_string(&stored)
+        .unwrap()
+        .contains("\"new\""));
+    assert_eq!(std::fs::read(&native).unwrap(), before);
 }
 
 /// Renewing it could end the newer login of the same account, so it is refused before that.

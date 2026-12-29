@@ -438,7 +438,7 @@ pub(crate) async fn system_run(store: &AccountStore, provider: &str, account: &s
     }
     if [&stored, login]
         .iter()
-        .any(|raw| aas_providers::holds_several_logins(provider, raw))
+        .any(|raw| adapter.has_several_owners(raw))
     {
         return refused(true);
     }
@@ -460,6 +460,12 @@ pub(crate) async fn system_run(store: &AccountStore, provider: &str, account: &s
                     .is_some_and(|raw| adapter.same_credential(&raw, login))
                     && matches!((&own, email(&other.name)), (Some(own), Some(other)) if *own != other)
             });
+            // The stored login cannot be asked for once it has expired, but its email was recorded.
+            let of_another = of_another
+                || match &own {
+                    Some(own) => adapter.is_of_other_email(login, own).await,
+                    None => false,
+                };
             if of_another {
                 SystemRun::OwnHome
             } else {

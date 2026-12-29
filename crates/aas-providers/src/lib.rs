@@ -29,7 +29,7 @@ pub use claude::{
 };
 pub use hold_signals::{finish_renewals, stop_if_asked};
 pub use key_adapter::{trusted_endpoint_base, KeyEndpoint};
-pub use native_owner::{holds_several_logins, Relation};
+pub use native_owner::Relation;
 pub use snapshot::{
     resolve_scope, snapshot, snapshot_sorted, snapshot_sorted_with_cache, AccountUsage,
     UsageCacheMode, STALE_MAX_AGE_MS,
@@ -619,6 +619,20 @@ impl Provider {
     pub fn has_several_logins(&self, account: &str) -> bool {
         aas_core::secure_store::get_secret(self.id(), account)
             .is_some_and(|stored| native_owner::holds_several(*self, &stored))
+    }
+
+    /// Whether the credential `raw` holds sign-ins that can be of more than one owner.
+    pub fn has_several_owners(&self, raw: &str) -> bool {
+        native_owner::has_several_owners(*self, raw)
+    }
+
+    /// Whether `live` is certainly of another email than `email`. Claude's credential does not name
+    /// its own, so it is asked for; `relation` compares those the other credentials name.
+    pub async fn is_of_other_email(&self, live: &str, email: &str) -> bool {
+        *self == Provider::Claude
+            && claude::login_owner(live)
+                .await
+                .is_some_and(|owner| !owner.email.eq_ignore_ascii_case(email))
     }
 
     /// Whether `account` holds an API key or a long-lived token, which signing in would replace and
