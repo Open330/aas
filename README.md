@@ -126,6 +126,7 @@ aas switch codex personal
 aas exec work -- --version
 aas exec codex                             # a provider name auto-picks its best-paced account
 aas exec codex --pick active               # …or runs its active account
+aas spread on                              # share new sessions out over your accounts
 
 # Keep a project to its accounts: nothing below this folder starts on another one
 cd ~/work/client
@@ -216,6 +217,36 @@ aas: claude/work: You've hit your session limit · resets 3pm
   Windows, and wherever Codex runs through its background daemon, unless you started it with `resume <id>`.
 
 To go on in the middle of an answer, without closing the agent, start with `--fallback` (see below).
+
+## Several sessions at once
+
+`aas usage` ends with the open sessions that aas started, by account, and `aas sessions` lists each with its
+folder and how long it has been open:
+
+```text
+Open sessions that aas started:
+  claude/home  1: ~/my/site
+  claude/work  2: ~/code/app, ~/code/api
+```
+
+As usual, `aas exec claude` takes the account with the most quota for the time left, so sessions that you start
+one after another, or in a loop, all end up on the same one. To share them out:
+
+```bash
+aas spread on                            # from now on; back with: aas spread off
+aas exec claude --pick spread            # or for one start only
+```
+
+aas then divides the quota of each account by the sessions open on it and the new one, and starts on the account
+with the most for each. So an account with twice as much gets twice as many. It says so when the pick is not the
+one with most quota: `aas: work has more quota for the time left, but 2 sessions are open on it`.
+
+- Several that start at the same moment, as in a loop, are counted one by one and do not all take the same account.
+- It only chooses among the accounts that would be picked anyway: folders, owners and hidden accounts go first,
+  and one that is nearly out stays last. An account that you name runs as before, and so does your default one with
+  plain `claude`. A session that is open stays where it is.
+- An open session counts the same whether it is busy or idle. Only sessions on this computer count that were started by
+  `aas exec`, or by plain `claude` and `codex` with aas's wrappers (`aas shim install --setup`).
 
 ## Accounts of a folder
 
@@ -326,7 +357,10 @@ comes from the same 10-minute cache as `usage`; if it is not available within 4 
 account has usable quota, the provider's active account runs instead. A system profile is not
 picked while its stored login may be out of date, and accounts named with `--fallback` are never
 picked as the primary. The active account is never changed.
-`--pick active` (consumed only for provider targets) restores the active-account behavior.
+`--pick active` (consumed only for provider targets) restores the active-account behavior. `--pick spread`, or
+`aas spread on` for every pick, divides the pace by the open sessions of the account plus one before it compares
+([Several sessions at once](#several-sessions-at-once)); `candidates` then ranks by that too, and always gives
+`openSessions`.
 
 An account is named in place of the provider, not after it: `aas exec work`. As `aas exec claude work`
 could mean either, aas does not start anything and gives both commands. Put `--` before a single
@@ -366,10 +400,12 @@ request is blocked. Start with `--fallback` to handle that case at the proxy lay
 | `login [provider] [name]` `--long-lived`, `--device-auth`/`--headless`, `--endpoint <id>`, *share flags* | Login and store a new **isolated** profile. `--long-lived` uses Claude's `setup-token`; `--device-auth` uses a browserless device-code flow; `--endpoint` picks the API host for providers that run several (kimi). |
 | `load [provider] [name]` | Snapshot the **currently logged-in** credential as a **system** profile (auto-scans providers if none given). |
 | `switch <provider> <name>` or `switch <account>` (alias `s`) | Make a stored account the active credential. The login it replaces is first saved to its own account if that holds an older copy; if aas cannot tell whose it is, nothing is switched. The one-argument form resolves a globally unique stored account name. |
-| `exec <name> [target] [args…]` (alias `e`) | Run the native CLI under a profile. `<name>` is a stored account, or a provider to auto-pick from (`aas exec codex`; `--pick active` runs its active account instead). If `target` ≠ the profile's provider, requests route through the local **aas proxy** (cross-provider). `-b` full-access bypass; cross-run share flags `-s/-i/--share/--isolate/--keep-context`; `--` passes the rest to the agent. |
+| `exec <name> [target] [args…]` (alias `e`) | Run the native CLI under a profile. `<name>` is a stored account, or a provider to auto-pick from (`aas exec codex`; `--pick active` runs its active account instead, `--pick spread` counts the open sessions of each). If `target` ≠ the profile's provider, requests route through the local **aas proxy** (cross-provider). `-b` full-access bypass; cross-run share flags `-s/-i/--share/--isolate/--keep-context`; `--` passes the rest to the agent. |
 | `export [name]` or `export <provider> <name>` `--all`, `--vault`, `-o <file>`, `--shell posix\|fish\|powershell` | Print shell env to use a profile in the current shell (`eval "$(aas export <name>)"`), or `--all` for a portable bundle of **every account + credential**. `--vault` encrypts it with an age/scrypt passphrase. |
 | `here [account…]` `--shared <account>`, `--setup`, `--clear`, `--list` | Show or set the accounts that this folder and everything below it may use ([Accounts of a folder](#accounts-of-a-folder)). |
 | `owner [account] [owner]` `--clear` | Say whose an account is, so that aas does not go from one owner's to another's by itself ([Whose account it is](#whose-account-it-is)). |
+| `sessions [provider]` `--json` | List the open sessions that aas started: account, folder, how long, and the process id ([Several sessions at once](#several-sessions-at-once)). |
+| `spread [on\|off]` | Share new sessions out over the accounts by quota and open sessions, or say whether that is on. Off unless you turn it on. |
 | `sharing <name>` *share flags* | Show or change which state (sessions/skills/agents/hooks/settings) an isolated profile shares from the provider's home. |
 | `rename <from> <to>` | Rename an account, moving its profile home + markers. Codex rollout index paths follow the move; close its sessions and daemon first. |
 | `remove [provider] <name>` (alias `rm`) `--yes` | Remove a stored account, after a yes or with `--yes`. The agent's own CLI stays signed in if it was using that account; the command then says how to give that login up. |

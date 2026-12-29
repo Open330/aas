@@ -89,6 +89,16 @@ pub fn score(meters: &[Meter], now_ms: i64) -> Option<Score> {
     })
 }
 
+impl Score {
+    /// The score for one more session on an account that has `open` already: they share its quota.
+    pub fn shared_by(self, open: usize) -> Self {
+        Self {
+            pace: self.pace / (open + 1) as f64,
+            ..self
+        }
+    }
+}
+
 /// The meter that binds `score.pace`, for explaining a pick.
 pub fn binding_meter(meters: &[Meter], now_ms: i64) -> Option<&Meter> {
     meters.iter().min_by(|a, b| {
@@ -184,6 +194,29 @@ mod tests {
         let a = score(&[m("credits", 50.0, None)], NOW).unwrap();
         assert_eq!(compare(&a, false, &a, true), Ordering::Greater);
         assert_eq!(compare(&a, true, &a, false), Ordering::Less);
+    }
+
+    #[test]
+    fn open_sessions_are_shared_out_by_quota() {
+        let work = score(&[m("credits", 10.0, None)], NOW).unwrap();
+        let home = score(&[m("credits", 50.0, None)], NOW).unwrap();
+        let (mut on_work, mut on_home) = (0, 0);
+        let mut started = String::new();
+        for _ in 0..6 {
+            let (a, b) = (work.shared_by(on_work), home.shared_by(on_home));
+            if compare(&a, false, &b, false) == Ordering::Less {
+                (on_work, started) = (on_work + 1, started + "w");
+            } else {
+                (on_home, started) = (on_home + 1, started + "h");
+            }
+        }
+        assert_eq!(started, "whwwhw");
+        // An account that is nearly out stays last.
+        let low = score(&[m("5h", 97.0, Some(H))], NOW).unwrap();
+        assert_eq!(
+            compare(&home.shared_by(99), false, &low, false),
+            Ordering::Less
+        );
     }
 
     #[test]

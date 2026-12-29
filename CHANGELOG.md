@@ -20,6 +20,12 @@ All notable user-facing changes are recorded here. The format follows
   same owner as the default one, and at the usage limit moves a conversation to another owner's account only
   after a `y`. Accounts without an owner belong together, so nothing changes until one is set.
   An account called `owner` now runs with `aas exec owner` only.
+- `aas usage` ends with the open sessions that aas started, by account and folder; `aas sessions` lists each, also as
+  `--json`. `aas switch` names those that are open on the account before, and `aas candidates --json` has `openSessions`.
+- `aas spread on` shares new sessions out: `aas exec <provider>` then counts the sessions open on each account, also of
+  several that start at the same moment. `--pick spread` does it for one start. Without either, the account is picked
+  as before; the line of the pick says how many sessions are open on it, and names the command.
+  Accounts called `sessions` or `spread` now run with `aas exec <name>` only.
 - `aas shim install --setup` puts the wrappers first on `PATH` in new terminals, with one line in the shell's
   startup file. `aas switch` mentions it as long as plain `claude` or `codex` starts without aas.
 - `aas candidates` has the reasons `not_for_this_folder` and `kept_for_another_folder`, and `aas list` shows

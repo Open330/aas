@@ -53,6 +53,8 @@ pub struct Candidate {
     pub cooldown_until_ms: Option<i64>,
     pub score: Option<aas_core::pick::Score>,
     pub meters: Vec<aas_core::usage::Meter>,
+    /// Sessions that aas started on it and that are still open.
+    pub open: usize,
 }
 
 impl Candidate {
@@ -137,6 +139,7 @@ pub fn rank_items(
         .map(|account| (account.provider.to_lowercase(), account.name))
         .collect();
     let now = now_ms();
+    let open = crate::sessions::all();
     let mut ranked: Vec<Candidate> = items
         .into_iter()
         .map(|item| {
@@ -154,6 +157,7 @@ pub fn rank_items(
                 now,
             );
             Candidate {
+                open: crate::sessions::count(&open, &item.provider, &item.name),
                 score: aas_core::pick::score(&item.usage.meters, now),
                 provider: item.provider,
                 name: item.name,
@@ -168,10 +172,20 @@ pub fn rank_items(
             }
         })
         .collect();
+    order(&mut ranked, crate::sessions::spread() == Some(true));
+    Ok(ranked)
+}
+
+/// Best first; with `spread`, for one more session beside those that are open on each.
+pub fn order(ranked: &mut [Candidate], spread: bool) {
+    let score = |c: &Candidate| {
+        let open = if spread { c.open } else { 0 };
+        c.score.map(|score| score.shared_by(open))
+    };
     ranked.sort_by(|a, b| {
         b.eligible
             .cmp(&a.eligible)
-            .then_with(|| match (&a.score, &b.score) {
+            .then_with(|| match (&score(a), &score(b)) {
                 (Some(x), Some(y)) => aas_core::pick::compare(x, a.active, y, b.active),
                 (Some(_), None) => std::cmp::Ordering::Less,
                 (None, Some(_)) => std::cmp::Ordering::Greater,
@@ -179,7 +193,6 @@ pub fn rank_items(
             })
             .then_with(|| a.id().cmp(&b.id()))
     });
-    Ok(ranked)
 }
 
 /// Under the usage table: what `aas exec <provider>` would start now, and whether the account that
@@ -361,6 +374,7 @@ pub async fn run(
                 "uncertain": c.uncertain,
                 "remainingPct": c.score.map(|s| s.remaining_pct),
                 "paceScore": c.score.map(|s| s.pace),
+                "openSessions": c.open,
                 "usageCooldownUntilMs": c.cooldown_until_ms,
                 "meters": c.meters,
             })

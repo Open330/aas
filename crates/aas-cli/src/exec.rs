@@ -631,7 +631,9 @@ async fn resolve_exec_target(
         let bare = std::env::var_os(SHIM_GUARD_ENV).is_some() && !carry::is_next();
         if bare && (place.is_limited() || place.leaves_out(&account.name).is_some()) {
             let place = place_of(store, &account.provider, anyway)?;
-            let picked = pick_in_place(store, &account.provider, &[], &place, anyway).await?;
+            let spread = crate::sessions::spread() == Some(true);
+            let picked =
+                pick_in_place(store, &account.provider, &[], &place, anyway, spread).await?;
             return Ok((picked.unwrap_or(account), rest.to_vec()));
         }
         place.check(&account.provider, &account.name)?;
@@ -651,14 +653,18 @@ async fn resolve_exec_target(
     };
     let (mode, rest) = take_pick_mode(rest)?;
     refuse_account_as_argument(store, name, &rest)?;
-    if mode == PickMode::Auto {
+    let automatic = mode != PickMode::Active;
+    let spread = mode == PickMode::Spread || crate::sessions::spread() == Some(true);
+    if automatic {
         // Accounts named as `--fallback` are already spoken for; picking one as the primary
         // would make the fallback pool reject it as a duplicate.
         let fallback = parse_exec_args(&rest, false, None)
             .map(|args| args.fallback)
             .unwrap_or_default();
         let place = place_of(store, &provider, anyway)?;
-        if let Some(account) = pick_in_place(store, &provider, &fallback, &place, anyway).await? {
+        if let Some(account) =
+            pick_in_place(store, &provider, &fallback, &place, anyway, spread).await?
+        {
             let other = of_another_owner(store, &place, &account, &rest).await?;
             return Ok((other.unwrap_or(account), rest));
         }
@@ -688,7 +694,7 @@ async fn resolve_exec_target(
     }
     let account = resolve_target(store, name)?;
     folder_of(store, &provider, anyway)?.check(&account.provider, &account.name)?;
-    if mode == PickMode::Auto && store.list(Some(&provider))?.len() > 1 {
+    if automatic && store.list(Some(&provider))?.len() > 1 {
         let hidden = if account.hidden {
             ", though hidden"
         } else {
@@ -696,7 +702,7 @@ async fn resolve_exec_target(
         };
         eprintln!("aas: → {provider}/{}  the active one{hidden}", account.name);
     }
-    if mode == PickMode::Auto && !anyway {
+    if automatic && !anyway {
         let place = place_of(store, &provider, anyway)?;
         if let Some(other) = of_another_owner(store, &place, &account, &rest).await? {
             return Ok((other, rest));
@@ -811,8 +817,9 @@ async fn pick_in_place(
     exclude: &[String],
     place: &crate::here::Place,
     anyway: bool,
+    spread: bool,
 ) -> anyhow::Result<Option<aas_core::AccountRecord>> {
-    if let Some(account) = auto_pick(store, provider, exclude, place, anyway).await? {
+    if let Some(account) = auto_pick(store, provider, exclude, place, anyway, spread).await? {
         return Ok(Some(account));
     }
     let active = store.get_active(provider)?;
@@ -886,6 +893,7 @@ async fn auto_pick(
     exclude: &[String],
     place: &crate::here::Place,
     everywhere: bool,
+    spread: bool,
 ) -> anyhow::Result<Option<aas_core::AccountRecord>> {
     let mut accounts = store.list(Some(provider))?;
     let several = accounts.len() > 1;
@@ -915,7 +923,7 @@ async fn auto_pick(
     } else {
         "the active one"
     };
-    let ranked = match tokio::time::timeout(
+    let mut ranked = match tokio::time::timeout(
         if slow {
             SLOW_PICK_TIMEOUT
         } else {
@@ -945,6 +953,22 @@ async fn auto_pick(
         }
     };
     let eligible = ranked.iter().filter(|c| c.eligible).count();
+    let mut turn = None;
+    if spread {
+        // One at a time from the count until this one is counted too, or all that start at the same
+        // moment would take the same account.
+        let limit = std::time::Duration::from_secs(5);
+        turn = tokio::task::block_in_place(|| {
+            aas_core::keyed_lock::acquire_within("pick", provider, limit)
+        })
+        .ok()
+        .flatten();
+        let open = crate::sessions::all();
+        for candidate in &mut ranked {
+            candidate.open = crate::sessions::count(&open, provider, &candidate.name);
+        }
+        crate::candidates::order(&mut ranked, true);
+    }
     for candidate in ranked.iter().filter(|c| c.eligible) {
         let Some(account) = store.get(&candidate.provider, &candidate.name)? else {
             continue;
@@ -959,7 +983,16 @@ async fn auto_pick(
         let of = place.folder().map(|folder| format!(", for {folder}"));
         let of = of.or_else(|| place.owner().map(|owner| format!(", of {owner}")));
         let summary = pick_summary(candidate, Some(eligible));
-        eprintln!("aas: → {summary}{}", of.unwrap_or_default());
+        if spread {
+            crate::sessions::picked(provider, &account.name);
+            drop(turn.take());
+        }
+        let open = match candidate.open {
+            0 => String::new(),
+            open => format!(", {open} open on it"),
+        };
+        eprintln!("aas: → {summary}{}{open}", of.unwrap_or_default());
+        say_open(&ranked, candidate, spread);
         // It may be the best only because others were set aside.
         let now = crate::candidates::now_ms();
         let left = candidate.meters.iter().filter(|m| m.used_pct.is_finite());
@@ -1001,6 +1034,51 @@ async fn auto_pick(
         None => eprintln!("aas: no {provider} account has usable quota; using {instead}."),
     }
     Ok(None)
+}
+
+/// Why an account other than the one with most quota was picked, or that the sessions pile up on one.
+fn say_open(
+    ranked: &[crate::candidates::Candidate],
+    picked: &crate::candidates::Candidate,
+    spread: bool,
+) {
+    let others = || {
+        let others = ranked
+            .iter()
+            .filter(|c| c.eligible && c.name != picked.name);
+        others.filter_map(|c| Some((c, c.score?)))
+    };
+    let Some(own) = picked.score else { return };
+    if spread {
+        let ahead = others()
+            .filter(|(c, score)| {
+                c.open > 0 && aas_core::pick::compare(score, c.active, &own, picked.active).is_lt()
+            })
+            .min_by(|(a, x), (b, y)| aas_core::pick::compare(x, a.active, y, b.active));
+        if let Some((ahead, _)) = ahead {
+            eprintln!(
+                "aas: {} has more quota for the time left, but {} open on it",
+                ahead.name,
+                crate::sessions::sessions_are(ahead.open)
+            );
+        }
+        return;
+    }
+    // Said until somebody chose, and only where another account would have been taken.
+    let better = |(c, score): (&crate::candidates::Candidate, aas_core::pick::Score)| {
+        aas_core::pick::compare(
+            &score.shared_by(c.open),
+            c.active,
+            &own.shared_by(picked.open),
+            picked.active,
+        )
+        .is_lt()
+    };
+    if picked.open > 0 && crate::sessions::spread().is_none() && others().any(better) {
+        eprintln!(
+            "aas: to share new sessions out over your accounts: aas spread on  (or never: aas spread off)"
+        );
+    }
 }
 
 pub(crate) fn pick_summary(
@@ -1213,6 +1291,7 @@ pub async fn cmd_exec(store: &AccountStore, name: &str, rest: &[String]) -> anyh
         env.insert("CLAUDE_CODE_OAUTH_TOKEN".into(), token.clone());
     }
 
+    let mut uses_default_login = false;
     let mut proxy_handle = None;
     let mut cross_home: Option<PathBuf> = None;
     let mut profile_dir: Option<PathBuf> = None;
@@ -1226,6 +1305,7 @@ pub async fn cmd_exec(store: &AccountStore, name: &str, rest: &[String]) -> anyh
             Some(SystemRun::OwnHome) | None => None,
         };
         if let Some(live) = native {
+            uses_default_login = claude_token.is_none();
             // The native copy of the same login was renewed in place: keep the stored one level
             // with it, so a later `aas switch` does not write the older token back.
             // For Claude they differ only in MCP server logins, which are not the account's.
@@ -1341,6 +1421,12 @@ pub async fn cmd_exec(store: &AccountStore, name: &str, rest: &[String]) -> anyh
         watch = home
             .and_then(|home| carry::Watch::start(&profile_provider, home, &exec_args.forward_args));
     }
+    let open = crate::sessions::start(
+        &profile_provider,
+        &account_name,
+        &agent_provider,
+        uses_default_login,
+    );
     let code = match cmd.spawn() {
         Ok(mut child) => {
             let pid = child.id();
@@ -1371,6 +1457,8 @@ pub async fn cmd_exec(store: &AccountStore, name: &str, rest: &[String]) -> anyh
         }
     };
 
+    // Not open any more, whatever is asked or started next.
+    drop(open);
     if let Some(home) = profile_dir.filter(|home| home.is_dir()) {
         // The account may have been changed or removed since the session started.
         if let Ok(Some(now)) = store.get(&profile_provider, &account_name) {
@@ -1525,6 +1613,7 @@ mod tests {
                 cooldown_until_ms: None,
                 score: aas_core::pick::score(&meters, now),
                 meters,
+                open: 0,
             };
             pick_summary(&candidate, Some(1))
         };

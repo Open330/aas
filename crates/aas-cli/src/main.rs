@@ -9,6 +9,7 @@ mod here;
 mod login;
 mod names;
 mod render;
+mod sessions;
 mod shim;
 #[cfg(all(test, unix))]
 #[path = "../../../tests/test_program.rs"]
@@ -87,6 +88,7 @@ impl ShareArgs {
 const EXEC_OPTIONS: &str = "\
 aas's own options, before `--`; everything else goes to the agent:
       --pick active         run the provider's active account instead of picking one
+      --pick spread         count the sessions open on each account (always: `aas spread on`)
       --fallback <ACCOUNT>  go on with this one when the quota runs out (repeatable)
       --anyway              run an account that the folder's rule leaves out (see `aas here`)
   -b, --bypass              start the agent without its permission questions
@@ -250,6 +252,20 @@ enum Command {
         /// Forget whose it is.
         #[arg(long, conflicts_with = "owner", requires = "account")]
         clear: bool,
+    },
+    /// List the open sessions that aas started, and the account and folder of each.
+    Sessions {
+        provider: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Share new sessions out over your accounts, instead of starting all on the one with most quota.
+    ///
+    /// It is about `aas exec <provider>`, which then counts the sessions that are open on each
+    /// account. An account that you name runs as before. Without `on` or `off`, say which it is.
+    Spread {
+        #[arg(value_parser = ["on", "off"])]
+        state: Option<String>,
     },
     /// Remove a stored account.
     #[command(visible_alias = "rm")]
@@ -478,6 +494,8 @@ async fn main() {
             owner,
             clear,
         } => here::owner(&store, account.as_deref(), owner.as_deref(), clear),
+        Command::Sessions { provider, json } => sessions::list(provider.as_deref(), json),
+        Command::Spread { state } => sessions::set_spread(state.map(|state| state == "on")),
         Command::Remove { args, yes } => cmd_remove(&store, &args, yes),
         Command::Sharing { name, share } => cmd_sharing(&store, &name, &share),
         Command::Hide { args } => cmd_set_hidden(&store, &args, true),
@@ -722,6 +740,8 @@ async fn cmd_list(
         let items =
             aas_providers::snapshot_sorted_with_cache(store, provider, sort, cache_mode).await?;
         background::refresh_stale(&items);
+        let scope = provs.first().filter(|_| provider.is_some());
+        let scope = scope.map(|p| p.id().to_string());
         // Rules and hidden accounts are found by the provider's own name.
         let provider = provider.map(normalize_provider_key);
         let ranked = match single_name {
@@ -766,6 +786,7 @@ async fn cmd_list(
         } else {
             render::render_usage_table(&rows);
             candidates::print_next(store, &ranked).await?;
+            sessions::print_open(&sessions::all(), scope.as_deref(), single_name.as_deref());
         }
         return Ok(());
     }
@@ -1744,6 +1765,15 @@ async fn cmd_switch(store: &AccountStore, a: &str, b: Option<&str>) -> anyhow::R
             adapter.id(),
             aas_core::naming::shell_arg(&before)
         ));
+        let mut open = sessions::all();
+        open.retain(|s| s.provider == adapter.id() && s.account == before);
+        if !open.is_empty() {
+            ui::hint(format!(
+                "{} open on {before}: {}",
+                sessions::sessions_are(open.len()),
+                sessions::folders(&open)
+            ));
+        }
     }
     here::warn_shell(store, adapter.id(), &name)?;
     if store.list(Some(adapter.id()))?.len() > 1 {

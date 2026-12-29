@@ -139,7 +139,7 @@ fn current_folder() -> std::io::Result<PathBuf> {
 }
 
 /// `path` as a person writes it.
-fn shown(path: &Path) -> String {
+pub(crate) fn shown(path: &Path) -> String {
     let home = home_dir();
     let home = home.canonicalize().unwrap_or(home);
     match path.strip_prefix(&home) {

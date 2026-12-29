@@ -24,6 +24,9 @@ quota may be higher or lower. Missing meters and usage errors are unknown, not a
 A Claude long-lived token is measured again hourly during that cooldown, so it may end early.
 Use `--fresh` to refresh evidence when needed; it still honors usage backoff, except that it
 may measure such an account once a minute.
+`openSessions` counts the sessions that aas started on the account on this computer and that are still
+open; they use up the same quota. To start several agents at once, use `aas exec <provider> --pick spread`
+for each, which shares them out over the accounts. Do not change the user's own setting (`aas spread`).
 Repeat `--exclude <name>` to exclude accounts already attempted.
 Reasons `not_for_this_folder` and `kept_for_another_folder` come from the user's
 folder rules (`aas here`), `other_owner` from what the user said about whose the
