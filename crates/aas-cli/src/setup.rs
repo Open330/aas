@@ -65,11 +65,40 @@ pub fn say_apart_once(store: &AccountStore) {
     let _ = remember(|asked| asked.apart = true);
 }
 
-fn say_apart(groups: &[(Option<&str>, Vec<&AccountRecord>)]) {
-    eprintln!("aas keeps accounts of different email domains apart:");
+fn say_groups(groups: &[(Option<&str>, Vec<&AccountRecord>)]) {
     for (owner, of) in groups {
         eprintln!("  {}  {}", owner.unwrap_or("others"), ids(of));
     }
+}
+
+/// Whether the emails tell whose the accounts are. Enter alone decides nothing: they are apart until
+/// it matters, and asked about then.
+fn ask_apart(
+    store: &AccountStore,
+    groups: &[(Option<&str>, Vec<&AccountRecord>)],
+) -> anyhow::Result<()> {
+    eprintln!("\nYour accounts have different email domains:");
+    say_groups(groups);
+    println!(
+        "May aas use any of them for any work?\n  \
+         1  yes: always pick the one with most quota\n  \
+         2  no: keep the domains apart; one stands in for another only after my yes"
+    );
+    crate::exec::carry::forget_typed();
+    match ui::choose("Enter alone keeps them as they are now.", 2)? {
+        Some(1) => crate::here::set_together(store, true),
+        Some(2) => {
+            store.set_together(false)?;
+            ui::success("Kept apart. Back:  aas owner --together");
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
+fn say_apart(groups: &[(Option<&str>, Vec<&AccountRecord>)]) {
+    eprintln!("aas keeps accounts of different email domains apart:");
+    say_groups(groups);
     eprintln!(
         "  By a provider's name (aas exec claude) it picks only among those of your default account's domain, or among all while you have no default. At a \
          usage limit a conversation goes to the others only after your y.\n  \
@@ -168,7 +197,11 @@ fn ask(store: &AccountStore, again: bool, stored: &[String]) -> anyhow::Result<(
 
     let groups = apart_by_email(&accounts);
     if !groups.is_empty() {
-        if again {
+        let undecided = store.said_together().is_none();
+        if can_ask && (again || (undecided && !asked().apart)) {
+            ask_apart(store, &groups)?;
+            remember(|asked| asked.apart = true)?;
+        } else if again {
             say_apart(&groups);
             remember(|asked| asked.apart = true)?;
         } else if asked().apart {

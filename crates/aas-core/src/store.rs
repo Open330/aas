@@ -177,8 +177,13 @@ impl AccountStore {
 
     /// Whether the person said that emails of different domains tell nothing (`aas owner --together`).
     pub fn together(&self) -> bool {
-        std::fs::read_to_string(self.dir.join("together.json"))
-            .is_ok_and(|said| said.trim() == "true")
+        self.said_together() == Some(true)
+    }
+
+    /// The same; `None` as long as the person has not said either.
+    pub fn said_together(&self) -> Option<bool> {
+        let said = std::fs::read_to_string(self.dir.join("together.json")).ok()?;
+        said.trim().parse().ok()
     }
 
     pub fn set_together(&self, together: bool) -> Result<(), StoreError> {

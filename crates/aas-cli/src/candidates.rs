@@ -272,6 +272,35 @@ pub async fn print_next(store: &AccountStore, ranked: &[Candidate]) -> anyhow::R
             if let Some((best, _)) = best {
                 let account = store.get(provider, &best.name)?;
                 let whose = crate::here::whose(account.as_ref().and_then(|a| a.owner()));
+                let from = ready.first().map(|next| store.get(provider, &next.name));
+                let from = from.transpose()?.flatten();
+                // As at the start: a person who has not said whether the domains matter is asked.
+                let undecided = matches!((&from, &account), (Some(a), Some(b))
+                    if crate::exec::carry::is_undecided(store, a, b))
+                    && !of.iter().any(|c| c.reason == "not_for_this_folder");
+                if undecided {
+                    lines.pop();
+                    lines.push(format!(
+                        "  {start:15} → asks which, in a terminal; {} is used otherwise:",
+                        ready[0].name
+                    ));
+                    for (candidate, of) in [
+                        (*best, account.as_ref().and_then(|a| a.owner())),
+                        (ready[0], from.as_ref().and_then(|a| a.owner())),
+                    ] {
+                        lines.push(format!(
+                            "  {:15}     {}, {}",
+                            "",
+                            crate::exec::pick_summary(candidate, None),
+                            crate::here::whose(of)
+                        ));
+                    }
+                    lines.push(format!(
+                        "  {:15}   say it once:  aas owner --together (any account for any work)  or  aas owner --by-email (apart)",
+                        ""
+                    ));
+                    continue;
+                }
                 lines.push(format!(
                     "  {:15}   one {whose} has more left and runs by its name:  aas exec {}  →  {}",
                     "",

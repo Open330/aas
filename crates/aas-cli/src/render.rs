@@ -132,6 +132,7 @@ pub fn render_status_table(rows: &[StatusRow]) {
         if limited {
             cells.push(match &row.here {
                 Some(here) => Cell::new(here).fg(Color::Yellow),
+                None if row.active.is_none() => Cell::new("").fg(Color::DarkGrey),
                 None => Cell::new("the active one").fg(Color::DarkGrey),
             });
         }

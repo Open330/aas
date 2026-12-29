@@ -183,7 +183,12 @@ impl Fixture {
         // Linux reports an error when the last program has closed the terminal.
         while let Ok(count @ 1..) = terminal.read(&mut part) {
             said.push_str(&String::from_utf8_lossy(&part[..count]));
-            if said.matches("/N] ").count() + said.matches("/n] ").count() > asked {
+            if ["/N] ", "/n] ", "/2] ", "/3] "]
+                .iter()
+                .map(|end| said.matches(end).count())
+                .sum::<usize>()
+                > asked
+            {
                 let answer = answers.get(asked).expect(&said);
                 terminal.write_all(answer.as_bytes()).unwrap();
                 asked += 1;
@@ -411,21 +416,24 @@ fn setup_asks_once_and_changes_nothing_without_a_yes() {
     assert_eq!(code, Some(0), "{said}");
     assert!(!said.contains(apart), "{said}");
     // Enter alone changes nothing, and the next login does not ask or tell again.
-    let (code, said) = f.answered(f.command("project", load), &["\n"]);
+    let (code, said) = f.answered(f.command("project", load), &["\n", "\n"]);
     assert_eq!(code, Some(0), "{said}");
+    let question = "May aas use any of them for any work?";
     assert!(
-        said.contains("Loaded claude/work") && said.contains(apart),
+        said.contains("Loaded claude/work") && said.contains(question),
         "{said}"
     );
     assert!(!startup.exists());
     let (_, said) = f.answered(f.command("project", load), &[]);
-    assert!(!said.contains(apart), "{said}");
+    assert!(!said.contains(apart) && !said.contains(question), "{said}");
     // Asked for, it asks again.
-    let (code, said) = f.answered(f.command("project", &["setup"]), &["y\n"]);
+    let (code, said) = f.answered(f.command("project", &["setup"]), &["y\n", "\n"]);
     assert_eq!(code, Some(0), "{said}");
-    assert!(said.contains(apart), "{said}");
+    assert!(said.contains(question), "{said}");
+    assert!(!f.dir.join("aas/together.json").exists(), "{said}");
     assert!(std::fs::read_to_string(&startup).unwrap().contains("PATH"));
-    let (_, said) = f.answered(f.command("project", &["setup"]), &[]);
+    let (_, said) = f.answered(f.command("project", &["setup"]), &["2\n"]);
+    assert!(said.contains("Kept apart"), "{said}");
     assert!(
         said.contains("start plain `claude` and `codex` through aas"),
         "{said}"
@@ -662,6 +670,90 @@ fn a_nearly_empty_account_is_not_picked_for_its_owner_without_a_word() {
     std::fs::write(f.dir.join("aas/usage-cache.json"), cache.to_string()).unwrap();
     let (_, said) = f.answered(start(), &["\n"]);
     assert!(said.contains("Start on work without an owner"), "{said}");
+}
+
+/// Until the person has said whether email domains matter, the first nearly empty account asks, and
+/// the answer is kept.
+#[test]
+fn whether_email_domains_matter_is_asked_once_when_it_costs_something() {
+    let f = Fixture::new();
+    f.run("project", &["email", "work", "me@company.example"]);
+    f.run("project", &["email", "home", "me@home.example"]);
+    f.run("project", &["hide", "tight"]);
+    f.run("project", &["switch", "home"]);
+    let left = |home: f64| {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64;
+        let reading = |used: f64| {
+            json!({"fetchedAtMs":now,"usage":{"plan":"pro","headline":"","notes":[],"meters":[
+                {"label":"5h","used_pct":used,"reset_ms":now + 7_200_000}]}})
+        };
+        let cache = json!({"version":1,"entries":{"claude/home":reading(100.0 - home),
+            "claude/work":reading(20.0)}});
+        std::fs::write(f.dir.join("aas/usage-cache.json"), cache.to_string()).unwrap();
+    };
+    let said_file = f.dir.join("aas/together.json");
+    let start = || f.command("project", &["exec", "claude"]);
+    left(4.0);
+    // Nobody to ask: nothing is decided and nothing crosses.
+    let (_, said) = f.run("project", &["exec", "claude"]);
+    assert!(said.contains("ran home") && !said_file.exists(), "{said}");
+    let (_, said) = f.run("project", &["usage", "claude"]);
+    assert!(
+        said.contains("asks which, in a terminal; home is used otherwise"),
+        "{said}"
+    );
+    assert!(
+        said.contains("of company.example") && said.contains("aas owner --by-email"),
+        "{said}"
+    );
+    // Enter alone decides nothing, a word that is no answer is asked about again.
+    let (_, said) = f.answered(start(), &["y\n", "\n"]);
+    assert!(
+        said.contains("[1/2/3]") && said.contains("ran home"),
+        "{said}"
+    );
+    assert!(!said.contains("ran work") && !said_file.exists(), "{said}");
+    // Once.
+    let (_, said) = f.answered(start(), &["1\n", "\n"]);
+    assert!(
+        said.contains("ran work") && !said.contains("ran home"),
+        "{said}"
+    );
+    assert!(!said_file.exists(), "{said}");
+    // Apart: not asked again while there is something left, and a crossing needs a yes after that.
+    let (_, said) = f.answered(start(), &["3\n"]);
+    assert!(
+        said.contains("ran home") && !said.contains("ran work"),
+        "{said}"
+    );
+    left(4.0);
+    let (_, said) = f.answered(start(), &[]);
+    assert!(
+        said.contains("ran home") && !said.contains("[1/2/3]"),
+        "{said}"
+    );
+    let (_, said) = f.run("project", &["usage", "claude"]);
+    assert!(!said.contains("asks which"), "{said}");
+    left(0.0);
+    let (_, said) = f.answered(start(), &["\n"]);
+    assert!(
+        said.contains("Start on work of company.example instead of home? [y/N]"),
+        "{said}"
+    );
+    // Together: the one with more quota from now on, without a question.
+    std::fs::remove_file(&said_file).unwrap();
+    left(4.0);
+    let (_, said) = f.answered(start(), &["2\n", "\n"]);
+    assert!(
+        said.contains("ran work") && said.contains("aas owner --by-email"),
+        "{said}"
+    );
+    left(4.0);
+    let (_, said) = f.run("project", &["exec", "claude"]);
+    assert!(said.contains("ran work"), "{said}");
 }
 
 #[test]

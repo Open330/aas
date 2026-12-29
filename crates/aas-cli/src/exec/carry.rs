@@ -877,12 +877,19 @@ pub async fn offer(
 
 /// Ask in the terminal. The agent had Ctrl-C for itself; here it stops aas.
 async fn yes(question: String, default: bool) -> anyhow::Result<bool> {
+    let answer = answer_to(move || crate::ui::ask_or(&question, default)).await?;
+    Ok(answer == Some(true))
+}
+
+async fn answer_to<T: Send + 'static>(
+    ask: impl FnOnce() -> std::io::Result<T> + Send + 'static,
+) -> anyhow::Result<T> {
     let asked = tokio::task::spawn_blocking(move || {
         forget_typed();
-        crate::ui::ask_or(&question, default)
+        ask()
     });
     tokio::select! {
-        answer = asked => Ok(answer?? == Some(true)),
+        answer = asked => Ok(answer??),
         _ = tokio::signal::ctrl_c() => {
             eprintln!();
             std::process::exit(130);
@@ -990,6 +997,10 @@ pub async fn offer_at_start(
         if !next.crosses {
             return Ok(None);
         }
+        // Kept apart by the person's own word: what is left is used first.
+        if by_domain_only(from, &next.account) && store.said_together() == Some(false) {
+            return Ok(None);
+        }
         eprintln!(
             "aas: {provider}/{} has only {left:.0}% left of its {window}",
             from.name
@@ -999,6 +1010,9 @@ pub async fn offer_at_start(
             "aas: {provider}/{} has nothing left of its {window}",
             from.name
         );
+    }
+    if next.crosses && is_undecided(store, from, &next.account) && !place.is_limited() {
+        return which(store, from, next).await;
     }
     if left > 0.0 {
         eprintln!(
@@ -1034,6 +1048,55 @@ pub async fn offer_at_start(
         );
     }
     Ok(Some(to))
+}
+
+/// Nobody said whose these two are; only the domains of their emails tell them apart.
+fn by_domain_only(from: &AccountRecord, to: &AccountRecord) -> bool {
+    from.said_owner().is_none() && to.said_owner().is_none()
+}
+
+/// The same, and the person has not said whether that is right.
+pub(crate) fn is_undecided(store: &AccountStore, from: &AccountRecord, to: &AccountRecord) -> bool {
+    by_domain_only(from, to) && store.said_together().is_none()
+}
+
+/// The first time that keeping email domains apart costs something, the person says once whether it
+/// is right for these accounts, instead of being asked at every start. Enter decides nothing.
+async fn which(
+    store: &AccountStore,
+    from: &AccountRecord,
+    next: Next,
+) -> anyhow::Result<Option<AccountRecord>> {
+    let to = next.account;
+    eprintln!("     More left: {}", next.summary);
+    eprintln!(
+        "     {} is {}, {} is {}. Whose they are is yours to say:",
+        from.name,
+        whose(from.owner()),
+        to.name,
+        whose(to.owner())
+    );
+    eprintln!("       1  start on {}, this once", to.name);
+    eprintln!("       2  all my accounts are for any work: always pick the one with most quota");
+    eprintln!(
+        "       3  keep email domains apart: use up {} first, ask when nothing is left",
+        from.name
+    );
+    let question = format!("     Enter alone starts on {}.", from.name);
+    match answer_to(move || crate::ui::choose(&question, 3)).await? {
+        Some(1) => Ok(Some(to)),
+        Some(2) => {
+            store.set_together(true)?;
+            eprintln!("     Kept for every provider. Back: aas owner --by-email");
+            Ok(Some(to))
+        }
+        Some(3) => {
+            store.set_together(false)?;
+            eprintln!("     Kept for every provider. Back: aas owner --together");
+            Ok(None)
+        }
+        _ => Ok(None),
+    }
 }
 
 /// In a folder that is kept to its accounts the choice was made, unless this run is outside its rule
