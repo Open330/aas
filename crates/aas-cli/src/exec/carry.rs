@@ -532,14 +532,45 @@ fn again(provider: &str, id: &str, forward: &[String]) -> (Vec<String>, Vec<Stri
 /// Whether a person sits in front of what this starts: not for a run that prints an answer and ends,
 /// nor for another command of the agent, such as `mcp` or `logout`.
 fn opens_a_conversation(agent: &str, args: &[String]) -> bool {
+    let printed = |word: &String| matches!(word.as_str(), "-p" | "--print");
+    if agent == "claude" && args.iter().take_while(|w| *w != "--").any(printed) {
+        return false;
+    }
+    match command(agent, args) {
+        Command::None => true,
+        Command::Named(word) => matches!(word, "resume" | "fork"),
+        Command::Tells => false,
+    }
+}
+
+/// Whether the agent would use quota at once or in a conversation, unlike `mcp list` or `--version`.
+fn uses_quota(agent: &str, args: &[String]) -> bool {
+    match command(agent, args) {
+        Command::None => true,
+        Command::Named(word) => matches!(word, "resume" | "fork" | "exec" | "e" | "review"),
+        Command::Tells => false,
+    }
+}
+
+/// The agent's own command among its arguments.
+enum Command<'a> {
+    /// It starts as it does by itself, with a prompt or without.
+    None,
+    Named(&'a str),
+    /// It only says something about itself.
+    Tells,
+}
+
+fn command<'a>(agent: &str, args: &'a [String]) -> Command<'a> {
     let known = if agent == "claude" { &CLAUDE } else { &CODEX };
     let mut words = args.iter().take_while(|word| *word != "--").peekable();
     let mut first = true;
+    let mut found = Command::None;
     while let Some(word) = words.next() {
         let word = word.as_str();
         match word {
-            "-h" | "--help" | "-V" | "--version" => return false,
-            "-v" | "-p" | "--print" if agent == "claude" => return false,
+            "-h" | "--help" | "-V" | "--version" => return Command::Tells,
+            "-v" if agent == "claude" => return Command::Tells,
             _ => {}
         }
         // What belongs to an option is not a command, whatever it is called.
@@ -547,27 +578,56 @@ fn opens_a_conversation(agent: &str, args: &[String]) -> bool {
             words.next();
         } else if known.several.contains(&word) {
             while words.next_if(|value| !value.starts_with('-')).is_some() {}
-        } else if !word.starts_with('-') && std::mem::take(&mut first) {
-            let another = crate::names::agent_commands(agent).contains(&word);
-            if another && !matches!(word, "resume" | "fork") {
-                return false;
-            }
+        } else if !word.starts_with('-')
+            && std::mem::take(&mut first)
+            && crate::names::agent_commands(agent).contains(&word)
+        {
+            found = Command::Named(word);
         }
     }
-    true
+    found
+}
+
+/// The agent that `aas exec <provider> <rest>` runs, and its arguments: the first word may name
+/// another one than the account's own.
+fn agent_of(provider: &str, rest: &[String]) -> (String, Vec<String>) {
+    let other = rest
+        .first()
+        .and_then(|word| aas_core::naming::normalize_provider(word));
+    // Before `--` stand aas's own options as well, whose values are no command of the agent.
+    let mut words = rest[usize::from(other.is_some())..].iter();
+    let mut args = Vec::new();
+    while let Some(word) = words.next() {
+        match word.as_str() {
+            "--" => break,
+            "--pick" | "--fallback" | "--share" | "--isolate" => {
+                words.next();
+            }
+            _ => args.push(word.clone()),
+        }
+    }
+    args.extend(words.cloned());
+    (other.unwrap_or_else(|| provider.to_string()), args)
 }
 
 /// Whether the agent is asked to open a conversation that is there already.
-pub(crate) fn resumes(agent: &str, args: &[String]) -> bool {
+pub(crate) fn resumes(provider: &str, rest: &[String]) -> bool {
+    let (agent, args) = agent_of(provider, rest);
     if agent == "codex" {
-        return args.iter().any(|word| word == "resume" || word == "fork");
+        return matches!(command(&agent, &args), Command::Named("resume" | "fork"))
+            || args
+                .windows(2)
+                .any(|two| two[0] == "exec" && two[1] == "resume");
     }
-    args.iter().any(|word| {
-        matches!(
-            word.as_str(),
-            "-c" | "--continue" | "-r" | "--resume" | "--from-pr" | "--session"
-        ) || word.starts_with("--resume=")
-            || word.starts_with("--session=")
+    args.iter().take_while(|word| *word != "--").any(|word| {
+        // `-pc` is `-p -c`, and `-r<id>` names the conversation.
+        let short = word.strip_prefix('-').filter(|rest| !rest.starts_with('-'));
+        short.is_some_and(|short| {
+            short.starts_with('r')
+                || (short.contains(['c', 'r']) && short.chars().all(|c| "pcrv".contains(c)))
+        }) || ["--continue", "--resume", "--from-pr", "--session"]
+            .iter()
+            .any(|option| word.split('=').next() == Some(option))
     })
 }
 
@@ -586,8 +646,13 @@ struct Next {
 }
 
 /// The best account with quota that may run in this folder and sees the conversation. One of another
-/// owner (`aas owner`) only if the same owner has none.
-async fn next(store: &AccountStore, from: &AccountRecord) -> anyhow::Result<Option<Next>> {
+/// owner (`aas owner`) only if the same owner has none. What has `least` percent or less left of a
+/// window does not count.
+async fn next(
+    store: &AccountStore,
+    from: &AccountRecord,
+    least: f64,
+) -> anyhow::Result<Option<Next>> {
     use crate::here::Scope;
     let mut spent = SPENT.lock().map(|spent| spent.clone()).unwrap_or_default();
     spent.push(from.name.clone());
@@ -603,7 +668,8 @@ async fn next(store: &AccountStore, from: &AccountRecord) -> anyhow::Result<Opti
             ),
         )
         .await??;
-        for candidate in ranked.iter().filter(|candidate| candidate.eligible) {
+        let enough = |c: &&crate::candidates::Candidate| c.eligible && !c.has_only(least);
+        for candidate in ranked.iter().filter(enough) {
             let Some(account) = store.get(&candidate.provider, &candidate.name)? else {
                 continue;
             };
@@ -713,7 +779,7 @@ pub async fn offer(
             provider.clone()
         } else {
             // By the provider's name another owner's account could be picked.
-            let Some(next) = next(store, from).await.unwrap_or_default() else {
+            let Some(next) = next(store, from, 0.0).await.unwrap_or_default() else {
                 return Ok(None);
             };
             say_crossing(&next, from);
@@ -742,7 +808,7 @@ pub async fn offer(
     let place = crate::here::Place::by_folder(store, provider)?;
     let of = place.folder().map(|folder| format!(" for {folder}"));
     let of = of.unwrap_or_default();
-    let Some(next) = next(store, from).await.unwrap_or_default() else {
+    let Some(next) = next(store, from, 0.0).await.unwrap_or_default() else {
         eprintln!(
             "     No other {provider} account{of} is known to have quota left (see: aas usage)."
         );
@@ -825,6 +891,12 @@ async fn yes(question: String, default: bool) -> anyhow::Result<bool> {
     }
 }
 
+/// With `--fallback` the next account is named already.
+fn names_a_fallback(rest: &[String]) -> bool {
+    let own = rest.iter().take_while(|word| *word != "--");
+    { own }.any(|word| word == "--fallback" || word.starts_with("--fallback="))
+}
+
 /// Whether a person can be asked to start on another account than this one.
 pub fn can_ask_at_start(
     store: &AccountStore,
@@ -833,20 +905,10 @@ pub fn can_ask_at_start(
 ) -> anyhow::Result<bool> {
     let provider = &from.provider;
     let can_ask = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
-    // The first word may name another agent to run on this account.
-    let other = rest
-        .first()
-        .and_then(|word| aas_core::naming::normalize_provider(word));
-    let mut agents = rest[usize::from(other.is_some())..].to_vec();
-    let agent = other.unwrap_or_else(|| provider.clone());
-    // Here `--` still separates what is aas's own from what is the agent's.
-    if let Some(end) = agents.iter().position(|word| word == "--") {
-        agents.remove(end);
-    }
-    let fallback = |word: &String| word == "--fallback" || word.starts_with("--fallback=");
+    let (agent, args) = agent_of(provider, rest);
     Ok(can_ask
-        && opens_a_conversation(&agent, &agents)
-        && !rest.iter().take_while(|word| *word != "--").any(fallback)
+        && opens_a_conversation(&agent, &args)
+        && !names_a_fallback(rest)
         // What it was asked to open would not be there.
         && shares_conversations(from)
         && store.list(Some(provider))?.len() > 1)
@@ -859,8 +921,13 @@ pub async fn refuse_spent(
     from: &AccountRecord,
     window: &str,
     always: &str,
+    rest: &[String],
 ) -> anyhow::Result<()> {
-    let Ok(Some(next)) = next(store, from).await else {
+    let (agent, args) = agent_of(&from.provider, rest);
+    if names_a_fallback(rest) || !uses_quota(&agent, &args) {
+        return Ok(());
+    }
+    let Ok(Some(next)) = next(store, from, 0.0).await else {
         return Ok(());
     };
     if !next.crosses {
@@ -898,14 +965,16 @@ pub async fn offer_at_start(
             spent.push(from.name.clone());
         }
     }
-    let Some(next) = next(store, from).await.unwrap_or_default() else {
+    let Some(next) = next(store, from, if left > 0.0 { 10.0 } else { 0.0 })
+        .await
+        .unwrap_or_default()
+    else {
         return Ok(None);
     };
     let place = crate::here::Place::by_folder(store, provider)?;
     if left > 0.0 {
         // It was the best of its owner, so only another owner's with more is worth a question.
-        let more = super::least_left(&next.account).is_none_or(|(_, more)| more > 10.0);
-        if !next.crosses || !more {
+        if !next.crosses {
             return Ok(None);
         }
         eprintln!(
@@ -918,7 +987,16 @@ pub async fn offer_at_start(
             from.name
         );
     }
-    say_crossing(&next, from);
+    if left > 0.0 {
+        eprintln!(
+            "     No other {provider} account {} is known to have more than 10% left. {} is {}.",
+            whose(from.owner()),
+            next.account.name,
+            whose(next.account.owner())
+        );
+    } else {
+        say_crossing(&next, from);
+    }
     let to = next.account;
     eprintln!("     Next: {}", next.summary);
     if !(place.is_limited() && place.names(&from.name)) {

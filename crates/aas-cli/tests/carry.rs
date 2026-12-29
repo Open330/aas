@@ -527,8 +527,14 @@ fn without_a_default_account_emails_leave_nobody_out() {
     let (_, said) = f.run("project", &["exec", "claude"]);
     assert!(said.contains("ran work"), "{said}");
     // A conversation is there already, and may be of the other company.
-    for go_on in ["--continue", "--resume"] {
-        let (code, said) = f.run("project", &["exec", "claude", "--", go_on]);
+    for go_on in [
+        &["exec", "claude", "--", "--continue"][..],
+        &["exec", "claude", "--resume"],
+        &["exec", "claude", "--fallback", "home", "--", "-pc", "more"],
+        &["exec", "claude", "--", "-r1111"],
+        &["exec", "claude", "codex", "--", "resume", "--last"],
+    ] {
+        let (code, said) = f.run("project", go_on);
         assert_eq!(code, Some(1), "{said}");
         assert!(
             !said.contains("ran ") && said.contains("aas exec <account>"),
@@ -640,6 +646,17 @@ fn a_nearly_empty_account_is_not_picked_for_its_owner_without_a_word() {
         said.contains("ran work") && !said.contains("ran home"),
         "{said}"
     );
+    // By the provider's name nothing of `tight`'s owner is picked: the default one is another's.
+    let (_, said) = f.run("project", &["exec", "tight"]);
+    assert!(
+        said.contains("To run another: aas exec <account>"),
+        "{said}"
+    );
+    // One of the same owner that is nearly out as well does not keep a person from being asked.
+    f.run("project", &["owner", "tight", "me"]);
+    std::fs::write(f.dir.join("aas/usage-cache.json"), cache.to_string()).unwrap();
+    let (_, said) = f.answered(start(), &["\n"]);
+    assert!(said.contains("Start on work without an owner"), "{said}");
 }
 
 #[test]
@@ -1058,11 +1075,25 @@ fn with_nothing_left_of_an_owner_another_one_is_named_before_the_start() {
     assert!(!said.contains("--together"), "{said}");
     let (_, said) = f.run("project", &["exec", "work", "-p", "hello"]);
     assert!(said.contains("ran work"), "{said}");
-    assert!(said.contains("aas picks no other by itself"), "{said}");
+    assert!(
+        said.contains("To run another: aas exec <account>"),
+        "{said}"
+    );
+    // What uses no quota starts, and so does a run that names its next account.
+    for args in [
+        &["exec", "claude", "--", "--version"][..],
+        &["exec", "claude", "mcp", "list"],
+        &["exec", "claude", "--fallback", "home", "--", "-p", "hello"],
+    ] {
+        let (_, said) = f.run("project", args);
+        assert!(said.contains("ran "), "{args:?} {said}");
+        let (_, said) = f.answered(f.command("project", args), &[]);
+        assert!(said.contains("ran "), "{args:?} {said}");
+    }
     // The table names it as well.
     let (_, said) = f.run("project", &["usage"]);
     assert!(
-        said.contains("only by name:  aas exec home  →  claude/home"),
+        said.contains("runs by its name:  aas exec home  →  claude/home"),
         "{said}"
     );
     // The same where several of the owner have nothing left.
@@ -1072,7 +1103,7 @@ fn with_nothing_left_of_an_owner_another_one_is_named_before_the_start() {
     // Not for all of them.
     let (_, said) = f.run("project", &["exec", "claude", "--anyway"]);
     assert!(
-        said.contains("ran home") && !said.contains("only by name"),
+        said.contains("ran home") && !said.contains("Nothing was started"),
         "{said}"
     );
 }

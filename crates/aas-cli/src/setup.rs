@@ -71,7 +71,7 @@ fn say_apart(groups: &[(Option<&str>, Vec<&AccountRecord>)]) {
         eprintln!("  {}  {}", owner.unwrap_or("others"), ids(of));
     }
     eprintln!(
-        "  By a provider's name (aas exec claude) it picks only among those of your default account's domain. At a \
+        "  By a provider's name (aas exec claude) it picks only among those of your default account's domain, or among all while you have no default. At a \
          usage limit a conversation goes to the others only after your y.\n  \
          Whose one is, if not its domain's:  aas owner <account> <whose>\n  \
          Pick among all of them instead:      aas owner --together"

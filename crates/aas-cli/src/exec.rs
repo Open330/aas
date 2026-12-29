@@ -732,12 +732,18 @@ async fn say_nearly_out(
     let mut others = store.list(Some(provider))?;
     others.retain(|other| other.name != account.name);
     if left <= 10.0 && !others.is_empty() {
-        // By the provider's name only an account of the same owner can be picked instead.
-        let instead = if others.iter().any(|o| !o.hidden && o.has_owner_of(account)) {
+        // By the provider's name only an account of the default one's owner is picked, or any while
+        // there is no default.
+        let default = store.get_active(provider)?;
+        let of_default = default.is_none_or(|name| {
+            let default = others.iter().find(|other| other.name == name);
+            default.is_none_or(|default| default.has_owner_of(account))
+        });
+        let same = others.iter().any(|o| !o.hidden && o.has_owner_of(account));
+        let instead = if of_default && same {
             format!("To let aas pick another: aas exec {provider}")
         } else {
-            "aas picks no other by itself; to run one: aas exec <account> (see: aas usage)"
-                .to_string()
+            "To run another: aas exec <account> (see: aas usage)".to_string()
         };
         eprintln!(
             "aas: {provider}/{} is nearly out: {label} {left:.0}% left. {instead}",
@@ -777,7 +783,7 @@ async fn of_another_owner(
                 return carry::offer_at_start(store, account, (&label, left), rest).await;
             }
             if left <= 0.0 {
-                carry::refuse_spent(store, account, &label, place.ends_with()).await?;
+                carry::refuse_spent(store, account, &label, place.ends_with(), rest).await?;
             }
             Ok(None)
         }

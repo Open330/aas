@@ -58,6 +58,15 @@ pub struct Candidate {
 }
 
 impl Candidate {
+    /// Whether some window is known to have `percent` or less left.
+    pub fn has_only(&self, percent: f64) -> bool {
+        let now = now_ms();
+        let known = self.meters.iter().filter(|m| m.used_pct.is_finite());
+        known
+            .map(|m| aas_core::pick::effective_remaining(m, now))
+            .any(|left| left <= percent)
+    }
+
     pub fn id(&self) -> String {
         format!("{}/{}", self.provider, self.name)
     }
@@ -245,7 +254,7 @@ pub async fn print_next(store: &AccountStore, ranked: &[Candidate]) -> anyhow::R
             )),
             // Others may have plenty, and are only not picked.
             None if of.iter().any(|c| c.reason == "other_owner") => lines.push(format!(
-                "  {start:15}   starts nothing useful: none of the accounts it picks from is known to have quota left"
+                "  {start:15}   none of the accounts it picks from is known to have quota left"
             )),
             None => lines.push(format!(
                 "  {start:15}   no account is known to have quota left"
@@ -253,15 +262,10 @@ pub async fn print_next(store: &AccountStore, ranked: &[Candidate]) -> anyhow::R
         }
         let now = now_ms();
         // The same as at the start: with hardly anything left, what another owner has is worth naming.
-        let little = |c: &Candidate| {
-            let left = c.meters.iter().filter(|m| m.used_pct.is_finite());
-            left.map(|m| aas_core::pick::effective_remaining(m, now))
-                .any(|left| left <= 10.0)
-        };
-        if ready.first().is_none_or(|next| little(next)) {
+        if ready.first().is_none_or(|next| next.has_only(10.0)) {
             let other = of
                 .iter()
-                .filter(|c| c.reason == "other_owner" && !little(c) && !c.uncertain);
+                .filter(|c| c.reason == "other_owner" && !c.has_only(10.0) && !c.uncertain);
             let best = other
                 .filter_map(|c| Some((c, c.score?)))
                 .min_by(|(a, x), (b, y)| aas_core::pick::compare(x, a.active, y, b.active));
@@ -269,7 +273,7 @@ pub async fn print_next(store: &AccountStore, ranked: &[Candidate]) -> anyhow::R
                 let account = store.get(provider, &best.name)?;
                 let whose = crate::here::whose(account.as_ref().and_then(|a| a.owner()));
                 lines.push(format!(
-                    "  {:15}   {whose}, so only by name:  aas exec {}  →  {}",
+                    "  {:15}   one {whose} has more left and runs by its name:  aas exec {}  →  {}",
                     "",
                     aas_core::naming::shell_arg(&best.name),
                     crate::exec::pick_summary(best, None)

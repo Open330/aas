@@ -114,8 +114,8 @@ limit too, and keep to the accounts of a folder. Enter alone means no, and nothi
 you store a second account.
 
 **Company and private accounts stay apart.** If your logins have different email domains, aas picks only among those of
-your default account's domain, and at a usage limit sends a conversation to another only after your `y`. Addresses of public services such
-as gmail.com, and accounts without a known email, count as one group. Say it yourself with `aas owner work acme`, or
+your default account's domain (among all while you have no default), and at a usage limit sends a conversation to another
+only after your `y`. Addresses of public services such as gmail.com, and accounts without a known email, count as one group. Say it yourself with `aas owner work acme`, or
 let aas pick among all: `aas owner --together`.
 
 **When an account runs out,** close the agent. aas says which account is next and whose it is, and asks:
