@@ -68,6 +68,8 @@ pub struct ListRow {
     pub sharing: Sharing,
     /// Skipped by automatic picks; runs only when named.
     pub hidden: bool,
+    /// The folder the account is kept for (`aas here`).
+    pub folder: Option<String>,
 }
 
 pub fn render_list_table(rows: &[ListRow]) {
@@ -81,6 +83,9 @@ pub fn render_list_table(rows: &[ListRow]) {
         };
         if r.hidden {
             txt.push_str(" · hidden");
+        }
+        if let Some(folder) = &r.folder {
+            txt.push_str(&format!(" · for {folder}"));
         }
         table.add_row(vec![
             marker_cell(r.active, r.current_in_system),

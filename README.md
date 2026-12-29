@@ -20,6 +20,8 @@ brew install open330/tap/aas
   leaves your default login as it was.
 - **Instant switching:** each account's credential lives in its own `0600` file / OS keychain
   entry, and `aas switch` makes it the active login.
+- **Each project on its own accounts:** `aas here client` in a project folder, and everything started
+  there runs on the client's account, never on yours, while your other work never uses the client's.
 - **Usage at a glance:** `aas usage` fetches every account's quota in parallel through a shared
   success cache; use `--fresh` for an explicit live request.
 - **Cross-provider execution:** run one agent's UI against another provider's backend (aas proxy).
@@ -123,6 +125,11 @@ aas exec work -- --version
 aas exec codex                             # a provider name auto-picks its best-paced account
 aas exec codex --pick active               # …or runs its active account
 
+# Keep a project to its accounts: nothing below this folder starts on another one
+cd ~/work/client
+aas here client client.codex
+aas exec claude                            # the best-paced of the folder's accounts
+
 # Cross-provider: run Claude's UI on the codex backend (via the local proxy)
 aas exec personal claude
 aas exec personal pi -- -p "run Pi on the Codex backend"
@@ -180,6 +187,34 @@ ssh -t desktop 'aas import ~/aas-vault.age'
 belongs to a different email; run `aas email <name> <address>` first to hand the name over. For
 Claude and Grok it also refuses when it cannot tell whose credential it is loading.
 
+## Accounts of a folder
+
+Say once which accounts a project may use:
+
+```bash
+cd ~/work/client
+aas here client --shared personal     # `client` for this folder only, `personal` for others too
+```
+
+From then on, in that folder and everything below it:
+
+- `aas exec claude` picks by quota among the folder's Claude accounts, and says for which folder.
+- Plain `claude` and `codex` do the same. `aas here` puts their wrappers in place (see `shim install`
+  above) and, if the wrappers are not first on your `PATH` yet, prints the one line to add to your shell's
+  startup file. Until then only `aas exec` keeps to the rule, and `aas here` says so.
+- Naming another account (`aas exec home`) starts nothing. `aas exec home --anyway` runs it once.
+- If the folder's accounts have no quota left, one of them is started all the same, never another.
+
+Elsewhere an account given to a folder is not picked, and plain `claude` does not use it even if it is the
+default login; name it to run it (`aas exec client`). `--shared <account>` leaves it usable everywhere.
+
+Each provider is limited on its own: with only Claude accounts named, Codex stays free, and `aas here`
+lists it as `not limited here`. In nested folders the nearest one that names an account of the provider
+decides. Naming accounts again replaces those of the same provider. `aas here` shows what holds in this
+folder, `aas here --list` every folder, and `aas here --clear` removes the rule. The rules are in aas's own
+directory (`folders.json`), not in the project, and are not part of `aas export --all`. A session that is
+already running is not moved, and `aas export` and `aas proxy` only warn.
+
 ## Agent skill and account fallback
 
 The bundled [aas skill](skills/aas/SKILL.md) teaches agents to discover registered
@@ -206,7 +241,7 @@ aas exec primary.codex --fallback backup.codex -- <agent arguments>
 100, where `aas usage --json` reports `null` for it.
 Eligible entries sort first, then by pace (below) descending, remaining quota descending, the
 active account, and ID ascending.
-Reasons are `quota_available`, `hidden`, `excluded`, `usage_rate_limited`, `usage_error`,
+Reasons are `quota_available`, `not_for_this_folder`, `kept_for_another_folder`, `hidden`, `excluded`, `usage_rate_limited`, `usage_error`,
 `usage_unknown`, or `quota_exhausted`. Eligibility is quota evidence, not a model
 compatibility or inference-auth guarantee. `--fresh` bypasses success and failure caches;
 usage endpoint cooldowns remain authoritative, except that a Claude long-lived token is
@@ -271,6 +306,7 @@ request is blocked. Start with `--fallback` to handle that case at the proxy lay
 | `switch <provider> <name>` or `switch <account>` (alias `s`) | Make a stored account the active credential. The login it replaces is first saved to its own account if that holds an older copy; if aas cannot tell whose it is, nothing is switched. The one-argument form resolves a globally unique stored account name. |
 | `exec <name> [target] [args…]` (alias `e`) | Run the native CLI under a profile. `<name>` is a stored account, or a provider to auto-pick from (`aas exec codex`; `--pick active` runs its active account instead). If `target` ≠ the profile's provider, requests route through the local **aas proxy** (cross-provider). `-b` full-access bypass; cross-run share flags `-s/-i/--share/--isolate/--keep-context`; `--` passes the rest to the agent. |
 | `export [name]` or `export <provider> <name>` `--all`, `--vault`, `-o <file>`, `--shell posix\|fish\|powershell` | Print shell env to use a profile in the current shell (`eval "$(aas export <name>)"`), or `--all` for a portable bundle of **every account + credential**. `--vault` encrypts it with an age/scrypt passphrase. |
+| `here [account…]` `--shared <account>`, `--clear`, `--list` | Show or set the accounts that this folder and everything below it may use ([Accounts of a folder](#accounts-of-a-folder)). |
 | `sharing <name>` *share flags* | Show or change which state (sessions/skills/agents/hooks/settings) an isolated profile shares from the provider's home. |
 | `rename <from> <to>` | Rename an account, moving its profile home + markers. Codex rollout index paths follow the move; close its sessions and daemon first. |
 | `remove [provider] <name>` (alias `rm`) | Remove a stored account. The agent's own CLI stays signed in if it was using that account; the command then says how to give that login up. |

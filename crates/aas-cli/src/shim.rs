@@ -12,6 +12,10 @@ use aas_core::naming::normalize_provider_key;
 use aas_core::platform::config_dir;
 use std::path::{Path, PathBuf};
 
+/// Set by a shim that asks for the active account: in a folder with accounts of its own (`aas here`)
+/// it needs one even if none is active.
+pub(crate) const ASKS_ENV: &str = "AAS_SHIM_ASKS";
+
 /// Providers whose native CLI `aas exec` can launch.
 pub const SHIMMABLE: &[&str] = &["claude", "codex", "grok", "pi", "agy"];
 
@@ -235,7 +239,7 @@ fn shim_body(provider: &str, real: &Path, aas: &Path) -> String {
     s.push_str("done\n\n");
     s.push_str("# No active account (or aas unavailable) must never block the real CLI.\n");
     s.push_str(&format!(
-        "active=$({aas} active {provider} 2>/dev/null) || active=''\n"
+        "active=$({ASKS_ENV}=1 {aas} active {provider} 2>/dev/null) || active=''\n"
     ));
     s.push_str("if [ -z \"$active\" ]; then\n");
     s.push_str(&format!("  exec {real} \"$@\"\n"));
@@ -327,6 +331,70 @@ pub fn install(providers: &[String], bin_override: Option<&Path>) -> anyhow::Res
         println!("  export PATH=\"{}:$PATH\"", dir.display());
     }
     Ok(())
+}
+
+/// Put the wrapper for `provider` in place, or bring it up to date, keeping the CLI it runs.
+/// Harmless until the directory is on `PATH`.
+pub(crate) fn ensure(provider: &str) {
+    if cfg!(windows) || !SHIMMABLE.contains(&provider) {
+        return;
+    }
+    let Some(bin) = agent_bin(provider) else {
+        return;
+    };
+    let Some(real) = launched_binary(bin) else {
+        ui::hint(format!(
+            "`{bin}` is not on PATH, so there is no plain `{bin}` to set up"
+        ));
+        return;
+    };
+    let write = || -> std::io::Result<()> {
+        let dir = shim_dir();
+        std::fs::create_dir_all(&dir)?;
+        let (path, body) = (
+            dir.join(bin),
+            shim_body(provider, &real, &std::env::current_exe()?),
+        );
+        if std::fs::read_to_string(&path).ok().as_deref() == Some(body.as_str()) {
+            return Ok(());
+        }
+        // In one step: a shell may be starting the old one.
+        let new = dir.join(format!(".{bin}.{}", std::process::id()));
+        std::fs::write(&new, body)?;
+        set_executable(&new)?;
+        std::fs::rename(&new, &path)
+    };
+    if let Err(error) = write() {
+        ui::warn(format!("could not set up plain `{bin}`: {error}"));
+    }
+}
+
+/// Whether the bare `bin` typed in this shell runs its shim.
+pub(crate) fn follows(bin: &str) -> bool {
+    let dir = shim_dir();
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let first = std::env::split_paths(&path)
+        .filter(|entry| !under_temp_dir(entry) || same_dir(entry, &dir))
+        .find(|entry| is_executable(&entry.join(bin)));
+    first.is_some_and(|entry| same_dir(&entry, &dir))
+}
+
+/// The shell's startup file and the line that puts the shims first in it.
+pub(crate) fn path_line() -> (&'static str, String) {
+    let dir = shim_dir();
+    let shell = std::env::var("SHELL").unwrap_or_default();
+    if shell.ends_with("fish") {
+        let line = format!("fish_add_path --path --move {}", sh_quote(&dir));
+        return ("~/.config/fish/config.fish", line);
+    }
+    let file = if shell.ends_with("zsh") {
+        "~/.zshrc"
+    } else if cfg!(target_os = "macos") {
+        "~/.bash_profile"
+    } else {
+        "~/.bashrc"
+    };
+    (file, format!("export PATH=\"{}:$PATH\"", dir.display()))
 }
 
 pub fn uninstall(providers: &[String]) -> anyhow::Result<()> {

@@ -25,6 +25,9 @@ A Claude long-lived token is measured again hourly during that cooldown, so it m
 Use `--fresh` to refresh evidence when needed; it still honors usage backoff, except that it
 may measure such an account once a minute.
 Repeat `--exclude <name>` to exclude accounts already attempted.
+Reasons `not_for_this_folder` and `kept_for_another_folder` come from the user's
+folder rules (`aas here`): never use such an account, nor `--anyway`, unless the
+user asks for it. Run aas in the project folder, so that its rule applies.
 An entry with reason `hidden` was set aside by the user: never pick it as an
 alternate unless the user names it.
 

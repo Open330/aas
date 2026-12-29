@@ -5,6 +5,7 @@ mod background;
 mod candidates;
 mod exec;
 mod export;
+mod here;
 mod login;
 mod names;
 mod render;
@@ -233,6 +234,24 @@ enum Command {
         #[arg(num_args = 1..=2, required = true)]
         args: Vec<String>,
     },
+    /// Say which accounts this folder may use, and everything below it; show it without arguments.
+    ///
+    /// `aas exec claude`, and plain `claude` with the shim, then pick only among them, and another
+    /// account does not start here. They are not picked in other folders, unless `--shared`.
+    Here {
+        /// The accounts, of one or more providers: `aas here client client.codex`
+        #[arg(value_name = "ACCOUNT")]
+        accounts: Vec<String>,
+        /// An account for this folder that other folders may use as well (repeatable).
+        #[arg(long, value_name = "ACCOUNT")]
+        shared: Vec<String>,
+        /// Let this folder use any account again.
+        #[arg(long, conflicts_with_all = ["accounts", "shared", "list"])]
+        clear: bool,
+        /// Show every folder that has accounts of its own.
+        #[arg(long, conflicts_with_all = ["accounts", "shared"])]
+        list: bool,
+    },
     /// Let a hidden account be picked automatically again.
     Unhide {
         /// `[provider] <name>`
@@ -403,6 +422,12 @@ async fn main() {
         Command::Remove { args } => cmd_remove(&store, &args),
         Command::Sharing { name, share } => cmd_sharing(&store, &name, &share),
         Command::Hide { args } => cmd_set_hidden(&store, &args, true),
+        Command::Here {
+            accounts,
+            shared,
+            clear,
+            list,
+        } => here::run(&store, &accounts, &shared, clear, list),
         Command::Unhide { args } => cmd_set_hidden(&store, &args, false),
         Command::Refresh {
             provider,
@@ -646,6 +671,7 @@ async fn cmd_list(
                 current_in_system: current,
                 sharing,
                 hidden: a.hidden,
+                folder: here::kept_folders(p.id(), &a.name),
             });
         }
     }
@@ -828,7 +854,19 @@ fn usage_json_response(items: &[aas_providers::AccountUsage]) -> UsageJsonRespon
 /// stdout, or exit 1 so a caller can fall back without parsing anything.
 fn cmd_active(store: &AccountStore, provider: &str) -> anyhow::Result<()> {
     let key = normalize_provider_key(provider);
-    match store.get_active(&key)? {
+    let mut active = store.get_active(&key)?;
+    if active.is_none() && std::env::var_os(shim::ASKS_ENV).is_some() {
+        // Without an account the shim would run the bare CLI, past the folder's rule.
+        let place = here::Place::now(store, &key)?;
+        if place.is_limited() {
+            active = store
+                .list(Some(&key))?
+                .into_iter()
+                .map(|account| account.name)
+                .next();
+        }
+    }
+    match active {
         Some(name) => {
             println!("{name}");
             Ok(())
@@ -1483,6 +1521,7 @@ fn cmd_rename(store: &AccountStore, from: &str, to: &str) -> anyhow::Result<()> 
             anyhow::anyhow!("could not acquire {provider_key} lifecycle lock: {error}")
         })?;
     store.rename(from, to)?;
+    here::renamed(&account.provider, from, to)?;
     aas_core::usage_cache::invalidate(&format!("{}/{from}", account.provider));
     aas_core::usage_cache::invalidate(&format!("{}/{to}", account.provider));
     ui::success(format!("Renamed {from} → {to}"));

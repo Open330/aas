@@ -1,0 +1,236 @@
+//! `aas here`: a folder keeps to its accounts. Every CLI and login is a local fixture.
+#![cfg(all(unix, debug_assertions))]
+
+#[path = "../../../tests/test_program.rs"]
+mod test_program;
+
+use serde_json::json;
+use std::os::unix::fs::PermissionsExt;
+use std::path::PathBuf;
+use std::process::{Command, Output, Stdio};
+
+struct Fixture {
+    dir: PathBuf,
+}
+
+fn text(output: &Output) -> String {
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    )
+}
+
+impl Fixture {
+    /// Three Claude accounts and two of Codex; none is active, and no server answers.
+    fn new() -> Self {
+        let dir = std::env::temp_dir().join(format!("aas-here-{}", uuid::Uuid::new_v4()));
+        for part in ["bin", "home/client/api", "home/mine"] {
+            std::fs::create_dir_all(dir.join(part)).unwrap();
+        }
+        let f = Self {
+            dir: dir.canonicalize().unwrap(),
+        };
+        f.program("security", "exit 44");
+        // Says whose login it runs with.
+        f.program(
+            "claude",
+            "sed -n 's/.*\"accessToken\":\"\\([^\"]*\\)\".*/ran \\1/p' \
+             \"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/.credentials.json\" 2>/dev/null || echo ran nobody; echo",
+        );
+        f.program(
+            "codex",
+            "sed -n 's/.*\"refresh_token\":\"\\([^\"]*\\)\".*/ran \\1/p' \"$CODEX_HOME/auth.json\"; echo",
+        );
+        let claude = |name: &str| {
+            json!({"claudeAiOauth":{"accessToken":name,"refreshToken":format!("r-{name}"),
+                "expiresAt":4_000_000_000_000i64}})
+            .to_string()
+        };
+        // {"exp":4000000000}
+        let jwt = "e30.eyJleHAiOjQwMDAwMDAwMDB9.sig";
+        let codex = |name: &str| {
+            json!({"tokens":{"access_token":jwt,"id_token":jwt,"refresh_token":name}}).to_string()
+        };
+        let account = |provider: &str, name: &str, credential: String| {
+            json!({"provider":provider,"name":name,"addedAt":"2026-01-01",
+                "profileType":"isolated","credential":credential})
+        };
+        let bundle = json!({"version":1,"accounts":[
+            account("claude", "client", claude("client")),
+            account("claude", "home", claude("home")),
+            account("claude", "spare", claude("spare")),
+            account("codex", "client.codex", codex("client.codex")),
+            account("codex", "home.codex", codex("home.codex")),
+        ]});
+        std::fs::write(f.dir.join("bundle.json"), bundle.to_string()).unwrap();
+        f.ok(
+            "home",
+            &["import", f.dir.join("bundle.json").to_str().unwrap()],
+        );
+        f
+    }
+
+    fn program(&self, name: &str, body: &str) {
+        let path = self.dir.join("bin").join(name);
+        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        crate::test_program::settle(&path);
+    }
+
+    fn start(&self, program: &str, shims: bool, folder: &str, args: &[&str]) -> Output {
+        let bin = self.dir.join("bin");
+        let shim_dir = self.dir.join("aas/shims");
+        let first = if shims {
+            format!("{}:", shim_dir.display())
+        } else {
+            String::new()
+        };
+        Command::new(program)
+            .args(args)
+            .current_dir(self.dir.join(folder))
+            .env_clear()
+            .env("PATH", format!("{first}{}:/usr/bin:/bin", bin.display()))
+            .env("HOME", self.dir.join("home"))
+            .env("SHELL", "/bin/zsh")
+            .env("TMPDIR", "/nowhere")
+            .env("AAS_CONFIG_DIR", self.dir.join("aas"))
+            .env("AAS_NO_KEYCHAIN", "1")
+            .env("AAS_TEST_USAGE_BASE", "http://127.0.0.1:9")
+            .env("HTTPS_PROXY", "http://127.0.0.1:9")
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
+    }
+
+    fn aas(&self, folder: &str, args: &[&str]) -> Output {
+        self.start(env!("CARGO_BIN_EXE_aas"), false, folder, args)
+    }
+
+    fn ok(&self, folder: &str, args: &[&str]) -> String {
+        let output = self.aas(folder, args);
+        assert!(output.status.success(), "{args:?}: {output:?}");
+        text(&output)
+    }
+
+    /// Fails without starting an agent.
+    fn refused(&self, folder: &str, args: &[&str]) -> String {
+        let output = self.aas(folder, args);
+        assert!(!output.status.success(), "{args:?}: {output:?}");
+        assert!(!text(&output).contains("ran "), "{args:?}: {output:?}");
+        text(&output)
+    }
+
+    /// Plain `claude` typed in a shell that has the shims.
+    fn plain(&self, program: &str, folder: &str) -> Output {
+        let shim = self.dir.join("aas/shims").join(program);
+        crate::test_program::settle(&shim);
+        self.start(shim.to_str().unwrap(), true, folder, &["hello"])
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+#[test]
+fn a_folder_runs_only_its_accounts() {
+    let f = Fixture::new();
+    f.ok("home", &["switch", "home.codex"]);
+    let said = f.ok("home/client", &["here", "client"]);
+    assert!(said.contains("~/client and everything below it"), "{said}");
+    assert!(said.contains("not limited here: codex"), "{said}");
+    for folder in ["home/client", "home/client/api"] {
+        // Usage is not available, and still no other account runs.
+        let ran = f.ok(folder, &["exec", "claude"]);
+        assert!(ran.contains("ran client"), "{ran}");
+        let why = f.refused(folder, &["exec", "home"]);
+        assert!(why.contains("aas exec home --anyway"), "{why}");
+        f.refused(folder, &["exec", "client", "--fallback", "home"]);
+        let ran = f.ok(folder, &["exec", "home", "--anyway"]);
+        assert!(ran.contains("ran home"), "{ran}");
+        let ran = f.ok(folder, &["exec", "home.codex"]);
+        assert!(ran.contains("ran home.codex"), "{ran}");
+    }
+    // Elsewhere it runs only when named.
+    f.ok("home", &["hide", "home"]);
+    let ran = f.ok("home/mine", &["exec", "claude"]);
+    assert!(ran.contains("ran spare"), "{ran}");
+    let ran = f.ok("home/mine", &["exec", "client"]);
+    assert!(ran.contains("ran client"), "{ran}");
+}
+
+#[test]
+fn an_account_is_picked_elsewhere_only_if_shared_and_never_when_it_is_the_last() {
+    let f = Fixture::new();
+    f.ok("home/client", &["here", "client", "home", "spare"]);
+    let why = f.refused("home/mine", &["exec", "claude"]);
+    assert!(why.contains("--shared"), "{why}");
+    f.ok(
+        "home/client",
+        &["here", "client", "home", "--shared", "spare"],
+    );
+    let ran = f.ok("home/mine", &["exec", "claude"]);
+    assert!(ran.contains("ran spare"), "{ran}");
+    f.ok("home/client", &["here", "--clear"]);
+    f.ok("home/client", &["exec", "home"]);
+}
+
+#[test]
+fn a_rule_survives_a_rename_and_fails_closed_after_a_removal() {
+    let f = Fixture::new();
+    f.ok("home/client", &["here", "client"]);
+    f.ok("home", &["rename", "client", "acme"]);
+    let ran = f.ok("home/client", &["exec", "claude"]);
+    assert!(ran.contains("ran client"), "{ran}");
+    f.ok("home", &["remove", "acme"]);
+    f.refused("home/client", &["exec", "claude"]);
+    std::fs::write(f.dir.join("aas/folders.json"), "{").unwrap();
+    f.refused("home/client", &["exec", "claude"]);
+    f.refused("home/client", &["exec", "home"]);
+}
+
+#[test]
+fn the_plain_command_keeps_to_the_folder() {
+    let f = Fixture::new();
+    // No account is active yet, which must not let the bare CLI run past the rule.
+    let said = f.ok("home/client", &["here", "client", "client.codex"]);
+    assert!(said.contains("export PATH="), "{said}");
+    let ran = text(&f.plain("claude", "home/client/api"));
+    assert!(ran.contains("ran client\n"), "{ran}");
+    f.ok("home", &["switch", "home"]);
+    f.ok("home", &["switch", "home.codex"]);
+    for (program, folder, whose) in [
+        ("claude", "home/client/api", "client"),
+        ("codex", "home/client/api", "client.codex"),
+        ("claude", "home/mine", "home"),
+        ("codex", "home/mine", "home.codex"),
+    ] {
+        let ran = text(&f.plain(program, folder));
+        assert!(ran.contains(&format!("ran {whose}\n")), "{program}: {ran}");
+    }
+    // The default account, once it is kept for a folder, is not used outside it either.
+    f.ok("home", &["switch", "client"]);
+    let ran = text(&f.plain("claude", "home/mine"));
+    assert!(!ran.contains("ran client") && ran.contains("ran "), "{ran}");
+}
+
+#[test]
+fn candidates_and_the_list_say_what_a_folder_keeps() {
+    let f = Fixture::new();
+    f.ok("home/client", &["here", "claude/client"]);
+    let inside = f.ok("home/client", &["candidates", "--provider", "claude"]);
+    assert_eq!(inside.matches("not_for_this_folder").count(), 2, "{inside}");
+    let outside = f.ok("home/mine", &["candidates", "--provider", "claude"]);
+    assert_eq!(
+        outside.matches("kept_for_another_folder").count(),
+        1,
+        "{outside}"
+    );
+    let list = f.ok("home/mine", &["list", "claude"]);
+    assert!(list.contains("for ~/client"), "{list}");
+    let why = f.refused("home/mine", &["here", "clent"]);
+    assert!(why.contains("aas here client"), "{why}");
+}

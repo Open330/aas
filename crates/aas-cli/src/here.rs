@@ -1,0 +1,662 @@
+//! `aas here`: which accounts a folder may use.
+//!
+//! The rule is kept with aas on this computer, never in the folder. It holds for the folder and
+//! everything below it, for each provider on its own: the nearest folder that names an account of
+//! the provider decides. An account given to a folder is not picked anywhere else, unless shared.
+
+use crate::ui;
+use aas_core::model::AccountRecord;
+use aas_core::naming::{normalize_provider, shell_arg};
+use aas_core::platform::{config_dir, home_dir};
+use aas_core::store::AccountStore;
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Entry {
+    provider: String,
+    name: String,
+    /// Also picked outside the folder.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    shared: bool,
+}
+
+impl Entry {
+    fn is(&self, provider: &str, name: &str) -> bool {
+        self.provider.eq_ignore_ascii_case(provider) && self.name == name
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Folder {
+    path: PathBuf,
+    accounts: Vec<Entry>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Rules {
+    version: u32,
+    folders: Vec<Folder>,
+}
+
+fn rules_path() -> PathBuf {
+    config_dir().join("folders.json")
+}
+
+impl Rules {
+    /// Fails on a file it cannot read: running without the rules could use the wrong account.
+    fn load() -> anyhow::Result<Self> {
+        let path = rules_path();
+        let text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(Self {
+                    version: 1,
+                    folders: Vec::new(),
+                })
+            }
+            Err(error) => anyhow::bail!("cannot read the folder rules {}: {error}", path.display()),
+        };
+        let rules: Self = serde_json::from_str(&text).map_err(|error| {
+            anyhow::anyhow!("cannot read the folder rules {}: {error}", path.display())
+        })?;
+        anyhow::ensure!(
+            rules.version == 1,
+            "the folder rules {} are of a newer aas",
+            path.display()
+        );
+        Ok(rules)
+    }
+
+    fn change<T>(change: impl FnOnce(&mut Self) -> T) -> anyhow::Result<T> {
+        let _lock = aas_core::keyed_lock::acquire("folder-rules", "all")?;
+        let mut rules = Self::load()?;
+        let result = change(&mut rules);
+        rules.folders.retain(|folder| !folder.accounts.is_empty());
+        rules.folders.sort_by(|a, b| a.path.cmp(&b.path));
+        let text = serde_json::to_string_pretty(&rules)?;
+        aas_core::secure_store::write_restricted_file(&rules_path(), &text)?;
+        Ok(result)
+    }
+
+    /// The nearest folder at or above `dir` that names an account of `provider`.
+    fn nearest(&self, dir: &Path, provider: &str) -> Option<&Folder> {
+        dir.ancestors().find_map(|above| {
+            self.folders.iter().find(|folder| {
+                same_folder(&folder.path, above)
+                    && folder
+                        .accounts
+                        .iter()
+                        .any(|entry| entry.provider.eq_ignore_ascii_case(provider))
+            })
+        })
+    }
+
+    /// The folders that keep the account to themselves; none if `dir` is in one that names it.
+    fn kept_for(&self, dir: Option<&Path>, provider: &str, name: &str) -> Vec<&Folder> {
+        let naming: Vec<_> = self
+            .folders
+            .iter()
+            .filter(|folder| folder.accounts.iter().any(|e| e.is(provider, name)))
+            .collect();
+        let inside = dir.is_some_and(|dir| {
+            dir.ancestors()
+                .any(|above| naming.iter().any(|folder| same_folder(&folder.path, above)))
+        });
+        let keeps = |folder: &&Folder| {
+            let mut entries = folder.accounts.iter();
+            entries.any(|entry| entry.is(provider, name) && !entry.shared)
+        };
+        if inside {
+            return Vec::new();
+        }
+        naming.into_iter().filter(keeps).collect()
+    }
+}
+
+/// By name, or else by what is on the disk: a file system may take a name in more than one spelling.
+fn same_folder(a: &Path, b: &Path) -> bool {
+    if a == b {
+        return true;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let id = |path: &Path| std::fs::metadata(path).map(|m| (m.dev(), m.ino())).ok();
+        a.file_name().map(|n| n.to_ascii_lowercase())
+            == b.file_name().map(|n| n.to_ascii_lowercase())
+            && id(a).is_some()
+            && id(a) == id(b)
+    }
+    #[cfg(not(unix))]
+    {
+        false
+    }
+}
+
+fn current_folder() -> std::io::Result<PathBuf> {
+    std::env::current_dir()?.canonicalize()
+}
+
+/// `path` as a person writes it.
+fn shown(path: &Path) -> String {
+    let home = home_dir();
+    let home = home.canonicalize().unwrap_or(home);
+    match path.strip_prefix(&home) {
+        Ok(rest) if rest.as_os_str().is_empty() => "~".into(),
+        Ok(rest) => format!("~{}{}", std::path::MAIN_SEPARATOR, rest.display()),
+        Err(_) => {
+            let text = path.display().to_string();
+            text.strip_prefix(r"\\?\").unwrap_or(&text).to_string()
+        }
+    }
+}
+
+/// What the rules say about one provider's accounts in the current folder.
+#[derive(Debug, Default)]
+pub struct Place {
+    /// The folder and the accounts it may use, if it is limited.
+    only: Option<(String, Vec<String>)>,
+    /// Accounts that other folders keep for themselves, and those folders.
+    kept: Vec<(String, String)>,
+}
+
+impl Place {
+    pub fn now(store: &AccountStore, provider: &str) -> anyhow::Result<Self> {
+        let rules = Rules::load()?;
+        if rules.folders.is_empty() {
+            return Ok(Self::default());
+        }
+        let dir = current_folder().ok();
+        let only = dir
+            .as_deref()
+            .and_then(|dir| rules.nearest(dir, provider))
+            .map(|folder| {
+                let names = folder
+                    .accounts
+                    .iter()
+                    .filter(|entry| entry.provider.eq_ignore_ascii_case(provider))
+                    .map(|entry| entry.name.clone());
+                (shown(&folder.path), names.collect())
+            });
+        let mut kept = Vec::new();
+        for account in store.list(Some(provider))? {
+            let folders = rules.kept_for(dir.as_deref(), provider, &account.name);
+            if !folders.is_empty() {
+                let folders: Vec<_> = folders.iter().map(|folder| shown(&folder.path)).collect();
+                kept.push((account.name, folders.join(" and ")));
+            }
+        }
+        Ok(Self { only, kept })
+    }
+
+    pub fn is_limited(&self) -> bool {
+        self.only.is_some()
+    }
+
+    /// Whether the folder names this account, which also makes a hidden one usable in it.
+    pub fn names(&self, name: &str) -> bool {
+        self.only
+            .as_ref()
+            .is_some_and(|(_, names)| names.iter().any(|n| n == name))
+    }
+
+    /// Why an automatic pick here must leave the account out, as `aas candidates` says it.
+    pub fn leaves_out(&self, name: &str) -> Option<&'static str> {
+        if self.is_limited() {
+            (!self.names(name)).then_some("not_for_this_folder")
+        } else {
+            let mut kept = self.kept.iter();
+            kept.any(|(kept, _)| kept == name)
+                .then_some("kept_for_another_folder")
+        }
+    }
+
+    pub fn leaves_out_any(&self) -> bool {
+        self.is_limited() || !self.kept.is_empty()
+    }
+
+    /// `~/work (client, client.codex)`, for a message.
+    fn described(&self) -> String {
+        match &self.only {
+            Some((folder, names)) => format!("{folder} ({})", names.join(", ")),
+            None => String::new(),
+        }
+    }
+
+    pub fn folder(&self) -> Option<&str> {
+        self.only.as_ref().map(|(folder, _)| folder.as_str())
+    }
+
+    /// Refuse an account that was named but is not one of the folder's.
+    pub fn check(&self, provider: &str, name: &str) -> anyhow::Result<()> {
+        if !self.is_limited() || self.names(name) {
+            return Ok(());
+        }
+        anyhow::bail!(
+            "{provider}/{name} is not one of the {provider} accounts for {}. Nothing was started.\n  \
+             Run it here once:   aas exec {} --anyway\n  \
+             See or change it:   aas here",
+            self.described(),
+            shell_arg(name)
+        )
+    }
+
+    /// Say it where refusing would not help: the account is used by hand from there on.
+    pub fn warn(&self, provider: &str, name: &str) {
+        if self.is_limited() && !self.names(name) {
+            ui::warn(format!(
+                "{provider}/{name} is not one of the {provider} accounts for {}",
+                self.described()
+            ));
+        }
+    }
+
+    /// Nothing here may be picked.
+    pub fn none_left(&self, provider: &str) -> anyhow::Error {
+        if self.is_limited() {
+            return anyhow::anyhow!(
+                "None of the {provider} accounts for {} can run. Nothing was started on another one.\n  \
+                 See what they are:  aas list {provider}\n  \
+                 Use others here:    aas here <account>",
+                self.described()
+            );
+        }
+        let kept: Vec<_> = self
+            .kept
+            .iter()
+            .map(|(name, folder)| format!("{name} for {folder}"))
+            .collect();
+        anyhow::anyhow!(
+            "Every {provider} account is kept for a folder: {}. Nothing was started.\n  \
+             Run one here once:  aas exec <account>\n  \
+             Use it everywhere:  in its folder, aas here --shared <account>",
+            kept.join(", ")
+        )
+    }
+}
+
+/// The folders that keep an account for themselves, for `aas list`.
+pub fn kept_folders(provider: &str, name: &str) -> Option<String> {
+    let rules = Rules::load().ok()?;
+    let folders = rules.kept_for(None, provider, name);
+    let shown: Vec<_> = folders.iter().map(|folder| shown(&folder.path)).collect();
+    (!shown.is_empty()).then(|| shown.join(" and "))
+}
+
+/// Follow a rename, so that the folder does not lose its account.
+pub fn renamed(provider: &str, from: &str, to: &str) -> anyhow::Result<()> {
+    if !Rules::load()?
+        .folders
+        .iter()
+        .any(|folder| folder.accounts.iter().any(|e| e.is(provider, from)))
+    {
+        return Ok(());
+    }
+    Rules::change(|rules| {
+        let entries = rules.folders.iter_mut().flat_map(|f| f.accounts.iter_mut());
+        for entry in entries.filter(|entry| entry.is(provider, from)) {
+            entry.name = to.to_string();
+        }
+    })
+}
+
+/// The accounts named by `words`: `client`, `claude/client` or `claude client`.
+fn accounts(
+    store: &AccountStore,
+    words: &[String],
+    command: &str,
+) -> anyhow::Result<Vec<AccountRecord>> {
+    let mut found = Vec::new();
+    let mut provider: Option<String> = None;
+    for word in words {
+        if store.get_by_name(word)?.is_none() {
+            if let Some(named) = normalize_provider(word) {
+                anyhow::ensure!(
+                    provider.is_none(),
+                    "Name an account after {}: aas here <account>",
+                    provider.unwrap_or_default()
+                );
+                provider = Some(named);
+                continue;
+            }
+        }
+        let (prefix, name) = match word.split_once('/') {
+            Some((prefix, name)) if normalize_provider(prefix).is_some() => {
+                (normalize_provider(prefix), name)
+            }
+            _ => (None, word.as_str()),
+        };
+        let wanted = provider.take().or(prefix);
+        let account = store
+            .get_by_name(name)?
+            .filter(|account| wanted.as_ref().is_none_or(|w| *w == account.provider));
+        match account {
+            Some(account) => found.push(account),
+            None => {
+                return Err(crate::names::not_found(
+                    store,
+                    command,
+                    wanted.as_deref(),
+                    name,
+                ))
+            }
+        }
+    }
+    if let Some(provider) = provider {
+        anyhow::bail!("Name the {provider} account too. See them with: aas list {provider}");
+    }
+    Ok(found)
+}
+
+/// One line for each provider that the folder limits, and for those it does not.
+fn print_rule(store: &AccountStore, rules: &Rules, dir: &Path) -> anyhow::Result<Vec<String>> {
+    let mut stored: Vec<String> = Vec::new();
+    for account in store.list(None)? {
+        if !stored.contains(&account.provider) {
+            stored.push(account.provider);
+        }
+    }
+    let mut limited = Vec::new();
+    let mut lines = Vec::new();
+    let mut open = Vec::new();
+    for provider in aas_providers::all_providers()
+        .iter()
+        .map(|p| p.id().to_string())
+    {
+        let Some(folder) = rules.nearest(dir, &provider) else {
+            if stored.contains(&provider) {
+                open.push(provider);
+            }
+            continue;
+        };
+        for entry in &folder.accounts {
+            if entry.provider != provider {
+                continue;
+            }
+            let mut note = if store.get(&provider, &entry.name)?.is_none() {
+                "no longer stored".to_string()
+            } else if entry.shared {
+                "also picked in other folders".to_string()
+            } else {
+                "picked only here".to_string()
+            };
+            if folder.path != dir {
+                note.push_str(&format!(" (set for {})", shown(&folder.path)));
+            }
+            lines.push((provider.clone(), entry.name.clone(), note));
+        }
+        limited.push(provider);
+    }
+    let width = |of: fn(&(String, String, String)) -> &str| {
+        lines
+            .iter()
+            .map(|l| of(l).chars().count())
+            .max()
+            .unwrap_or(0)
+    };
+    let (a, b) = (width(|l| &l.0), width(|l| &l.1));
+    for (provider, name, note) in &lines {
+        println!("  {provider:a$}  {name:b$}  {}", ui::dim(note));
+    }
+    if !open.is_empty() {
+        println!(
+            "  {}",
+            ui::dim(&format!("not limited here: {}", open.join(", ")))
+        );
+    }
+    Ok(limited)
+}
+
+/// Whether the bare CLIs keep to the rule, and what is missing if not.
+fn print_bare(limited: &[String]) {
+    let bins: Vec<&str> = limited
+        .iter()
+        .filter(|provider| crate::shim::SHIMMABLE.contains(&provider.as_str()))
+        .filter_map(|provider| crate::exec::agent_bin(provider))
+        .collect();
+    let (follow, miss): (Vec<&str>, Vec<&str>) =
+        bins.iter().partition(|bin| crate::shim::follows(bin));
+    let quoted = |bins: &[&str]| {
+        let bins: Vec<_> = bins.iter().map(|bin| format!("`{bin}`")).collect();
+        bins.join(" and ")
+    };
+    if !follow.is_empty() {
+        ui::success(format!("plain {} keeps to this as well", quoted(&follow)));
+    }
+    if miss.is_empty() {
+        return;
+    }
+    ui::warn(format!(
+        "plain {} does not keep to this yet, only `aas exec {}` does",
+        quoted(&miss),
+        miss[0]
+    ));
+    let there = miss
+        .iter()
+        .all(|bin| crate::shim::shim_dir().join(bin).is_file());
+    if cfg!(windows) || !there {
+        return;
+    }
+    let (file, line) = crate::shim::path_line();
+    ui::hint(format!(
+        "add this as the last line of {file}, then open a new terminal:"
+    ));
+    println!("  {line}");
+}
+
+pub fn run(
+    store: &AccountStore,
+    words: &[String],
+    shared: &[String],
+    clear: bool,
+    list: bool,
+) -> anyhow::Result<()> {
+    if list {
+        let rules = Rules::load()?;
+        if rules.folders.is_empty() {
+            println!("No folder has accounts of its own.");
+            ui::hint("in a project folder:  aas here <account>...");
+        }
+        for folder in &rules.folders {
+            let names: Vec<_> = folder
+                .accounts
+                .iter()
+                .map(|e| {
+                    let shared = if e.shared { " (shared)" } else { "" };
+                    format!("{}/{}{shared}", e.provider, e.name)
+                })
+                .collect();
+            println!(
+                "{}  {}",
+                ui::heading(&shown(&folder.path)),
+                names.join(", ")
+            );
+        }
+        return Ok(());
+    }
+    let dir = current_folder()?;
+    if clear {
+        let gone = Rules::change(|rules| {
+            let before = rules.folders.len();
+            rules
+                .folders
+                .retain(|folder| !same_folder(&folder.path, &dir));
+            before != rules.folders.len()
+        })?;
+        if gone {
+            ui::success(format!(
+                "{} has no accounts of its own any more",
+                shown(&dir)
+            ));
+        } else {
+            ui::success(format!("{} had no accounts of its own", shown(&dir)));
+        }
+        let rules = Rules::load()?;
+        if aas_providers::all_providers()
+            .iter()
+            .any(|provider| rules.nearest(&dir, provider.id()).is_some())
+        {
+            println!("Set for a folder above it, and so still in force:");
+            print_rule(store, &rules, &dir)?;
+        }
+        return Ok(());
+    }
+    let own = accounts(store, words, "aas here")?;
+    let shared = accounts(store, shared, "aas here --shared")?;
+    if own.is_empty() && shared.is_empty() {
+        let rules = Rules::load()?;
+        let any = aas_providers::all_providers()
+            .iter()
+            .any(|provider| rules.nearest(&dir, provider.id()).is_some());
+        if !any {
+            println!("{}: any account may be used here.", shown(&dir));
+            ui::hint("keep it to some:         aas here <account>...");
+            ui::hint("one used elsewhere too:  aas here --shared <account>");
+            return Ok(());
+        }
+        println!("{} uses only:", shown(&dir));
+        let limited = print_rule(store, &rules, &dir)?;
+        print_bare(&limited);
+        ui::hint("change: aas here <account>...   remove: aas here --clear   all folders: aas here --list");
+        return Ok(());
+    }
+
+    let mut entries: Vec<Entry> = Vec::new();
+    for (account, shared) in shared
+        .into_iter()
+        .map(|account| (account, true))
+        .chain(own.into_iter().map(|account| (account, false)))
+    {
+        if !entries
+            .iter()
+            .any(|e| e.is(&account.provider, &account.name))
+        {
+            entries.push(Entry {
+                provider: account.provider,
+                name: account.name,
+                shared,
+            });
+        }
+    }
+    let rules = Rules::change(|rules| {
+        let at = rules
+            .folders
+            .iter()
+            .position(|f| same_folder(&f.path, &dir));
+        let at = at.unwrap_or_else(|| {
+            rules.folders.push(Folder {
+                path: dir.clone(),
+                accounts: Vec::new(),
+            });
+            rules.folders.len() - 1
+        });
+        // What is not mentioned stays: naming a Codex account does not free the Claude ones.
+        let accounts = &mut rules.folders[at].accounts;
+        accounts.retain(|old| !entries.iter().any(|new| new.provider == old.provider));
+        accounts.extend(entries.iter().cloned());
+        rules.clone()
+    })?;
+    ui::success(format!(
+        "{} and everything below it uses only:",
+        shown(&dir)
+    ));
+    let limited = print_rule(store, &rules, &dir)?;
+    for provider in &limited {
+        crate::shim::ensure(provider);
+    }
+    print_bare(&limited);
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(provider: &str, name: &str, shared: bool) -> Entry {
+        Entry {
+            provider: provider.into(),
+            name: name.into(),
+            shared,
+        }
+    }
+
+    fn rules() -> Rules {
+        Rules {
+            version: 1,
+            folders: vec![
+                Folder {
+                    path: "/w/client".into(),
+                    accounts: vec![
+                        entry("claude", "client", false),
+                        entry("codex", "me.codex", true),
+                    ],
+                },
+                Folder {
+                    path: "/w/client/demo".into(),
+                    accounts: vec![entry("claude", "demo", false)],
+                },
+            ],
+        }
+    }
+
+    #[test]
+    fn the_nearest_folder_that_names_the_provider_decides() {
+        let rules = rules();
+        let at = |dir: &str, provider: &str| {
+            rules
+                .nearest(Path::new(dir), provider)
+                .map(|f| f.path.display().to_string())
+        };
+        assert_eq!(at("/w/client", "claude").as_deref(), Some("/w/client"));
+        assert_eq!(
+            at("/w/client/api/src", "claude").as_deref(),
+            Some("/w/client")
+        );
+        assert_eq!(
+            at("/w/client/demo/a", "claude").as_deref(),
+            Some("/w/client/demo")
+        );
+        // The inner folder says nothing about Codex, so the outer one still holds.
+        assert_eq!(
+            at("/w/client/demo/a", "codex").as_deref(),
+            Some("/w/client")
+        );
+        assert_eq!(at("/w/client-two", "claude"), None);
+        assert_eq!(at("/w", "claude"), None);
+        assert_eq!(at("/w/client", "grok"), None);
+    }
+
+    #[test]
+    fn an_account_is_kept_for_its_folder_unless_shared() {
+        let rules = rules();
+        let kept = |dir: &str, provider: &str, name: &str| {
+            !rules
+                .kept_for(Some(Path::new(dir)), provider, name)
+                .is_empty()
+        };
+        assert!(kept("/home", "claude", "client"));
+        assert!(!kept("/w/client/api", "claude", "client"));
+        assert!(!kept("/home", "codex", "me.codex"));
+        assert!(!kept("/home", "claude", "other"));
+    }
+
+    #[test]
+    fn a_place_leaves_out_what_is_not_its_own() {
+        let limited = Place {
+            only: Some(("~/w".into(), vec!["client".into()])),
+            kept: vec![],
+        };
+        assert_eq!(limited.leaves_out("client"), None);
+        assert_eq!(limited.leaves_out("home"), Some("not_for_this_folder"));
+        assert!(limited.check("claude", "client").is_ok());
+        assert!(limited.check("claude", "home").is_err());
+        let open = Place {
+            only: None,
+            kept: vec![("client".into(), "~/w".into())],
+        };
+        assert_eq!(open.leaves_out("client"), Some("kept_for_another_folder"));
+        assert_eq!(open.leaves_out("home"), None);
+        assert!(open.check("claude", "client").is_ok(), "named by hand");
+    }
+}

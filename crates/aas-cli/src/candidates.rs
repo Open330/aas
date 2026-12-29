@@ -5,12 +5,16 @@ use aas_providers::UsageCacheMode;
 fn assessment(
     usage: &Usage,
     hidden: bool,
+    left_out: Option<&'static str>,
     excluded: bool,
     cooldown: Option<i64>,
     now_ms: i64,
 ) -> (bool, &'static str) {
     if hidden {
         return (false, "hidden");
+    }
+    if let Some(reason) = left_out {
+        return (false, reason);
     }
     if excluded {
         return (false, "excluded");
@@ -99,7 +103,18 @@ pub async fn rank(
     provider: Option<&str>,
     exclude: &[String],
     mode: UsageCacheMode,
+    everywhere: bool,
 ) -> anyhow::Result<Vec<Candidate>> {
+    // What `aas here` says about the current folder, for each provider.
+    let mut places = std::collections::HashMap::new();
+    if !everywhere {
+        for account in store.list(provider)? {
+            let key = account.provider.to_lowercase();
+            if let std::collections::hash_map::Entry::Vacant(entry) = places.entry(key) {
+                entry.insert(crate::here::Place::now(store, &account.provider)?);
+            }
+        }
+    }
     let items =
         aas_providers::snapshot_sorted_with_cache(store, provider, AccountSort::Name, mode).await?;
     crate::background::refresh_stale(&items);
@@ -116,10 +131,13 @@ pub async fn rank(
         .map(|item| {
             let id = format!("{}/{}", item.provider, item.name);
             let cooldown = aas_core::backoff::rate_limited_until(&id);
-            let is_hidden = hidden.contains(&(item.provider.to_lowercase(), item.name.clone()));
+            let place = places.get(&item.provider.to_lowercase());
+            let is_hidden = hidden.contains(&(item.provider.to_lowercase(), item.name.clone()))
+                && !place.is_some_and(|place| place.names(&item.name));
             let (eligible, reason) = assessment(
                 &item.usage,
                 is_hidden,
+                place.and_then(|place| place.leaves_out(&item.name)),
                 exclude.contains(&item.name),
                 cooldown,
                 now,
@@ -172,7 +190,7 @@ pub async fn run(
     } else {
         UsageCacheMode::PreferCache
     };
-    let ranked = rank(store, provider.as_deref(), exclude, mode).await?;
+    let ranked = rank(store, provider.as_deref(), exclude, mode, false).await?;
     if !json {
         // Aligned for a person; one tab between the fields for a program.
         let terminal = std::io::IsTerminal::is_terminal(&std::io::stdout());
@@ -249,60 +267,64 @@ mod tests {
     fn unknown_errors_and_cooldowns_never_become_available() {
         let mut usage = Usage::default();
         assert_eq!(
-            assessment(&usage, false, false, None, NOW),
+            assessment(&usage, false, None, false, None, NOW),
             (false, "usage_unknown")
         );
         usage.meters.push(Meter::new("5h", 20.0, None));
         assert_eq!(
-            assessment(&usage, false, false, None, NOW),
+            assessment(&usage, false, None, false, None, NOW),
             (true, "quota_available")
         );
         assert_eq!(
-            assessment(&usage, false, true, None, NOW),
+            assessment(&usage, false, None, true, None, NOW),
             (false, "excluded")
         );
         assert_eq!(
-            assessment(&usage, true, false, None, NOW),
+            assessment(&usage, false, Some("not_for_this_folder"), false, None, NOW),
+            (false, "not_for_this_folder")
+        );
+        assert_eq!(
+            assessment(&usage, true, None, false, None, NOW),
             (false, "hidden")
         );
         assert_eq!(
-            assessment(&usage, false, false, Some(123), NOW),
+            assessment(&usage, false, None, false, Some(123), NOW),
             (false, "usage_rate_limited")
         );
         usage.error = Some("stale fallback after failed fetch".into());
         assert_eq!(
-            assessment(&usage, false, false, None, NOW),
+            assessment(&usage, false, None, false, None, NOW),
             (false, "usage_error")
         );
         usage.error = None;
         usage.meters.push(Meter::new("7d", 100.0, None));
         assert_eq!(
-            assessment(&usage, false, false, None, NOW),
+            assessment(&usage, false, None, false, None, NOW),
             (false, "quota_exhausted")
         );
         // A snapshot taken before the window reset does not exhaust the current window.
         usage.meters[1].reset_ms = Some(NOW - 60_000);
         assert_eq!(
-            assessment(&usage, false, false, None, NOW),
+            assessment(&usage, false, None, false, None, NOW),
             (true, "quota_available")
         );
         usage.meters[1].reset_ms = Some(NOW + 60_000);
         assert_eq!(
-            assessment(&usage, false, false, None, NOW),
+            assessment(&usage, false, None, false, None, NOW),
             (false, "quota_exhausted")
         );
         // An error alongside an already-reset snapshot is still an error, never fresh quota.
         usage.meters[1].reset_ms = Some(NOW - 60_000);
         usage.error = Some("network error".into());
         assert_eq!(
-            assessment(&usage, false, false, None, NOW),
+            assessment(&usage, false, None, false, None, NOW),
             (false, "usage_error")
         );
         usage.error = None;
         usage.meters[1].reset_ms = Some(NOW + 60_000);
         usage.meters[1].used_pct = f64::NAN;
         assert_eq!(
-            assessment(&usage, false, false, None, NOW),
+            assessment(&usage, false, None, false, None, NOW),
             (false, "usage_unknown")
         );
     }

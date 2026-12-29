@@ -566,7 +566,17 @@ async fn resolve_exec_target(
     name: &str,
     rest: &[String],
 ) -> anyhow::Result<(aas_core::AccountRecord, Vec<String>)> {
+    let (anyway, rest) = take_anyway(rest);
+    let rest = rest.as_slice();
     if let Some(account) = store.get_by_name(name)? {
+        let place = place_of(store, &account.provider, anyway)?;
+        // The shim names the active account, which nobody chose for this folder.
+        let bare = std::env::var_os(SHIM_GUARD_ENV).is_some();
+        if bare && (place.is_limited() || place.leaves_out(&account.name).is_some()) {
+            let picked = pick_in_place(store, &account.provider, &[], &place, anyway).await?;
+            return Ok((picked.unwrap_or(account), rest.to_vec()));
+        }
+        place.check(&account.provider, &account.name)?;
         return Ok((account, rest.to_vec()));
     }
     let Some(provider) = normalize_provider(name) else {
@@ -588,21 +598,97 @@ async fn resolve_exec_target(
         let fallback = parse_exec_args(&rest, false, None)
             .map(|args| args.fallback)
             .unwrap_or_default();
-        if let Some(account) = auto_pick(store, &provider, &fallback).await? {
+        let place = place_of(store, &provider, anyway)?;
+        if let Some(account) = pick_in_place(store, &provider, &fallback, &place, anyway).await? {
             return Ok((account, rest));
         }
         // Ranking gave no answer and there is no active account to fall back on (an interactive
         // login does not make one): run an account rather than refuse.
         if store.get_active(&provider)?.is_none() {
             let mut accounts = store.list(Some(&provider))?;
-            accounts.retain(|account| !account.hidden && !fallback.contains(&account.name));
+            accounts.retain(|account| {
+                !account.hidden
+                    && !fallback.contains(&account.name)
+                    && place.leaves_out(&account.name).is_none()
+            });
             if let Some(account) = accounts.into_iter().next() {
                 eprintln!("aas: no active {provider} account; using {}.", account.name);
                 return Ok((account, rest));
             }
         }
     }
-    Ok((resolve_target(store, name)?, rest))
+    let account = resolve_target(store, name)?;
+    place_of(store, &provider, anyway)?.check(&account.provider, &account.name)?;
+    Ok((account, rest))
+}
+
+/// What `aas here` says about the current folder; nothing with `--anyway`.
+fn place_of(
+    store: &AccountStore,
+    provider: &str,
+    anyway: bool,
+) -> anyhow::Result<crate::here::Place> {
+    if anyway {
+        return Ok(crate::here::Place::default());
+    }
+    crate::here::Place::now(store, provider)
+}
+
+/// Take `--anyway` out of what precedes `--`.
+fn take_anyway(rest: &[String]) -> (bool, Vec<String>) {
+    let end = rest
+        .iter()
+        .position(|arg| arg == "--")
+        .unwrap_or(rest.len());
+    let own = rest[..end].iter().filter(|arg| *arg != "--anyway");
+    let left: Vec<String> = own.chain(&rest[end..]).cloned().collect();
+    (left.len() != rest.len(), left)
+}
+
+/// The account to run in this place when none was named; never one that the place leaves out.
+/// `None` if ranking gave no answer and nothing speaks against the active account.
+async fn pick_in_place(
+    store: &AccountStore,
+    provider: &str,
+    exclude: &[String],
+    place: &crate::here::Place,
+    anyway: bool,
+) -> anyhow::Result<Option<aas_core::AccountRecord>> {
+    if let Some(account) = auto_pick(store, provider, exclude, place, anyway).await? {
+        return Ok(Some(account));
+    }
+    let active = store.get_active(provider)?;
+    let left_out = |name: &str| place.leaves_out(name).is_some();
+    let mut accounts = store.list(Some(provider))?;
+    let free = match &active {
+        Some(active) => !left_out(active),
+        None => accounts.is_empty() || accounts.iter().any(|a| !left_out(&a.name)),
+    };
+    if !place.is_limited() && free {
+        return Ok(None);
+    }
+    accounts.retain(|account| {
+        !left_out(&account.name)
+            && !exclude.contains(&account.name)
+            && (!account.hidden || place.names(&account.name))
+    });
+    accounts.sort_by_key(|account| Some(&account.name) != active.as_ref());
+    for account in accounts {
+        if can_run(store, &account).await {
+            eprintln!("aas: → {provider}/{}", account.name);
+            return Ok(Some(account));
+        }
+    }
+    Err(place.none_left(provider))
+}
+
+/// Not a system profile whose stored login may be out of date.
+async fn can_run(store: &AccountStore, account: &aas_core::AccountRecord) -> bool {
+    account.profile_type != Some(ProfileType::System)
+        || !matches!(
+            system_run(store, &account.provider, &account.name).await,
+            SystemRun::Refused(_)
+        )
 }
 
 /// Stop `aas exec <provider> <word>` when the word may be the account that was asked for.
@@ -639,14 +725,27 @@ async fn auto_pick(
     store: &AccountStore,
     provider: &str,
     exclude: &[String],
+    place: &crate::here::Place,
+    everywhere: bool,
 ) -> anyhow::Result<Option<aas_core::AccountRecord>> {
     let mut accounts = store.list(Some(provider))?;
     // A hidden account runs only when named, never as an automatic pick.
-    accounts.retain(|account| !account.hidden && !exclude.contains(&account.name));
-    if accounts.len() <= 1 || get_adapter(provider).is_none() {
+    accounts.retain(|account| {
+        (!account.hidden || place.names(&account.name))
+            && !exclude.contains(&account.name)
+            && place.leaves_out(&account.name).is_none()
+    });
+    // In a folder of its own even the only account is announced: the line says whose it is.
+    let slow = get_adapter(provider).is_some_and(|adapter| adapter.slow_usage());
+    let announced = place.is_limited() && !accounts.is_empty() && !slow;
+    if (accounts.len() <= 1 && !announced) || get_adapter(provider).is_none() {
         return Ok(accounts.into_iter().next());
     }
-    let slow = get_adapter(provider).is_some_and(|adapter| adapter.slow_usage());
+    let instead = if place.leaves_out_any() {
+        "one that may be used here"
+    } else {
+        "the active one"
+    };
     let ranked = match tokio::time::timeout(
         if slow {
             SLOW_PICK_TIMEOUT
@@ -658,17 +757,18 @@ async fn auto_pick(
             Some(provider),
             exclude,
             aas_providers::UsageCacheMode::PreferCache,
+            everywhere,
         ),
     )
     .await
     {
         Ok(Ok(ranked)) => ranked,
         Ok(Err(error)) => {
-            eprintln!("aas: could not rank {provider} accounts ({error}); using the active one.");
+            eprintln!("aas: could not rank {provider} accounts ({error}); using {instead}.");
             return Ok(None);
         }
         Err(_) => {
-            eprintln!("aas: {provider} usage timed out; using the active account.");
+            eprintln!("aas: {provider} usage timed out; using {instead}.");
             return Ok(None);
         }
     };
@@ -678,22 +778,24 @@ async fn auto_pick(
             continue;
         };
         // Hidden while the accounts were being ranked.
-        if account.hidden {
+        if account.hidden && !place.names(&account.name) {
             continue;
         }
-        // One whose stored login may be out of date does not run.
-        if account.profile_type == Some(ProfileType::System)
-            && matches!(
-                system_run(store, &account.provider, &account.name).await,
-                SystemRun::Refused(_)
-            )
-        {
+        if !can_run(store, &account).await {
             continue;
         }
-        eprintln!("aas: → {}", pick_summary(candidate, eligible));
+        let of = place.folder().map(|folder| format!(", for {folder}"));
+        let summary = pick_summary(candidate, eligible);
+        eprintln!("aas: → {summary}{}", of.unwrap_or_default());
         return Ok(Some(account));
     }
-    eprintln!("aas: no {provider} account has usable quota; using the active account.");
+    match place.folder() {
+        Some(folder) => eprintln!(
+            "aas: no {provider} account for {folder} is known to have quota left. No other is used \
+             here; to run one once: aas exec <account> --anyway"
+        ),
+        None => eprintln!("aas: no {provider} account has usable quota; using {instead}."),
+    }
     Ok(None)
 }
 
@@ -736,6 +838,7 @@ fn pick_summary(candidate: &crate::candidates::Candidate, eligible: usize) -> St
 }
 
 pub async fn cmd_exec(store: &AccountStore, name: &str, rest: &[String]) -> anyhow::Result<()> {
+    let anyway = take_anyway(rest).0;
     let (acct, rest) = resolve_exec_target(store, name, rest).await?;
     let rest = rest.as_slice();
     let profile_provider = acct.provider.clone();
@@ -781,6 +884,8 @@ pub async fn cmd_exec(store: &AccountStore, name: &str, rest: &[String]) -> anyh
                 "Fallback accounts must use the same provider and endpoint as the primary"
             );
         }
+        place_of(store, &candidate.provider, anyway)?
+            .check(&candidate.provider, &candidate.name)?;
         if !seen.insert(candidate.name.clone()) {
             anyhow::bail!("Duplicate fallback account: {name}");
         }
@@ -1076,6 +1181,7 @@ pub async fn cmd_proxy(store: &AccountStore, name: &str, frontend: &str) -> anyh
     }
     let acct = resolve_target(store, name)?;
     let backend_provider = acct.provider.clone();
+    crate::here::Place::now(store, &backend_provider)?.warn(&backend_provider, &acct.name);
     let frontend_norm = normalize_provider(frontend).unwrap_or_else(|| frontend.to_lowercase());
     if !matches!(frontend_norm.as_str(), "claude" | "codex" | "grok" | "pi") {
         anyhow::bail!("Frontend must be one of claude, codex, grok, pi (got {frontend}).");
