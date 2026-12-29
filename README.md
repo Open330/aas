@@ -102,7 +102,8 @@ Then, for each piece of work:
 | You want | Command |
 |---|---|
 | One session on another account | `aas exec work` |
-| One session on the account with most quota for the time left | `aas exec claude` |
+| One session on the account with most quota for the time left (see below for private and company accounts) | `aas exec claude` |
+| That one also from another email domain, from now on | `aas owner --together` |
 | Another default for plain `claude` | `aas switch work` |
 | This project only on a client's account | `aas here client --setup` |
 | Your options passed on | `aas exec work -- --model opus` |

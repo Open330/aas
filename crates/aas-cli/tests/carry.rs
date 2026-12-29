@@ -265,6 +265,24 @@ fn without_a_terminal_the_command_is_printed_and_works() {
     let words: Vec<&str> = command.split(' ').skip(1).collect();
     let (_, said) = f.run("project", &words);
     assert!(said.contains("found it"), "{said}");
+    // A script is told how to go on by itself.
+    let (_, said) = f.run("project", &["exec", "work", "--", "-p", "fix it"]);
+    assert!(said.contains("aas exec work --fallback"), "{said}");
+    let (_, said) = f.run(
+        "project",
+        &["exec", "work", "--bypass", "--", "-p", "fix it"],
+    );
+    assert!(said.contains(" --bypass -- <arguments>"), "{said}");
+    f.run("client", &["here", "home", "--exec-only"]);
+    let (_, said) = f.run(
+        "client",
+        &["exec", "work", "--anyway", "--", "-p", "fix it"],
+    );
+    assert!(
+        said.contains("For an answer only") && !said.contains("--fallback"),
+        "{said}"
+    );
+    f.run("client", &["here", "--clear"]);
     // One that did not end at a limit says nothing.
     let (code, said) = f.run("project", &["exec", "home"]);
     assert_eq!(code, Some(0), "{said}");
@@ -708,7 +726,8 @@ fn whether_email_domains_matter_is_asked_once_when_it_costs_something() {
     assert!(said.contains("ran home") && !said_file.exists(), "{said}");
     let (_, said) = f.run("project", &["usage", "claude"]);
     assert!(
-        said.contains("asks which, in a terminal; home is used otherwise"),
+        said.contains("aas exec claude → claude/home")
+            && said.contains("whether to start on this one instead"),
         "{said}"
     );
     assert!(
@@ -724,8 +743,15 @@ fn whether_email_domains_matter_is_asked_once_when_it_costs_something() {
     // The question says it; the warning for those who cannot be asked does not come on top.
     assert!(!said.contains("are not picked, but run by name"), "{said}");
     assert!(!said.contains("ran work") && !said_file.exists(), "{said}");
-    // Once, also by the yes that such questions take elsewhere.
-    let (_, said) = f.answered(start(), &["y\n", "\n"]);
+    // A yes from habit sends nothing to another owner: it is asked about again.
+    let (_, said) = f.answered(start(), &["y\n", "n\n", "\n"]);
+    assert!(said.contains("type a number"), "{said}");
+    assert!(
+        said.contains("ran home") && !said.contains("ran work"),
+        "{said}"
+    );
+    // Once.
+    let (_, said) = f.answered(start(), &["1\n", "\n"]);
     assert!(
         said.contains("ran work") && !said.contains("ran home"),
         "{said}"
@@ -744,7 +770,7 @@ fn whether_email_domains_matter_is_asked_once_when_it_costs_something() {
         "{said}"
     );
     let (_, said) = f.run("project", &["usage", "claude"]);
-    assert!(!said.contains("asks which"), "{said}");
+    assert!(!said.contains("you are asked first"), "{said}");
     left(0.0);
     let (_, said) = f.answered(start(), &["\n"]);
     assert!(
@@ -788,7 +814,7 @@ fn the_question_about_email_domains_is_announced_only_where_it_comes() {
     let start = |more: &[&str]| f.command("project", &[&["exec", "claude"], more].concat());
     let said_file = f.dir.join("aas/together.json");
     let aside = "are not picked, but run by name";
-    let asks = "asks which, in a terminal";
+    let asks = "whether to start on this one instead";
 
     // With sessions spread, the line about them does not take the place of the pick.
     f.run("project", &["spread", "on"]);
@@ -831,7 +857,7 @@ fn the_question_about_email_domains_is_announced_only_where_it_comes() {
     left(0.0, 80.0);
     let (_, said) = f.run("project", &["usage", "claude"]);
     assert!(
-        said.contains("asks which, in a terminal; nothing starts otherwise")
+        said.contains("without a terminal nothing starts. In a terminal you are asked first")
             && said.contains("of company.example")
             && said.contains("of home.example"),
         "{said}"

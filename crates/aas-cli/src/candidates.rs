@@ -280,23 +280,26 @@ pub async fn print_next(store: &AccountStore, ranked: &[Candidate]) -> anyhow::R
             };
             if let Some((from, account, (to, summary))) = asked {
                 lines.truncate(began);
-                let otherwise = match ready.first() {
-                    Some(next) => format!("{} is used otherwise", next.name),
-                    None => "nothing starts otherwise".to_string(),
+                // First what starts, then what it is asked about.
+                lines.push(format!(
+                    "  {start:15} → {}, {}",
+                    crate::exec::pick_summary(from, None),
+                    crate::here::whose(account.owner())
+                ));
+                let without = if ready.is_empty() {
+                    "Nothing left, so without a terminal nothing starts."
+                } else {
+                    "Nearly out."
                 };
                 lines.push(format!(
-                    "  {start:15} → asks which, in a terminal; {otherwise}:"
+                    "  {:15}   {without} In a terminal you are asked first whether to start on this one instead:",
+                    ""
                 ));
-                for (summary, account) in [
-                    (summary, &to),
-                    (crate::exec::pick_summary(from, None), &account),
-                ] {
-                    lines.push(format!(
-                        "  {:15}     {summary}, {}",
-                        "",
-                        crate::here::whose(account.owner())
-                    ));
-                }
+                lines.push(format!(
+                    "  {:15}     {summary}, {}",
+                    "",
+                    crate::here::whose(to.owner())
+                ));
                 lines.push(format!(
                     "  {:15}   say it once:  aas owner --together (any account for any work)  or  aas owner --by-email (apart)",
                     ""
