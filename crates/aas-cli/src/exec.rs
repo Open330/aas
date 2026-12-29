@@ -461,10 +461,14 @@ pub(crate) async fn system_run(store: &AccountStore, provider: &str, account: &s
                     && matches!((&own, email(&other.name)), (Some(own), Some(other)) if *own != other)
             });
             // The stored login cannot be asked for once it has expired, but its email was recorded.
+            // Without a note of its organization that may be one set by hand, for another login.
+            let noted = accounts
+                .iter()
+                .any(|a| a.name == account && a.known_organization().is_some());
             let of_another = of_another
                 || match &own {
-                    Some(own) => adapter.is_of_other_email(login, own).await,
-                    None => false,
+                    Some(own) if noted => adapter.is_of_other_email(login, own).await,
+                    _ => false,
                 };
             if of_another {
                 SystemRun::OwnHome

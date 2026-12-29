@@ -1188,17 +1188,28 @@ fn a_run_that_is_refused_renews_nothing() {
     std::fs::write(&native, claude("one", FAR)).unwrap();
     assert!(f.aas(&["load", "claude", "first"]).status.success());
     let stored = f.dir.join("aas/profiles/claude-first/.credentials.json");
-    std::fs::write(&stored, claude("one", 1)).unwrap();
-    let renewed = json!({"claudeAiOauth":{"accessToken":"later","refreshToken":"r-later",
-        "expiresAt":FAR * 1000}});
-    std::fs::write(&native, renewed.to_string()).unwrap();
-    let r = f.aas(&["exec", "first"]);
-    let text = String::from_utf8_lossy(&r.stderr);
-    assert!(
-        !r.status.success() && text.contains("aas switch first"),
-        "{text}"
-    );
-    assert!(!f.dir.join("renewals").exists(), "{text}");
+    std::fs::write(&stored, claude("old", 1)).unwrap();
+    // Nobody can say whose it is; the same person's; and the same with an email set by hand.
+    for (login, email) in [
+        ("later", None),
+        ("one", None),
+        ("one", Some("next@home.example")),
+    ] {
+        std::fs::write(&native, claude(login, FAR)).unwrap();
+        if let Some(email) = email {
+            assert!(f.aas(&["email", "first", email]).status.success());
+        }
+        let r = f.aas(&["exec", "first"]);
+        let text = String::from_utf8_lossy(&r.stderr);
+        assert!(
+            !r.status.success() && text.contains("aas switch first"),
+            "{login} {email:?}: {text}"
+        );
+        assert!(
+            !f.dir.join("renewals").exists(),
+            "{login} {email:?}: {text}"
+        );
+    }
 }
 
 /// Of two sign-ins in one Grok file, the one still there may have been renewed since.
