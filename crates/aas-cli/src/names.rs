@@ -33,11 +33,9 @@ fn meant(
     provider: Option<&str>,
     typed: &str,
 ) -> anyhow::Result<Vec<AccountRecord>> {
-    let (provider, typed) = match typed.split_once('/') {
-        Some((prefix, name)) if normalize_provider(prefix).is_some() => (Some(prefix), name),
-        _ => (provider, typed),
-    };
-    let provider = provider.and_then(normalize_provider);
+    let given = provider.and_then(normalize_provider);
+    let (provider, typed) = split_id(typed);
+    let provider = provider.or(given);
     let short = typed.to_lowercase();
     if short.is_empty() {
         return Ok(Vec::new());
@@ -146,6 +144,7 @@ fn agent_commands(bin: &str) -> &'static [&'static str] {
             "auth",
             "auto-mode",
             "config",
+            "daemon",
             "doctor",
             "gateway",
             "help",
@@ -162,6 +161,8 @@ fn agent_commands(bin: &str) -> &'static [&'static str] {
             "remote-control",
             "respawn",
             "rm",
+            "self-hosted-agent-proxy",
+            "self-hosted-runner",
             "setup-token",
             "stop",
             "ultrareview",
@@ -187,6 +188,7 @@ fn agent_commands(bin: &str) -> &'static [&'static str] {
             "execpolicy",
             "features",
             "fork",
+            "git-credential",
             "help",
             "login",
             "logout",
@@ -198,9 +200,11 @@ fn agent_commands(bin: &str) -> &'static [&'static str] {
             "proto",
             "queue",
             "remote-control",
+            "responses-api-proxy",
             "resume",
             "review",
             "sandbox",
+            "tcp-tunnel",
             "unarchive",
             "update",
         ],
@@ -261,12 +265,19 @@ fn agent_commands(bin: &str) -> &'static [&'static str] {
     }
 }
 
+/// The provider and name of `provider/name`, the form aas prints, or just the name.
+fn split_id(typed: &str) -> (Option<String>, &str) {
+    if let Some((prefix, name)) = typed.split_once('/') {
+        if let Some(provider) = normalize_provider(prefix) {
+            return (Some(provider), name);
+        }
+    }
+    (None, typed)
+}
+
 /// Whether `word` has the form of an account name rather than that of a prompt or a path.
 fn like_a_name(word: &str) -> bool {
-    let word = match word.split_once('/') {
-        Some((provider, name)) if normalize_provider(provider).is_some() => name,
-        _ => word,
-    };
+    let (_, word) = split_id(word);
     word.starts_with(char::is_alphanumeric)
         && word
             .chars()
@@ -286,12 +297,18 @@ pub fn refuse_account_as_argument(
     if agent_commands(bin).contains(&word) {
         return Ok(());
     }
-    let all = store.list(None)?;
-    let stored = all.iter().any(|account| account.name == word);
-    if !stored && !like_a_name(word) {
+    let provider = normalize_provider(target);
+    let accounts = meant(store, provider.as_deref(), word)?;
+    let (prefix, name) = split_id(word);
+    let stored = accounts.iter().any(|account| {
+        account.name == name && prefix.as_ref().is_none_or(|p| *p == account.provider)
+    });
+    // A name may have spaces, so a sentence can still be the name of an account, or nearly.
+    let near =
+        !accounts.is_empty() && !name.contains('/') && name.starts_with(char::is_alphanumeric);
+    if !stored && !near && !like_a_name(word) {
         return Ok(());
     }
-    let provider = normalize_provider(target);
     let named = if agent == target {
         format!("aas exec {target}")
     } else {
@@ -301,7 +318,6 @@ pub fn refuse_account_as_argument(
         "To pass it to {bin} instead: {named} -- {}",
         shell_arg(word)
     );
-    let accounts = meant(store, provider.as_deref(), word)?;
     let run = |account: &AccountRecord| {
         let name = shell_arg(&account.name);
         if normalize_provider(agent).as_deref() == Some(account.provider.as_str()) {

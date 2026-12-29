@@ -436,6 +436,12 @@ pub(crate) async fn system_run(store: &AccountStore, provider: &str, account: &s
     if adapter.is_signed_out(login) {
         return refused(false);
     }
+    if [&stored, login]
+        .iter()
+        .any(|raw| aas_providers::holds_several_logins(provider, raw))
+    {
+        return refused(true);
+    }
     use aas_providers::Relation;
     match adapter.relation(account, login).await {
         Relation::OtherPerson | Relation::OtherWorkspace => SystemRun::OwnHome,
@@ -554,6 +560,14 @@ async fn resolve_exec_target(
         return Ok((account, rest.to_vec()));
     }
     let Some(provider) = normalize_provider(name) else {
+        if store.resolve_run_target(name)?.is_none() {
+            // `exec wrok claude`: the agent belongs to the command.
+            let command = match rest.first() {
+                Some(agent) if is_known_provider(agent) => format!("aas exec {{}} {agent}"),
+                _ => "aas exec".to_string(),
+            };
+            return Err(crate::names::not_found(store, &command, None, name));
+        }
         return Ok((resolve_target(store, name)?, rest.to_vec()));
     };
     let (mode, rest) = take_pick_mode(rest)?;
@@ -792,9 +806,35 @@ pub async fn cmd_exec(store: &AccountStore, name: &str, rest: &[String]) -> anyh
         None
     };
 
+    let system_profile = !use_proxy
+        && match acct.profile_type {
+            Some(ProfileType::System) => true,
+            Some(ProfileType::Isolated) => false,
+            None => is_current_system_profile(&profile_provider, &account_name).await,
+        };
+    // Before the renewal below: a stored login that may be out of date must not be renewed, which
+    // could end the newer one.
+    let mut run = None;
+    if system_profile {
+        let Some(secret) = secure_store::get_secret(&profile_provider, &account_name) else {
+            anyhow::bail!("No stored credential for {profile_provider}/{account_name}");
+        };
+        if claude_long_lived_token(&secret).is_none() {
+            let place = system_run(store, &profile_provider, &account_name).await;
+            if let SystemRun::Refused(why) = place {
+                anyhow::bail!(why);
+            }
+            run = Some(place);
+        }
+    }
+
     // Auto-refresh an expired credential before launch.
     if let Some(p) = get_adapter(&profile_provider) {
         check_refresh(p.refresh_if_expired(&account_name).await, &account_name)?;
+    }
+    // The renewal went to the native copy as well.
+    if matches!(run, Some(SystemRun::Native(_))) {
+        run = Some(system_run(store, &profile_provider, &account_name).await);
     }
 
     let mut env: HashMap<String, String> = std::env::vars().collect();
@@ -829,24 +869,12 @@ pub async fn cmd_exec(store: &AccountStore, name: &str, rest: &[String]) -> anyh
     let mut profile_dir: Option<PathBuf> = None;
 
     if !use_proxy {
-        let system_profile = match acct.profile_type {
-            Some(ProfileType::System) => true,
-            Some(ProfileType::Isolated) => false,
-            None => is_current_system_profile(&profile_provider, &account_name).await,
-        };
-        if system_profile && secret.is_none() {
-            anyhow::bail!("No stored credential for {profile_provider}/{account_name}");
-        }
-        let native = if !system_profile {
-            None
-        } else if claude_token.is_some() {
-            Some(native_credential(&profile_provider).await)
-        } else {
-            match system_run(store, &profile_provider, &account_name).await {
-                SystemRun::Native(live) => Some(live),
-                SystemRun::OwnHome => None,
-                SystemRun::Refused(why) => anyhow::bail!(why),
-            }
+        let native = match run {
+            Some(SystemRun::Native(live)) => Some(live),
+            Some(SystemRun::Refused(why)) => anyhow::bail!(why),
+            // A long-lived token goes with the default home.
+            None if system_profile => Some(native_credential(&profile_provider).await),
+            Some(SystemRun::OwnHome) | None => None,
         };
         if let Some(live) = native {
             // The native copy of the same login was renewed in place: keep the stored one level

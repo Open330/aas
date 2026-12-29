@@ -77,6 +77,7 @@ fn serve(mut stream: TcpStream, dir: &Path, url: &str) {
                 "organization":{"uuid":organization}}),
         )
     } else if request.starts_with("post /token") {
+        std::fs::write(dir.join("renewals"), "").unwrap();
         ("400 Bad Request", json!({"error":"invalid_grant"}))
     } else if known {
         (
@@ -1137,6 +1138,54 @@ fn a_loaded_account_does_not_run_on_a_login_that_may_be_out_of_date() {
     }
 }
 
+/// Renewing it could end the newer login of the same account, so it is refused before that.
+#[test]
+fn a_run_that_is_refused_renews_nothing() {
+    let f = Fixture::new();
+    let native = f.dir.join("home/.claude/.credentials.json");
+    std::fs::create_dir_all(native.parent().unwrap()).unwrap();
+    std::fs::write(&native, claude("one", FAR)).unwrap();
+    assert!(f.aas(&["load", "claude", "first"]).status.success());
+    let stored = f.dir.join("aas/profiles/claude-first/.credentials.json");
+    std::fs::write(&stored, claude("one", 1)).unwrap();
+    let renewed = json!({"claudeAiOauth":{"accessToken":"later","refreshToken":"r-later",
+        "expiresAt":FAR * 1000}});
+    std::fs::write(&native, renewed.to_string()).unwrap();
+    let r = f.aas(&["exec", "first"]);
+    let text = String::from_utf8_lossy(&r.stderr);
+    assert!(
+        !r.status.success() && text.contains("aas switch first"),
+        "{text}"
+    );
+    assert!(!f.dir.join("renewals").exists(), "{text}");
+}
+
+/// Of two sign-ins in one Grok file, the one still there may have been renewed since.
+#[test]
+fn a_loaded_grok_account_with_two_logins_is_not_run_on_an_older_copy() {
+    let entry = |who: &str, key: &str| {
+        json!({"key":key,"refresh_token":format!("r-{key}"),"email":format!("{who}@home.example"),
+            "expires_at":"2090-01-01T00:00:00Z","team_id":who})
+    };
+    let f = Fixture::new();
+    f.program("grok", "echo ran");
+    let native = f.dir.join("home/.grok/auth.json");
+    std::fs::create_dir_all(native.parent().unwrap()).unwrap();
+    let both = json!({"a":entry("a", "a1"),"b":entry("b", "b1")});
+    std::fs::write(&native, both.to_string()).unwrap();
+    let r = f.aas(&["load", "grok", "work"]);
+    assert!(r.status.success(), "{r:?}");
+    std::fs::write(&native, json!({"a":entry("a", "a2")}).to_string()).unwrap();
+    let r = f.aas(&["exec", "work"]);
+    let text = String::from_utf8_lossy(&r.stderr);
+    assert!(!r.status.success() && r.stdout.is_empty(), "{r:?}");
+    assert!(text.contains("aas switch work"), "{text}");
+    // The key goes out all the same, but not without a word.
+    let r = f.aas(&["export", "work"]);
+    let text = String::from_utf8_lossy(&r.stderr);
+    assert!(text.contains("aas switch work"), "{r:?}");
+}
+
 /// Codex logins name their workspace, so this needs no network. One person can have two.
 #[test]
 fn a_loaded_codex_account_runs_beside_another_workspace() {
@@ -1224,6 +1273,7 @@ fn a_name_after_a_provider_never_runs_another_account() {
     let accounts = [
         account("claude", "home", claude("new", FAR)),
         account("claude", "work", claude("new", FAR)),
+        account("claude", "my desk", claude("new", FAR)),
         account("codex", "home.codex", codex(FAR, "r-new")),
         account("codex", "review", codex(FAR, "r-new")),
     ];
@@ -1255,9 +1305,11 @@ fn a_name_after_a_provider_never_runs_another_account() {
             "Run it with `aas exec work`.",
         ),
         ("exec claude wrok", "Did you mean `aas exec work`?"),
-        ("exec claude claude/work", "Did you mean `aas exec work`?"),
+        ("exec claude claude/work", "Run it with `aas exec work`."),
+        ("exec claude claude/wrok", "Did you mean `aas exec work`?"),
         ("exec claude/work", "Did you mean `aas exec work`?"),
         ("exec wrok", "Did you mean `aas exec work`?"),
+        ("exec wrok codex", "Did you mean `aas exec work codex`?"),
         ("exec claude personal", "aas exec <account>"),
         ("exec claude personal", "aas exec claude -- personal"),
         // Another provider's account runs this agent through the proxy.
@@ -1303,6 +1355,7 @@ fn a_name_after_a_provider_never_runs_another_account() {
         ("exec claude --model work", "with [--model work]"),
         ("exec claude mcp list", "with [mcp list]"),
         ("claude mcp get work", "with [mcp get work]"),
+        ("exec claude daemon status", "with [daemon status]"),
         ("exec claude /usage", "with [/usage]"),
         ("exec claude ./work", "with [./work]"),
         ("exec codex resume", "with [resume]"),
@@ -1314,6 +1367,15 @@ fn a_name_after_a_provider_never_runs_another_account() {
         }
         let (ok, text) = run(line);
         assert!(ok && text.contains(ran), "{line}: {text}");
+    }
+    for name in ["my desk", "claude/my desk", "claude/my dsek", "my dsek"] {
+        let output = f.aas(&["exec", "claude", name]);
+        let text = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            !output.status.success() && output.stdout.is_empty(),
+            "{output:?}"
+        );
+        assert!(text.contains("`aas exec 'my desk'`"), "{name}: {text}");
     }
     let output = f.aas(&["exec", "claude", "fix the work"]);
     let text = String::from_utf8_lossy(&output.stdout);

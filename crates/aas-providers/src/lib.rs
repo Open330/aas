@@ -29,7 +29,7 @@ pub use claude::{
 };
 pub use hold_signals::{finish_renewals, stop_if_asked};
 pub use key_adapter::{trusted_endpoint_base, KeyEndpoint};
-pub use native_owner::Relation;
+pub use native_owner::{holds_several_logins, Relation};
 pub use snapshot::{
     resolve_scope, snapshot, snapshot_sorted, snapshot_sorted_with_cache, AccountUsage,
     UsageCacheMode, STALE_MAX_AGE_MS,

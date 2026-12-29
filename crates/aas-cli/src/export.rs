@@ -226,9 +226,10 @@ pub async fn cmd_export(store: &AccountStore, name: &str, shell: Shell) -> anyho
         println!("{}", fmt_unset(shell, &k));
     }
 
+    let refused = refused.map(ui::warn).is_some();
     if vars.is_empty() {
-        if let Some(why) = refused {
-            ui::warn(why);
+        if refused {
+            // Said above.
         } else if system {
             ui::warn(format!(
                 "{}/{} is a system profile — it uses the provider's default home; no variables to set.",

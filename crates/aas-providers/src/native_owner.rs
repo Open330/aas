@@ -212,6 +212,20 @@ fn grok_entry(document: &Value) -> Option<&Value> {
     entries.next().is_none().then_some(entry)
 }
 
+/// Whether the one credential holds sign-ins of more than one owner. Two of those can share a
+/// sign-in without either being the other, so neither is certainly somebody else's.
+pub fn holds_several_logins(provider: &str, credential: &str) -> bool {
+    let Ok(document) = serde_json::from_str::<Value>(credential) else {
+        return false;
+    };
+    let entries = document.as_object().map_or(0, |entries| entries.len());
+    match provider {
+        "grok" => entries > 1 && grok_entry(&document).is_none(),
+        "pi" => entries > 1,
+        _ => false,
+    }
+}
+
 /// Whether `stored` is an API key, a long-lived token or the like rather than a login.
 pub(crate) fn is_key(provider: Provider, stored: &str) -> bool {
     if provider == Provider::Claude {
