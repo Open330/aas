@@ -782,31 +782,39 @@ pub fn set_together(store: &AccountStore, together: bool) -> anyhow::Result<()> 
         "  It picks among all{}. Back: aas owner --by-email",
         if said { " that you gave no owner" } else { "" }
     );
-    for (folder, provider, account) in freed {
+    for (folder, provider, accounts) in freed {
+        // Shared, as this is about what is picked there and not elsewhere.
+        let accounts = if accounts.is_empty() {
+            " --shared <account>".to_string()
+        } else {
+            let names = accounts.iter().map(|name| shell_arg(name));
+            names.map(|name| format!(" --shared {name}")).collect()
+        };
         eprintln!(
-            "  In {folder} too, for {provider}, which that folder does not name. To limit it there:  aas here {}",
-            account.map_or("<account>".into(), |name| shell_arg(&name))
+            "  In {folder} too, for {provider}, which that folder does not name. To limit it there:  aas here{accounts}"
         );
     }
     Ok(())
 }
 
-/// The folders that keep a provider they do not name to the owners of the accounts they name, with
-/// an account of these if there is one.
-fn kept_by_owner(store: &AccountStore) -> anyhow::Result<Vec<(String, String, Option<String>)>> {
+/// The folders that leave accounts of a provider they do not name out, for their owners, and those
+/// of the provider that are picked there.
+fn kept_by_owner(store: &AccountStore) -> anyhow::Result<Vec<(String, String, Vec<String>)>> {
     let rules = Rules::load()?;
-    let accounts = store.list(None)?;
-    let mut kept: Vec<(String, String, Option<String>)> = Vec::new();
+    let mut kept = Vec::new();
     for folder in &rules.folders {
-        for account in &accounts {
-            let (at, provider) = (shown(&folder.path), &account.provider);
+        for provider in aas_providers::all_providers() {
+            let provider = provider.id();
             let Some(of) = FolderOwners::of(store, &rules, &folder.path, provider)? else {
                 continue;
             };
-            let name = of.has(account.owner()).then(|| account.name.clone());
-            match kept.iter_mut().find(|(f, p, _)| *f == at && p == provider) {
-                Some((_, _, known)) => *known = known.take().or(name),
-                None => kept.push((at, provider.clone(), name)),
+            let mut accounts = store.list(Some(provider))?;
+            accounts.retain(|account| !account.hidden);
+            let all = accounts.len();
+            accounts.retain(|account| of.has(account.owner()));
+            if accounts.len() < all {
+                let names = accounts.into_iter().map(|account| account.name).collect();
+                kept.push((shown(&folder.path), provider.to_string(), names));
             }
         }
     }
