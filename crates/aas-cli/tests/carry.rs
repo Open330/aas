@@ -273,6 +273,38 @@ fn without_a_terminal_the_command_is_printed_and_works() {
 }
 
 #[test]
+fn a_command_after_the_account_starts_nothing() {
+    let f = Fixture::new();
+    for (words, right) in [
+        (&["home", "switch"][..], "`aas switch home`"),
+        (&["home", "switch", "claude"], "`aas switch home`"),
+        (&["home", "usage"], "`aas usage home`"),
+        (&["home", "exec"], "`aas exec home`"),
+        (&["claude", "list"], "`aas list claude`"),
+    ] {
+        let (code, said) = f.run("project", words);
+        assert_eq!(code, Some(1), "{words:?} {said}");
+        assert!(said.contains(right) && !said.contains("ran "), "{said}");
+    }
+    // What the agent has a command for, a prompt, and what follows `--` go on as before.
+    for (words, passed) in [
+        (&["home", "update"][..], "with: update"),
+        (&["home.codex", "exec", "hi"], "with: exec hi"),
+        (&["home", "fix the list"], "with: fix the list"),
+        (&["home", "--", "list"], "with: list"),
+        (&["exec", "home", "--", "switch"], "with: switch"),
+    ] {
+        let (_, said) = f.run("project", words);
+        assert!(said.contains(passed), "{words:?} {said}");
+    }
+    let (code, said) = f.run("project", &["hoem"]);
+    assert_eq!(code, Some(2), "{said}");
+    assert!(said.contains("Did you mean `aas exec home`"), "{said}");
+    let (_, said) = f.run("project", &["swich", "home"]);
+    assert!(said.contains("'switch'"), "{said}");
+}
+
+#[test]
 fn a_mistyped_provider_keeps_the_name_that_was_given() {
     let f = Fixture::new();
     let (code, said) = f.run("project", &["login", "clade", "office"]);

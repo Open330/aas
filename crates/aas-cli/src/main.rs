@@ -567,6 +567,21 @@ fn parse_cli_with_default_exec(store: &AccountStore) -> anyhow::Result<Cli> {
     let command = match command.as_deref() {
         Some("exec" | "e") => "aas exec",
         Some("switch" | "s") => "aas switch",
+        Some(typed)
+            if error.kind() == clap::error::ErrorKind::InvalidSubcommand
+                && error
+                    .get(clap::error::ContextKind::SuggestedSubcommand)
+                    .is_none() =>
+        {
+            // The first word may be an account as well.
+            let Some(accounts) = names::commands_for_near(store, "aas exec", typed)? else {
+                error.exit()
+            };
+            ui::error(format!(
+                "Neither a command nor an account: {typed}. Did you mean {accounts}?"
+            ));
+            std::process::exit(2);
+        }
         _ => error.exit(),
     };
     if error.kind() != clap::error::ErrorKind::MissingRequiredArgument {
@@ -642,6 +657,23 @@ fn rewrite_default_exec_args(
         if !is_command(candidate)
             && (store.resolve_run_target(candidate)?.is_some() || pickable_provider()?)
         {
+            if let Some(word) = args.get(2).and_then(|value| value.to_str()) {
+                let agent = store
+                    .resolve_run_target(candidate)?
+                    .map(|account| account.provider)
+                    .or_else(|| normalize_provider(candidate))
+                    .unwrap_or_default();
+                if word != "help"
+                    && is_command(word)
+                    && !names::agent_commands(&agent).contains(&word)
+                {
+                    let name = aas_core::naming::shell_arg(candidate);
+                    anyhow::bail!(
+                        "The command comes first: `aas {word} {name}`. Nothing was started. To pass \
+                         {word} to the agent instead: aas exec {name} -- {word}"
+                    );
+                }
+            }
             args.insert(1, "exec".into());
         }
     }

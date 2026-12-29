@@ -98,6 +98,16 @@ fn commands(store: &AccountStore, command: &str, accounts: &[AccountRecord]) -> 
         .join(" or ")
 }
 
+/// `command` for each account that `typed` could be meant as.
+pub fn commands_for_near(
+    store: &AccountStore,
+    command: &str,
+    typed: &str,
+) -> anyhow::Result<Option<String>> {
+    let accounts = meant(store, None, typed)?;
+    Ok((!accounts.is_empty()).then(|| commands(store, command, &accounts)))
+}
+
 /// The error for an account that is not stored. `command` is what was run, as `aas switch`.
 pub fn not_found(
     store: &AccountStore,

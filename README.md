@@ -22,7 +22,7 @@ brew install open330/tap/aas
   entry, and `aas switch` makes it the active login.
 - **Go on when an account runs out:** if a Claude Code or Codex session ends at its usage limit, aas offers
   to open the same conversation on the next account that has quota.
-- **Each project on its own accounts:** `aas here client` in a project folder, and everything started
+- **Each project on its own accounts:** `aas here client --setup` in a project folder, and everything started
   there with that provider runs on the client's account, while your other work is not given to it.
 - **Usage at a glance:** `aas usage` fetches every account's quota in parallel through a shared
   success cache; use `--fresh` for an explicit live request.
@@ -104,7 +104,7 @@ Then, for each piece of work:
 | One session on another account | `aas exec work` |
 | One session on the account with most quota for the time left | `aas exec claude` |
 | Another default for plain `claude` | `aas switch work` |
-| This project only on a client's account | `aas here client` |
+| This project only on a client's account | `aas here client --setup` |
 | Your options passed on | `aas exec work -- --model opus` |
 
 A mistyped name or order starts nothing and prints the command that was probably meant.
@@ -128,7 +128,7 @@ A `y` opens the same conversation there. Without a terminal, as with `claude -p`
 account with the highest pace is next, as its quota would otherwise expire unused.
 
 **Company and client accounts:** as long as you do not say whose they are, aas picks among all of them. `aas setup`
-or `aas owner work company` keeps them apart. A folder rule covers only the providers it names: `aas here client`
+or `aas owner work company` keeps them apart. A folder rule covers only the providers it names: `aas here client --setup`
 with a Claude account says nothing about Codex, and `aas here` shows what is not limited.
 
 ## More
