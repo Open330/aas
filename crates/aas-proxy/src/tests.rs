@@ -1565,6 +1565,17 @@ async fn fallback_is_bounded_sticky_and_only_for_http_429() {
                 expected,
                 "{frontend}: {primary_status}/{backup_status}"
             );
+            let (answered, spent) = match (primary_status, backup_status) {
+                (429, 200) => (Some(1), 1),
+                (429, 429) => (None, 2),
+                (200, _) => (Some(0), 0),
+                _ => (None, 0),
+            };
+            assert_eq!(
+                (handle.answered(), handle.spent()),
+                (answered, spent),
+                "{frontend}: {primary_status}/{backup_status}"
+            );
             handle.stop().await;
             upstream.abort();
         }

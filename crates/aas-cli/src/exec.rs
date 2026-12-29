@@ -1601,6 +1601,19 @@ pub async fn cmd_exec(store: &AccountStore, name: &str, rest: &[String]) -> anyh
         share::link_shared_state(&agent_provider, home, true, categories);
         keep_context |= share::has_unshared_changes(&agent_provider, home);
     }
+    if let Some(proxy) = &proxy_handle {
+        let names: Vec<_> = { exec_args.fallback.iter() }.map(String::as_str).collect();
+        let ran = ran_on(
+            &acct.provider,
+            &acct.name,
+            &names,
+            proxy.answered(),
+            proxy.spent(),
+        );
+        if let Some(ran) = ran {
+            eprintln!("aas: {ran}");
+        }
+    }
     cleanup(proxy_handle, &cross_home, keep_context).await;
     if let Some(watch) = &watch {
         let mut options = Vec::new();
@@ -1634,6 +1647,30 @@ fn exit_status_code(status: std::process::ExitStatus) -> i32 {
     #[cfg(not(unix))]
     {
         1
+    }
+}
+
+/// Which account a run with `--fallback` ended on, as the agent does not show it. `None` without a
+/// fallback, or if no account was asked for an answer.
+fn ran_on(
+    provider: &str,
+    first: &str,
+    fallback: &[&str],
+    answered: Option<usize>,
+    spent: usize,
+) -> Option<String> {
+    if fallback.is_empty() {
+        return None;
+    }
+    let all: Vec<&str> = std::iter::once(first)
+        .chain(fallback.iter().copied())
+        .collect();
+    let out = all[..spent.min(all.len())].join(", ");
+    match answered.and_then(|at| all.get(at)) {
+        _ if spent >= all.len() => Some(format!("no account is left: {out} ran out of quota")),
+        Some(name) if spent > 0 => Some(format!("ended on {provider}/{name}; out of quota: {out}")),
+        Some(name) => Some(format!("ran on {provider}/{name} only")),
+        None => None,
     }
 }
 
@@ -1724,6 +1761,23 @@ pub async fn cmd_proxy(store: &AccountStore, name: &str, frontend: &str) -> anyh
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_run_with_a_fallback_says_which_account_it_ended_on() {
+        let said = |answered, spent| ran_on("claude", "work", &["home", "spare"], answered, spent);
+        assert_eq!(said(Some(0), 0).unwrap(), "ran on claude/work only");
+        assert_eq!(
+            said(Some(1), 1).unwrap(),
+            "ended on claude/home; out of quota: work"
+        );
+        // One that answered before it ran out is not what is left.
+        assert_eq!(
+            said(Some(2), 3).unwrap(),
+            "no account is left: work, home, spare ran out of quota"
+        );
+        assert_eq!(said(None, 0), None);
+        assert_eq!(ran_on("claude", "work", &[], Some(0), 0), None);
+    }
 
     #[test]
     fn the_pick_line_does_not_quote_a_window_that_already_reset() {

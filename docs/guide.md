@@ -333,7 +333,7 @@ is retired for that proxy session (including future requests), and exhaustion
 returns HTTP 429. Start a new session after quota recovers. Already in-flight
 requests may finish; errors inside streams and non-429 failures do not switch
 accounts. The CLI and completed tool calls are never restarted or replayed.
-No account is automatically added to the explicit fallback pool.
+No account is automatically added to the explicit fallback pool. When the agent closes, aas says which account it ended on.
 
 A skill can handle errors from a child CLI, but cannot run when its own model
 request is blocked. Start with `--fallback` to handle that case at the proxy layer.
