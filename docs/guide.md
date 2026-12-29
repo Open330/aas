@@ -320,7 +320,7 @@ request is blocked. Start with `--fallback` to handle that case at the proxy lay
 
 | Command | Description |
 |---|---|
-| `list [provider\|account]` (alias `ls`) `-u`,`-d`, `--sort name\|added\|stored` | List all accounts or filter by provider/account. The default is provider-registry order then account name; `stored` preserves the `accounts.json` array order. `-u` shows live usage; `-d` dumps stored credentials. |
+| `list [provider\|account]` (alias `ls`) `-u`,`-d`, `--sort name\|added\|stored` | List all accounts or filter by provider/account. The default is provider-registry order then account name; `stored` preserves the `accounts.json` array order. `-u` shows live usage; `-d` also shows whether a credential is stored and its size, never the credential. |
 | `usage [provider\|account]` (alias `u`) `--json`, `--fresh`, `--sort name\|added\|stored` | Usage for all accounts or one provider/account (shorthand for `list -u`), using a shared 10-minute success cache, 60-second failure cache, and deterministic order. `--fresh` bypasses both caches but still honors rate-limit backoff. Only a Claude long-lived token is measured again during a backoff: at most once an hour, or once a minute with `--fresh`. `--json` is the integration contract used by aas-bar and BarShelf. |
 | `candidates` `--provider <provider>`, `--exclude <name>`, `--json`, `--fresh` | Rank quota candidates with explicit eligibility reasons, excluding attempted accounts. |
 | `status [provider]` | Show the active account per provider. |

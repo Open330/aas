@@ -107,7 +107,7 @@ Then, for each piece of work:
 | This project only on a client's account | `aas here client --setup` |
 | Your options passed on | `aas exec work -- --model opus` |
 
-A mistyped name or order starts nothing and prints the command that was probably meant.
+A mistyped account, or a command after the account (`aas work switch`), starts nothing; aas says what to type.
 
 **What `aas setup` asks.** May plain `claude` and `codex` start through aas? Then they offer the next account at a usage
 limit too, and keep to the accounts of a folder. And if your logins have different email domains: are they to be
@@ -119,6 +119,7 @@ kept apart? Enter alone means no, and nothing changes. aas asks the same once wh
 aas: claude/work: You've hit your session limit · resets 3pm
      Next: claude/home  7d 58% left · resets 3d 23h · 5h 82% left · pace 1.02×
      home is signed in as me@home.example, work as me@company.example.
+     If work belongs to a company or client, say so once and aas keeps to its accounts:  aas owner work <whose>
      Go on with this conversation on home instead of work? It is then sent with that login. [y/N]
 ```
 

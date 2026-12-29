@@ -281,6 +281,18 @@ fn a_command_after_the_account_starts_nothing() {
         (&["home", "usage"], "`aas usage home`"),
         (&["home", "exec"], "`aas exec home`"),
         (&["claude", "list"], "`aas list claude`"),
+        (&["claude", "exec", "home"], "`aas exec home`"),
+        (&["claude", "switch", "home"], "`aas switch claude home`"),
+        (&["home", "rename", "house"], "`aas rename home house`"),
+        (&["home", "owner", "acme"], "`aas owner home acme`"),
+        (&["home", "setup"], "`aas setup --help`"),
+        (&["home", "login"], "`aas login --help`"),
+        (&["home", "exec", "fix", "it"], "`aas exec --help`"),
+        (&["home", "-b", "usage"], "`aas usage home`"),
+        (&["home", "claude", "usage"], "`aas usage home`"),
+        (&["home", "swich"], "Did you mean `aas switch home`?"),
+        (&["home", "usgae"], "Did you mean `aas usage home`?"),
+        (&["home", "work"], "`aas exec home` or `aas exec work`"),
     ] {
         let (code, said) = f.run("project", words);
         assert_eq!(code, Some(1), "{words:?} {said}");
@@ -291,6 +303,9 @@ fn a_command_after_the_account_starts_nothing() {
         (&["home", "update"][..], "with: update"),
         (&["home.codex", "exec", "hi"], "with: exec hi"),
         (&["home", "fix the list"], "with: fix the list"),
+        (&["home", "lint"], "with: lint"),
+        (&["home", "hello"], "with: hello"),
+        (&["home", "swich", "it", "off"], "with: swich it off"),
         (&["home", "--", "list"], "with: list"),
         (&["exec", "home", "--", "switch"], "with: switch"),
     ] {

@@ -5,7 +5,7 @@ use aas_core::store::AccountStore;
 use aas_core::AccountRecord;
 
 /// Changes that turn `a` into `b`, with two swapped letters counted as one.
-fn distance(a: &str, b: &str) -> usize {
+pub(crate) fn distance(a: &str, b: &str) -> usize {
     let a: Vec<char> = a.to_lowercase().chars().collect();
     let b: Vec<char> = b.to_lowercase().chars().collect();
     let mut rows = vec![(0..=b.len()).collect::<Vec<usize>>()];
