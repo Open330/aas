@@ -248,14 +248,16 @@ fn usage_reset_cells(u: &Usage, uncertain: bool) -> (String, String) {
             continue;
         }
         let used = m.used_pct.clamp(0.0, 100.0);
+        let about = if uncertain { "~" } else { "" };
         // Bar fills with USED (like Claude Code's /usage): a full bar = at the limit.
         let bar = render_bar_plain(used, 8);
         usage_lines.push(color_line(
             format!(
-                "{:<3}{} {:>4} used",
+                "{:<3}{} {:>4} used, {about}{:.0}% left",
                 m.label,
                 bar,
-                format!("{}{used:.0}%", if uncertain { "~" } else { "" })
+                format!("{about}{used:.0}%"),
+                100.0 - used.round()
             ),
             if uncertain {
                 BarLevel::Warn
@@ -263,16 +265,19 @@ fn usage_reset_cells(u: &Usage, uncertain: bool) -> (String, String) {
                 used_level(used)
             },
         ));
-        // e.g. "7h 7m (4%) left" — the time and the % both refer to what remains.
+        // e.g. "in 7h 7m (4% of 7d)": the time to go, and its share of the window.
         let rline = match m.reset_ms {
             Some(ms) => {
                 let amount = time_amount(ms);
                 if amount == "now" {
                     color_line("now".to_string(), BarLevel::Bad)
                 } else if let Some(rem) = remaining_window_pct(&m.label, ms) {
-                    color_line(format!("{amount} ({rem:.0}%) left"), remaining_level(rem))
+                    color_line(
+                        format!("in {amount} ({rem:.0}% of {})", m.label),
+                        remaining_level(rem),
+                    )
                 } else {
-                    format!("{amount} left")
+                    format!("in {amount}")
                 }
             }
             None => String::new(),
@@ -432,8 +437,12 @@ mod tests {
             meters: vec![Meter::new("7d", 100.0, None)],
             ..Default::default()
         };
-        assert!(usage_reset_cells(&usage, false).0.ends_with(" 100% used"));
-        assert!(usage_reset_cells(&usage, true).0.ends_with("~100% used"));
+        assert!(usage_reset_cells(&usage, false)
+            .0
+            .contains(" 100% used, 0% left"));
+        assert!(usage_reset_cells(&usage, true)
+            .0
+            .contains("~100% used, ~0% left"));
     }
 
     #[test]

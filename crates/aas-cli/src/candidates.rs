@@ -105,6 +105,20 @@ pub async fn rank(
     mode: UsageCacheMode,
     everywhere: bool,
 ) -> anyhow::Result<Vec<Candidate>> {
+    let items =
+        aas_providers::snapshot_sorted_with_cache(store, provider, AccountSort::Name, mode).await?;
+    crate::background::refresh_stale(&items);
+    rank_items(store, provider, exclude, items, everywhere)
+}
+
+/// The same, of readings that are there already.
+pub fn rank_items(
+    store: &AccountStore,
+    provider: Option<&str>,
+    exclude: &[String],
+    items: Vec<aas_providers::AccountUsage>,
+    everywhere: bool,
+) -> anyhow::Result<Vec<Candidate>> {
     // What `aas here` says about the current folder, for each provider.
     let mut places = std::collections::HashMap::new();
     if !everywhere {
@@ -115,9 +129,6 @@ pub async fn rank(
             }
         }
     }
-    let items =
-        aas_providers::snapshot_sorted_with_cache(store, provider, AccountSort::Name, mode).await?;
-    crate::background::refresh_stale(&items);
     // Hidden accounts are listed for visibility but never offered: they run only when named.
     let hidden: std::collections::HashSet<(String, String)> = store
         .list(provider)?
@@ -169,6 +180,67 @@ pub async fn rank(
             .then_with(|| a.id().cmp(&b.id()))
     });
     Ok(ranked)
+}
+
+/// Under the usage table: what `aas exec <provider>` would start now, and whether the account that
+/// plain `claude` or `codex` uses is nearly out.
+pub fn print_next(ranked: &[Candidate]) {
+    let mut providers: Vec<&str> = ranked.iter().map(|c| c.provider.as_str()).collect();
+    providers.sort_unstable();
+    providers.dedup();
+    let mut lines = Vec::new();
+    for provider in providers {
+        let of: Vec<&Candidate> = ranked.iter().filter(|c| c.provider == provider).collect();
+        if of.len() < 2 {
+            continue;
+        }
+        let start = format!("aas exec {provider}");
+        match of.iter().find(|c| c.eligible) {
+            Some(next) => lines.push(format!(
+                "  {start:15} → {}",
+                crate::exec::pick_summary(next, None)
+            )),
+            None => lines.push(format!(
+                "  {start:15}   no account is known to have quota left"
+            )),
+        }
+        let now = now_ms();
+        let low = of
+            .iter()
+            .filter(|c| c.active && !c.uncertain)
+            .find_map(|c| {
+                let left =
+                    |m: &&aas_core::usage::Meter| aas_core::pick::effective_remaining(m, now);
+                let least = c.meters.iter().filter(|m| m.used_pct.is_finite());
+                let least = least.min_by(|a, b| left(a).total_cmp(&left(b)))?;
+                (left(&least) <= 10.0).then(|| (c, least, left(&least)))
+            });
+        let Some((active, meter, left)) = low else {
+            continue;
+        };
+        let mut line = format!(
+            "  {:15}   {}, the active one, is nearly out: {} {left:.0}% left",
+            "", active.name, meter.label
+        );
+        if let Some(next) = of.iter().find(|c| c.eligible && !c.active) {
+            line.push_str(&format!(
+                ". Leave it for good: aas switch {}",
+                aas_core::naming::shell_arg(&next.name)
+            ));
+        }
+        lines.push(line);
+    }
+    if lines.is_empty() {
+        return;
+    }
+    let limited = ranked.iter().any(|c| c.reason == "not_for_this_folder");
+    println!(
+        "Next{}, by the quota left for the time until it resets (pace: 1× lasts just until then):",
+        if limited { " in this folder" } else { "" }
+    );
+    for line in lines {
+        println!("{line}");
+    }
 }
 
 pub async fn run(

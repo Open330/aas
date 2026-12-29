@@ -377,4 +377,27 @@ fn what_would_be_lost_or_misunderstood_stops_first() {
         text(&output).contains("this terminal is on client"),
         "{output:?}"
     );
+    f.ok("home", &["switch", "home"]);
+    let output = f
+        .command(
+            env!("CARGO_BIN_EXE_aas"),
+            false,
+            "home",
+            &["switch", "client"],
+        )
+        .env(
+            "CLAUDE_CONFIG_DIR",
+            f.dir
+                .join("aas/profiles")
+                .join(aas_core::naming::safe_profile_dir_name("claude", "home")),
+        )
+        .output()
+        .unwrap();
+    assert!(text(&output).contains("stays on claude/home"), "{output:?}");
+    let why = f.refused("home", &["login", "work", "claude"]);
+    assert!(why.contains("aas login claude work"), "{why}");
+    let why = f.refused("home", &["usage", "clent"]);
+    assert!(why.contains("aas usage client"), "{why}");
+    let why = f.refused("home", &["exec", "home", "--fallback", "clent"]);
+    assert!(why.contains("--fallback client"), "{why}");
 }

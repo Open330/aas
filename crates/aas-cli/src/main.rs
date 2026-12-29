@@ -152,6 +152,9 @@ enum Command {
     },
     /// Rank account candidates using quota observations (not a model compatibility guarantee).
     Candidates {
+        /// Only this provider's accounts, as with `--provider`.
+        #[arg(value_name = "PROVIDER", conflicts_with = "provider")]
+        only: Option<String>,
         #[arg(long)]
         provider: Option<String>,
         /// Exclude a stored account name; repeat for each attempted account.
@@ -440,11 +443,12 @@ async fn main() {
             .await
         }
         Command::Candidates {
+            only,
             provider,
             exclude,
             json,
             fresh,
-        } => candidates::run(&store, provider.as_deref(), &exclude, json, fresh).await,
+        } => candidates::run(&store, only.or(provider).as_deref(), &exclude, json, fresh).await,
         Command::Switch { provider, name } => cmd_switch(&store, &provider, name.as_deref()).await,
         Command::Rename { from, to } => cmd_rename(&store, &from, &to),
         Command::Email {
@@ -600,7 +604,15 @@ fn resolve_provider_name(
     match store.get_by_name(a)? {
         Some(acct) => Ok((acct.provider, a.to_string())),
         None if normalize_provider(a).is_some() => {
-            anyhow::bail!("Name the account too: <provider> <name>. See them with: aas list {a}")
+            let accounts = store.list(normalize_provider(a).as_deref())?;
+            let names: Vec<_> = accounts
+                .iter()
+                .map(|account| aas_core::naming::shell_arg(&account.name))
+                .collect();
+            anyhow::bail!(
+                "Name the account too: <provider> <name>. Stored for {a}: {}. What each has left: aas usage {a}",
+                if names.is_empty() { "none".to_string() } else { names.join(", ") }
+            )
         }
         None => Err(names::not_found(store, command, None, a)),
     }
@@ -633,6 +645,13 @@ fn hint_first_account(store: &AccountStore) -> anyhow::Result<()> {
     Ok(())
 }
 
+fn known_scope(store: &AccountStore, command: &str, typed: &str) -> anyhow::Result<()> {
+    if get_adapter(typed).is_none() && store.get_by_name(typed)?.is_none() {
+        return Err(names::not_found(store, command, None, typed));
+    }
+    Ok(())
+}
+
 async fn cmd_list(
     store: &AccountStore,
     provider: Option<&str>,
@@ -641,6 +660,9 @@ async fn cmd_list(
     sort: AccountSort,
     cache_mode: aas_providers::UsageCacheMode,
 ) -> anyhow::Result<()> {
+    if let Some(typed) = provider {
+        known_scope(store, if usage { "aas usage" } else { "aas list" }, typed)?;
+    }
     let (provs, single_name) = aas_providers::resolve_scope(store, provider)?;
     let live = live_credentials(&provs).await;
 
@@ -649,6 +671,10 @@ async fn cmd_list(
         let items =
             aas_providers::snapshot_sorted_with_cache(store, provider, sort, cache_mode).await?;
         background::refresh_stale(&items);
+        let ranked = match single_name {
+            None => candidates::rank_items(store, provider, &[], items.clone(), false)?,
+            Some(_) => Vec::new(),
+        };
         let rows: Vec<UsageRow> = items
             .into_iter()
             .map(|it| {
@@ -671,6 +697,7 @@ async fn cmd_list(
             hint_first_account(store)?;
         } else {
             render::render_usage_table(&rows);
+            candidates::print_next(&ranked);
         }
         return Ok(());
     }
@@ -1466,7 +1493,18 @@ async fn cmd_login(
         }
     };
     let Some(adapter) = get_adapter(&prov) else {
-        anyhow::bail!("Unknown provider: {prov}");
+        // `login work claude` for `login claude work`.
+        if let Some(meant) = name.as_deref().and_then(normalize_provider) {
+            anyhow::bail!(
+                "Unknown provider: {prov}. The provider comes before the name. Did you mean `aas login {meant} {}`?",
+                aas_core::naming::shell_arg(&prov)
+            );
+        }
+        anyhow::bail!(
+            "Unknown provider: {prov}. Give the provider, then a name for the account: aas login \
+             claude {}. Providers: claude, codex, grok, zai, kimi, pi, agy",
+            aas_core::naming::shell_arg(&prov)
+        );
     };
     let share_sel = resolve_share_selection(&share.to_opts(), Some(adapter.id()))?;
     let system_home = match name.as_deref() {
@@ -1599,6 +1637,7 @@ async fn cmd_switch(store: &AccountStore, a: &str, b: Option<&str>) -> anyhow::R
         ));
     }
     ui::success(format!("Switched {} → {}", adapter.id(), name));
+    here::warn_shell(store, adapter.id(), &name)?;
     if let Some(folders) = here::kept_folders(&prov, &name) {
         ui::hint(format!(
             "it is kept for {folders}, so elsewhere another account is started unless you name it"

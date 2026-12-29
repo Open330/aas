@@ -253,17 +253,13 @@ impl Place {
     }
 
     fn wrong_shell(&self, provider: &str, name: &str) -> anyhow::Error {
-        let mut vars = vec![crate::exec::agent_home_env(provider).unwrap_or_default()];
-        if provider == "claude" {
-            vars.push("CLAUDE_CODE_OAUTH_TOKEN");
-        }
         anyhow::anyhow!(
             "This shell is on {provider}/{name}, which is not one of the {provider} accounts for {}. \
              Nothing was started.\n  \
              Run one of them:        aas exec {provider}\n  \
              Take the shell off it:  unset {}",
             self.described(),
-            vars.join(" ")
+            shell_vars(provider)
         )
     }
 
@@ -307,6 +303,26 @@ pub fn kept_folders(provider: &str, name: &str) -> Option<String> {
     let folders = rules.kept_for(None, provider, name);
     let shown: Vec<_> = folders.iter().map(|folder| shown(&folder.path)).collect();
     (!shown.is_empty()).then(|| shown.join(" and "))
+}
+
+/// What puts a shell on one account, for `unset`.
+fn shell_vars(provider: &str) -> String {
+    let mut vars = vec![crate::exec::agent_home_env(provider).unwrap_or_default()];
+    if provider == "claude" {
+        vars.push("CLAUDE_CODE_OAUTH_TOKEN");
+    }
+    vars.join(" ")
+}
+
+/// After a switch: a terminal that `aas export` has put on another account does not follow it.
+pub fn warn_shell(store: &AccountStore, provider: &str, name: &str) -> anyhow::Result<()> {
+    if let Some(other) = shell_account(store, provider)?.filter(|other| other != name) {
+        ui::warn(format!(
+            "this terminal stays on {provider}/{other}, which was exported in it. To follow the switch:  unset {}",
+            shell_vars(provider)
+        ));
+    }
+    Ok(())
 }
 
 /// Every folder whose rule names an account.
@@ -576,7 +592,11 @@ fn print_bare(limited: &[String], setup: bool) -> anyhow::Result<()> {
             quoted(&miss, ""),
             verb(&miss, "keeps", "keep")
         ));
-        ui::hint(format!("in this one, first run:  {line}"));
+        ui::warn(format!(
+            "this terminal does not yet: plain {} still {} the account it had. Open a new one, or run:\n    {line}",
+            quoted(&miss, ""),
+            verb(&miss, "uses", "use")
+        ));
         return Ok(());
     }
     ui::warn(format!(

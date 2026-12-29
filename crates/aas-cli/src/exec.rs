@@ -807,7 +807,7 @@ async fn auto_pick(
             continue;
         }
         let of = place.folder().map(|folder| format!(", for {folder}"));
-        let summary = pick_summary(candidate, eligible);
+        let summary = pick_summary(candidate, Some(eligible));
         eprintln!("aas: → {summary}{}", of.unwrap_or_default());
         return Ok(Some(account));
     }
@@ -827,7 +827,10 @@ async fn auto_pick(
     Ok(None)
 }
 
-fn pick_summary(candidate: &crate::candidates::Candidate, eligible: usize) -> String {
+pub(crate) fn pick_summary(
+    candidate: &crate::candidates::Candidate,
+    eligible: Option<usize>,
+) -> String {
     let now = crate::candidates::now_ms();
     let mut line = candidate.id();
     if let Some(meter) = aas_core::pick::binding_meter(&candidate.meters, now) {
@@ -849,9 +852,24 @@ fn pick_summary(candidate: &crate::candidates::Candidate, eligible: usize) -> St
             ));
         }
     }
+    // The other windows matter too: a week with much left may have a tight five hours.
+    let binding = aas_core::pick::binding_meter(&candidate.meters, now).map(|m| &m.label);
+    for meter in &candidate.meters {
+        if Some(&meter.label) != binding && meter.used_pct.is_finite() {
+            line.push_str(&format!(
+                " · {} {}{:.0}% left",
+                meter.label,
+                if candidate.uncertain { "~" } else { "" },
+                aas_core::pick::effective_remaining(meter, now)
+            ));
+        }
+    }
     if let Some(score) = candidate.score {
         line.push_str(&format!(" · pace {:.2}×", score.pace));
     }
+    let Some(eligible) = eligible else {
+        return line;
+    };
     let plural = if eligible == 1 { "" } else { "s" };
     line.push_str(&format!("  ({eligible} candidate{plural}"));
     if let Some(age) = candidate
@@ -904,9 +922,13 @@ pub async fn cmd_exec(store: &AccountStore, name: &str, rest: &[String]) -> anyh
     let mut fallback_names = Vec::new();
     let mut seen = std::collections::HashSet::from([acct.name.clone()]);
     for name in &exec_args.fallback {
-        let candidate = store
-            .get_by_name(name)?
-            .ok_or_else(|| anyhow::anyhow!("Fallback account not found: {name}"))?;
+        let candidate = store.get_by_name(name)?.ok_or_else(|| {
+            let command = format!(
+                "aas exec {} --fallback",
+                aas_core::naming::shell_arg(&acct.name)
+            );
+            crate::names::not_found(store, &command, None, name)
+        })?;
         if candidate.provider != acct.provider || candidate.endpoint() != acct.endpoint() {
             anyhow::bail!(
                 "Fallback accounts must use the same provider and endpoint as the primary"
@@ -1303,7 +1325,7 @@ mod tests {
                 score: aas_core::pick::score(&meters, now),
                 meters,
             };
-            pick_summary(&candidate, 1)
+            pick_summary(&candidate, Some(1))
         };
         let passed = summary(now - 60_000, false);
         assert!(passed.contains("7d reset; not measured since"), "{passed}");

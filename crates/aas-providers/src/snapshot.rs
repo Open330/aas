@@ -36,7 +36,7 @@ pub enum UsageCacheMode {
 }
 
 /// One account's usage plus the bits a UI needs to group and mark it.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct AccountUsage {
     pub provider: String,
     pub name: String,

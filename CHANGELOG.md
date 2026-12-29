@@ -25,6 +25,12 @@ All notable user-facing changes are recorded here. The format follows
   picked or it falls back to the active one, and `--fallback` says which accounts come next.
 - `aas status` shows what runs in the current folder and terminal if that is not the active account, and lists
   providers without an account on one line.
+- `aas usage` ends with the account `aas exec <provider>` would start next and why, and says when the active
+  one is nearly out. It shows what is left of each window beside what is used. The line of an automatic pick
+  shows all windows of the account, not only the tightest.
+- `aas switch` says so if the terminal stays on another account because of `aas export`.
+- `aas candidates` takes the provider without `--provider` too, and `usage`, `list`, `login` and `--fallback`
+  suggest a command for a mistyped name or a wrong order, as the other commands do.
 - `aas remove` asks before it removes the active account or one that a folder uses. In a script it needs
   `--yes` for these.
 - `aas login <provider>` without a name stops if other accounts of the provider are stored, instead of adding
