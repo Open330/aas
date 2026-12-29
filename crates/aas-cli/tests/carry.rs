@@ -268,6 +268,21 @@ fn without_a_terminal_the_command_is_printed_and_works() {
     // A script is told how to go on by itself.
     let (_, said) = f.run("project", &["exec", "work", "--", "-p", "fix it"]);
     assert!(said.contains("aas exec work --fallback"), "{said}");
+    let (_, said) = f.run(
+        "project",
+        &["exec", "work", "--bypass", "--", "-p", "fix it"],
+    );
+    assert!(said.contains(" --bypass -- <arguments>"), "{said}");
+    f.run("client", &["here", "home", "--exec-only"]);
+    let (_, said) = f.run(
+        "client",
+        &["exec", "work", "--anyway", "--", "-p", "fix it"],
+    );
+    assert!(
+        said.contains("For an answer only") && !said.contains("--fallback"),
+        "{said}"
+    );
+    f.run("client", &["here", "--clear"]);
     // One that did not end at a limit says nothing.
     let (code, said) = f.run("project", &["exec", "home"]);
     assert_eq!(code, Some(0), "{said}");

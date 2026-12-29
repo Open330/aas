@@ -845,12 +845,16 @@ pub async fn offer(
             eprintln!(
                 "     That opens it in the terminal. For an answer only, as before, add:  -p <prompt>"
             );
-            // A script cannot be asked; it can name the next account beforehand.
-            eprintln!(
-                "     For a script that goes on by itself:  aas exec {} --fallback {} -- <arguments>",
-                shell_arg(&from.name),
-                shell_arg(&to.name)
-            );
+            // A script cannot be asked; it can name the next account beforehand. Where the folder
+            // refuses this one, that would not start.
+            if !place.is_limited() || place.names(&from.name) {
+                let options: String = options.iter().map(|o| format!(" {o}")).collect();
+                eprintln!(
+                    "     For a script that goes on by itself:  aas exec {} --fallback {}{options} -- <arguments>",
+                    shell_arg(&from.name),
+                    shell_arg(&to.name)
+                );
+            }
         }
         return Ok(None);
     }
