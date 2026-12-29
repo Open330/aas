@@ -422,14 +422,19 @@ fn print_bare(limited: &[String]) {
         bins.join(" and ")
     };
     if !follow.is_empty() {
-        ui::success(format!("plain {} keeps to this as well", quoted(&follow)));
+        ui::success(format!(
+            "plain {} {} to this as well",
+            quoted(&follow),
+            if follow.len() == 1 { "keeps" } else { "keep" }
+        ));
     }
     if miss.is_empty() {
         return;
     }
     ui::warn(format!(
-        "plain {} does not keep to this yet, only `aas exec {}` does",
+        "plain {} {} not keep to this yet, only `aas exec {}` does",
         quoted(&miss),
+        if miss.len() == 1 { "does" } else { "do" },
         miss[0]
     ));
     let there = miss
