@@ -20,6 +20,7 @@ login=$(sed -n 's/.*"accessToken":"\([^"]*\)".*/\1/p' "$home/.credentials.json")
 echo "ran $login with: $*"
 folder="$home/projects/$(pwd | sed 's/[^a-zA-Z0-9]/-/g')"
 mkdir -p "$folder"
+echo "$BEFORE" > "$folder/before.jsonl"
 id=11111111-1111-4111-8111-111111111111
 case "$*" in *--resume*) [ -f "$folder/$id.jsonl" ] && echo "found it" || echo "no such conversation";; esac
 now=$(date -u +%Y-%m-%dT%H:%M:%S.999Z)
@@ -28,6 +29,9 @@ work|tight) echo '{"type":"assistant","isApiErrorMessage":true,"error":"rate_lim
 *) echo '{"type":"assistant","timestamp":"'$now'","message":{"content":[{"type":"text","text":"done"}]}}' >> "$folder/$id.jsonl";;
 esac
 "#;
+
+/// Another conversation of the folder, closed just before.
+const BEFORE: &str = r#"{"type":"assistant","timestamp":"2026-01-01T00:00:00.000Z"}"#;
 
 const CODEX: &str = r#"
 login=$(sed -n 's/.*"refresh_token":"\([^"]*\)".*/\1/p' "$CODEX_HOME/auth.json")
@@ -106,6 +110,7 @@ impl Fixture {
             )
             .env("HOME", self.dir.join("home"))
             .env("SHELL", "/bin/zsh")
+            .env("BEFORE", BEFORE)
             .env("NO_COLOR", "1")
             .env("AAS_CONFIG_DIR", self.dir.join("aas"))
             .env("AAS_NO_KEYCHAIN", "1")

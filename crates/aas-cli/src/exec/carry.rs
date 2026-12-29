@@ -88,14 +88,16 @@ impl Watch {
         if let Some(own) = &self.own {
             changed.retain(|(id, _)| id == own);
         }
-        let [(id, file)] = changed.as_slice() else {
+        // The file may have been written in the second before this run; what it says is exact.
+        let mut during = changed.into_iter().filter_map(|(id, file)| {
+            let end = tail(&file)?;
+            said_since(&end, &self.since_iso).then_some((id, end))
+        });
+        let (Some((id, end)), None) = (during.next(), during.next()) else {
             return None;
         };
-        let why = limit_at_the_end(&self.provider, &tail(file)?, &self.since_iso)?;
-        Some(Stopped {
-            id: id.clone(),
-            why,
-        })
+        let why = limit_at_the_end(&self.provider, &end, &self.since_iso)?;
+        Some(Stopped { id, why })
     }
 
     fn changed_since(&self, file: &Path) -> bool {
@@ -169,6 +171,14 @@ fn tail(file: &Path) -> Option<String> {
     let mut bytes = Vec::new();
     file.take(TAIL).read_to_end(&mut bytes).ok()?;
     Some(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// Whether anything was added to the conversation since then.
+fn said_since(end: &str, since: &str) -> bool {
+    end.lines()
+        .rev()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .any(|line| line["timestamp"].as_str().is_some_and(|at| at >= since))
 }
 
 /// What the agent said, if the last answer of the conversation is that the account is used up.
