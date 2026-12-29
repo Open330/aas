@@ -931,11 +931,12 @@ pub fn can_ask_at_start(
 }
 
 /// Do not start on an account that has nothing left where another owner's has, and nobody can be
-/// asked: the agent would only fail.
+/// asked: the agent would only fail. With hardly anything left it would fail on the way, so that
+/// waits for the person's word too, once, if only email domains tell the two apart.
 pub async fn refuse_spent(
     store: &AccountStore,
     from: &AccountRecord,
-    window: &str,
+    (window, left): (&str, f64),
     always: &str,
     rest: &[String],
 ) -> anyhow::Result<()> {
@@ -946,10 +947,17 @@ pub async fn refuse_spent(
     if names_a_fallback(rest) || !uses_quota(&agent, &args) {
         return Ok(());
     }
-    let Ok(Some(next)) = next(store, from, 0.0).await else {
+    let spent = left <= 0.0;
+    // Only its conversations keep a person at a terminal from being asked: they see the warning.
+    let sees = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
+    if !spent && sees && opens_a_conversation(&agent, &args) {
+        return Ok(());
+    }
+    let Ok(Some(next)) = next(store, from, if spent { 0.0 } else { 10.0 }).await else {
         return Ok(());
     };
-    if !next.crosses {
+    let undecided = is_undecided(store, from, &next.account);
+    if !next.crosses || !(spent || undecided) {
         return Ok(());
     }
     // As it was typed, with aas's own options. What is too long to read is left out so that the shell
@@ -964,17 +972,37 @@ pub async fn refuse_spent(
         typed
     };
     anyhow::bail!(
-        "{0}/{1} has nothing left of its {window}, nor has any other {0} account {2}. Nothing was started.\n  \
-         Run the next one:      aas exec {3}{same}   ({4}; {5})\n  \
-         Try this one anyway:   aas exec {6}{same}\n  \
-         Pick among them all:   aas exec {0} --anyway{same}{always}",
+        "{0}/{1} has {2} left of its {window}, and no other {0} account {3} is known to have {9}. Nothing was started.\n  \
+         The next one:          {5}, {4}\n  \
+         Run that one:          aas exec {6}{same}\n  \
+         Run this one anyway:   aas exec {7}{same}\n  \
+         {8}",
         from.provider,
         from.name,
+        if spent {
+            "nothing".to_string()
+        } else {
+            format!("only {left:.0}%")
+        },
         whose(from.owner()),
-        shell_arg(&next.account.name),
         whose(next.account.owner()),
         next.summary,
-        shell_arg(&from.name)
+        shell_arg(&next.account.name),
+        shell_arg(&from.name),
+        if undecided {
+            format!(
+                "Or say once how to pick, and scripts start by themselves:\n    \
+                 any account for any work:       aas owner --together\n    \
+                 apart, {} is used up first:  aas owner --by-email",
+                from.name
+            )
+        } else {
+            format!(
+                "Pick among them all:   aas exec {} --anyway{same}{always}",
+                from.provider
+            )
+        },
+        if spent { "any" } else { "more than 10%" }
     )
 }
 

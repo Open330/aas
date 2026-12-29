@@ -721,9 +721,10 @@ fn whether_email_domains_matter_is_asked_once_when_it_costs_something() {
     let said_file = f.dir.join("aas/together.json");
     let start = || f.command("project", &["exec", "claude"]);
     left(4.0);
-    // Nobody to ask: nothing is decided and nothing crosses.
-    let (_, said) = f.run("project", &["exec", "claude"]);
-    assert!(said.contains("ran home") && !said_file.exists(), "{said}");
+    // Nobody to ask: nothing is decided, nothing crosses and nothing starts.
+    let (code, said) = f.run("project", &["exec", "claude"]);
+    assert_eq!(code, Some(1), "{said}");
+    assert!(!said.contains("ran ") && !said_file.exists(), "{said}");
     let (_, said) = f.run("project", &["usage", "claude"]);
     assert!(
         said.contains("aas exec claude → claude/home")
@@ -788,6 +789,111 @@ fn whether_email_domains_matter_is_asked_once_when_it_costs_something() {
     left(4.0);
     let (_, said) = f.run("project", &["exec", "claude"]);
     assert!(said.contains("ran work"), "{said}");
+}
+
+/// A script does not start on a nearly empty account while nobody said whether email domains matter.
+#[test]
+fn a_script_waits_for_the_word_about_email_domains() {
+    let f = Fixture::new();
+    f.run("project", &["email", "work", "me@company.example"]);
+    f.run("project", &["email", "home", "me@home.example"]);
+    f.run("project", &["hide", "tight"]);
+    f.run("project", &["switch", "home"]);
+    let left = |home: f64, work: f64| {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64;
+        let reading = |left: f64| {
+            json!({"fetchedAtMs":now,"usage":{"plan":"pro","headline":"","notes":[],"meters":[
+                {"label":"5h","used_pct":100.0 - left,"reset_ms":now + 7_200_000}]}})
+        };
+        let cache = json!({"version":1,"entries":{"claude/home":reading(home),
+            "claude/work":reading(work)}});
+        std::fs::write(f.dir.join("aas/usage-cache.json"), cache.to_string()).unwrap();
+    };
+    let script = ["exec", "claude", "-p", "hello"];
+    let said_file = f.dir.join("aas/together.json");
+    let runs = |args: &[&str], who: &str| {
+        let (code, said) = f.run("project", args);
+        assert!(
+            said.contains(&format!("ran {who} ")) && !said.contains("Nothing was started"),
+            "{args:?}: {said}"
+        );
+        (code, said)
+    };
+
+    left(4.0, 80.0);
+    let output = f.command("project", &script).output().unwrap();
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{said}");
+    assert!(output.stdout.is_empty(), "{output:?}");
+    for part in [
+        "claude/home has only 4% left of its 5h",
+        "Nothing was started",
+        ", of company.example\n",
+        "aas exec work -p hello\n",
+        "aas exec home -p hello\n",
+        "aas owner --together\n",
+        "aas owner --by-email",
+    ] {
+        assert!(said.contains(part), "{part}: {said}");
+    }
+    assert!(!said.contains("are not picked, but run by name"), "{said}");
+    // One that prints an answer and ends asks nobody in a terminal either.
+    let (code, said) = f.answered(f.command("project", &script), &[]);
+    assert_eq!(code, Some(1), "{said}");
+    assert!(!said.contains("ran "), "{said}");
+    // The table tells it beforehand.
+    let (_, said) = f.run("project", &["usage", "claude"]);
+    assert!(
+        said.contains("Nearly out, so without a terminal nothing starts"),
+        "{said}"
+    );
+
+    // The command that is named works, and a named account always starts.
+    runs(&["exec", "work", "-p", "hello"], "work");
+    left(4.0, 80.0);
+    let named = runs(&["exec", "home", "-p", "hello"], "home");
+    left(4.0, 80.0);
+    runs(&["home", "-p", "hello"], "home");
+    // So does whatever says how to pick, or uses no quota.
+    left(4.0, 80.0);
+    runs(&["exec", "claude", "--anyway", "-p", "hello"], "work");
+    left(4.0, 80.0);
+    runs(&["exec", "claude", "--", "--version"], "home");
+    left(4.0, 80.0);
+    runs(
+        &["exec", "claude", "--fallback", "work", "--", "-p", "hello"],
+        "aas-proxy-dummy",
+    );
+    // With more than a tenth left, or nothing better elsewhere, it starts.
+    left(11.0, 80.0);
+    runs(&script, "home");
+    left(4.0, 9.0);
+    runs(&script, "home");
+    f.run("project", &["hide", "work"]);
+    left(4.0, 80.0);
+    runs(&script, "home");
+    f.run("project", &["unhide", "work"]);
+
+    // Whoever answered is not stopped, and a named account starts as it did.
+    for (answer, who) in [("false", "home"), ("true", "work")] {
+        std::fs::write(&said_file, answer).unwrap();
+        left(4.0, 80.0);
+        runs(&script, who);
+        left(4.0, 80.0);
+        assert_eq!(
+            runs(&["exec", "home", "-p", "hello"], "home"),
+            named,
+            "{answer}"
+        );
+    }
+    std::fs::remove_file(&said_file).unwrap();
+    // Nor is one who said whose they are.
+    f.run("project", &["owner", "home", "me"]);
+    left(4.0, 80.0);
+    runs(&script, "home");
 }
 
 /// What is said about a nearly empty account is what a start does, whatever else is set.
@@ -1335,7 +1441,7 @@ fn with_nothing_left_of_an_owner_another_one_is_named_before_the_start() {
     assert_eq!(code, Some(1), "{said}");
     assert!(!said.contains("ran "), "{said}");
     assert!(
-        said.contains("aas exec home -p hello   (without an owner"),
+        said.contains("aas exec home -p hello\n") && said.contains(", without an owner\n"),
         "{said}"
     );
     assert!(!said.contains("--together"), "{said}");
@@ -1348,11 +1454,11 @@ fn with_nothing_left_of_an_owner_another_one_is_named_before_the_start() {
     // With aas's own options too: without `-i` the other login would see the shared conversations.
     let (_, said) = f.run("project", &["exec", "claude", "codex", "-i", "exec", "a b"]);
     assert!(
-        said.contains("aas exec home codex -i exec 'a b'   ("),
+        said.contains("aas exec home codex -i exec 'a b'\n"),
         "{said}"
     );
     let (_, said) = f.run("project", &["exec", "claude", "-b", "--", "-p", "hi"]);
-    assert!(said.contains("aas exec home -b -- -p hi   ("), "{said}");
+    assert!(said.contains("aas exec home -b -- -p hi\n"), "{said}");
     assert!(
         said.contains("aas exec claude --anyway -b -- -p hi"),
         "{said}"
@@ -1360,7 +1466,7 @@ fn with_nothing_left_of_an_owner_another_one_is_named_before_the_start() {
     let long = "word ".repeat(40);
     let (_, said) = f.run("project", &["exec", "claude", "-p", &long]);
     assert!(
-        said.contains("aas exec home <the same arguments>   ("),
+        said.contains("aas exec home <the same arguments>\n"),
         "{said}"
     );
     // A wrong option is reported instead.

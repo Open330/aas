@@ -179,6 +179,120 @@ fn a_folder_runs_only_its_accounts() {
     assert!(ran.contains("ran client"), "{ran}");
 }
 
+/// A folder for a client's Claude account does not start the private Codex account by itself.
+#[test]
+fn a_folder_keeps_the_providers_it_does_not_name_to_its_owners() {
+    let f = Fixture::new();
+    let emails = |of: &[(&str, &str)]| {
+        for (name, email) in of {
+            f.ok("home", &["email", name, email]);
+        }
+    };
+    emails(&[
+        ("client", "me@client.example"),
+        ("home", "me@home.example"),
+        ("client.codex", "me@client.example"),
+        ("home.codex", "me@home.example"),
+    ]);
+    f.ok("home", &["switch", "home.codex"]);
+    f.ok("home", &["shim", "install"]);
+    let there = "home/client/api";
+    let said = f.ok("home/client", &["here", "client", "--exec-only"]);
+    assert!(
+        said.contains(
+            "codex: picked only among those of client.example. By its name also runs: home.codex"
+        ),
+        "{said}"
+    );
+    // The folder's owner has one: it is picked, though the default one is another's.
+    let ran = f.ok(there, &["exec", "codex"]);
+    assert!(ran.contains("ran client.codex"), "{ran}");
+    let ran = text(&f.plain("codex", there));
+    assert!(ran.contains("ran client.codex"), "{ran}");
+    let said = f.ok(there, &["status"]);
+    assert!(
+        said.contains("not home.codex, which is of home.example"),
+        "{said}"
+    );
+    // Outside nothing changes.
+    let ran = f.ok("home/mine", &["exec", "codex"]);
+    assert!(ran.contains("ran home.codex"), "{ran}");
+    let ran = text(&f.plain("codex", "home/mine"));
+    assert!(ran.contains("ran home.codex"), "{ran}");
+
+    // It has none: nothing starts, and what does is named.
+    emails(&[("client.codex", "you@home.example")]);
+    let why = f.refused(there, &["exec", "codex"]);
+    for part in [
+        "~/client is for accounts of client.example",
+        "home.codex of home.example",
+        "aas exec <account>",
+        "aas here <account>",
+    ] {
+        assert!(why.contains(part), "{part}: {why}");
+    }
+    let plain = f.plain("codex", there);
+    assert!(
+        !plain.status.success() && !text(&plain).contains("ran "),
+        "{plain:?}"
+    );
+    let said = f.ok(there, &["here"]);
+    assert!(
+        said.contains("codex: no account of client.example, so none is picked"),
+        "{said}"
+    );
+    let said = f.ok(there, &["candidates", "codex"]);
+    assert_eq!(said.matches("other_owner").count(), 2, "{said}");
+    // By its name each runs, with nothing more to say.
+    for name in ["home.codex", "client.codex"] {
+        for args in [&["exec", name][..], &[name]] {
+            let ran = f.ok(there, args);
+            assert_eq!(ran, f.ok("home/mine", args), "{args:?}");
+            assert!(ran.contains(&format!("ran {name}")), "{ran}");
+        }
+    }
+    let ran = f.ok(there, &["exec", "codex", "--anyway"]);
+    assert!(ran.contains("ran home.codex"), "{ran}");
+
+    // An answer from before means what it meant.
+    let answer = f.dir.join("aas/together.json");
+    for before in ["true", "false"] {
+        std::fs::write(&answer, before).unwrap();
+        let ran = f.ok(there, &["exec", "codex"]);
+        assert!(ran.contains("ran home.codex"), "{before}: {ran}");
+        let said = f.ok(there, &["here"]);
+        assert!(said.contains("not limited here: codex"), "{said}");
+    }
+    // One given now keeps the folder's owners too.
+    f.ok("home", &["owner", "--by-email"]);
+    f.refused(there, &["exec", "codex"]);
+    f.ok("home", &["owner", "--together"]);
+    let ran = f.ok(there, &["exec", "codex"]);
+    assert!(ran.contains("ran home.codex"), "{ran}");
+    f.ok("home", &["owner", "--by-email"]);
+
+    // Named for the folder, it is one of its accounts.
+    f.ok(
+        "home/client",
+        &[
+            "here",
+            "home.codex",
+            "--shared",
+            "home.codex",
+            "--exec-only",
+        ],
+    );
+    let ran = f.ok(there, &["exec", "codex"]);
+    assert!(ran.contains("ran home.codex"), "{ran}");
+    f.ok("home/client", &["here", "--clear"]);
+
+    // An account whose email is not known says nothing about the others.
+    f.ok("home", &["email", "client", "--clear"]);
+    f.ok("home/client", &["here", "client", "--exec-only"]);
+    let ran = f.ok(there, &["exec", "codex"]);
+    assert!(ran.contains("ran home.codex"), "{ran}");
+}
+
 #[test]
 fn an_account_is_picked_elsewhere_only_if_shared_and_never_when_it_is_the_last() {
     let f = Fixture::new();

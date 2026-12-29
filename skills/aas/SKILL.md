@@ -33,6 +33,8 @@ folder rules (`aas here`), `other_owner` from whose the accounts are, by what th
 user said (`aas owner`) or else by the domains of their emails, `owner_unclear` if aas cannot tell which of them is
 in use: never use such an account, nor `--anyway`, unless the
 user asks for it. Run aas in the project folder, so that its rule applies.
+If `aas exec <provider>` starts nothing and names an account of another owner, that is the user's choice: ask, and
+run the named command only after a yes.
 An entry with reason `hidden` was set aside by the user: never pick it as an
 alternate unless the user names it.
 

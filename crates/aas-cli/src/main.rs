@@ -1119,7 +1119,7 @@ async fn cmd_active(store: &AccountStore, provider: &str) -> anyhow::Result<()> 
             // that another folder keeps.
             let (kept, free): (Vec<_>, Vec<_>) = accounts
                 .into_iter()
-                .partition(|account| place.is_kept(&account.name));
+                .partition(|account| place.leaves_out(&account.name).is_some());
             let mut is_free = false;
             for account in &free {
                 is_free |= exec::is_current_system_profile(&key, &account.name).await;

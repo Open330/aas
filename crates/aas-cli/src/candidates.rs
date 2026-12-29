@@ -253,6 +253,9 @@ pub async fn print_next(store: &AccountStore, ranked: &[Candidate]) -> anyhow::R
                 "  {start:15}   starts nothing: aas cannot tell whose account the CLI is signed in to. Choose the \
                  default:  aas switch <account>"
             )),
+            None if of.iter().all(|c| c.reason == "other_owner") => lines.push(format!(
+                "  {start:15}   starts nothing: the folder's accounts are someone else's (see: aas here)"
+            )),
             // Others may have plenty, and are only not picked.
             None if of.iter().any(|c| c.reason == "other_owner") => lines.push(format!(
                 "  {start:15}   none of the accounts it picks from is known to have quota left"
@@ -264,7 +267,9 @@ pub async fn print_next(store: &AccountStore, ranked: &[Candidate]) -> anyhow::R
         let now = now_ms();
         // The same as at the start: with hardly anything left, what another owner has is worth naming.
         if ready.first().is_none_or(|next| next.has_only(10.0)) {
-            let spent = |c: &&Candidate| c.active && !c.uncertain && c.has_only(0.0);
+            let spent = |c: &&Candidate| {
+                c.active && !c.uncertain && c.has_only(0.0) && c.reason != "other_owner"
+            };
             let from = ready.first().or_else(|| of.iter().find(|c| spent(c)));
             let other = of.iter().any(|c| c.reason == "other_owner");
             let asked = match from.filter(|_| other) {
@@ -289,7 +294,7 @@ pub async fn print_next(store: &AccountStore, ranked: &[Candidate]) -> anyhow::R
                 let without = if ready.is_empty() {
                     "Nothing left, so without a terminal nothing starts."
                 } else {
-                    "Nearly out."
+                    "Nearly out, so without a terminal nothing starts."
                 };
                 lines.push(format!(
                     "  {:15}   {without} In a terminal you are asked first whether to start on this one instead:",

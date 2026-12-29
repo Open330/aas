@@ -117,7 +117,8 @@ any work? Enter alone changes nothing. aas asks the same once when you store a s
 **Company and private accounts stay apart.** If your logins have different email domains, aas picks only among those of
 your default account's domain (among all while you have no default), and at a usage limit sends a conversation to another
 only after your `y`. When that would start you on a nearly empty account, aas asks once whether to go on this way or
-to pick among all, and keeps your answer. Addresses of public services such as gmail.com, and accounts without a known email, count as one group. Say it yourself with `aas owner work acme`, or
+to pick among all, and keeps your answer. A script cannot be asked: until you have answered, it starts nothing then, and
+prints the command to run instead. Addresses of public services such as gmail.com, and accounts without a known email, count as one group. Say it yourself with `aas owner work acme`, or
 let aas pick among all: `aas owner --together`.
 
 **When an account runs out,** close the agent. aas says which account is next and whose it is, and asks:
@@ -134,8 +135,9 @@ A `y` opens the same conversation there. Without a terminal, as with `claude -p`
 **Why that account:** the *pace* is the quota left for the time until it resets. At 1× it lasts just until then; the
 account with the highest pace is next, as its quota would otherwise expire unused.
 
-**A folder for one client:** `aas here client --setup` in it. The rule covers only the providers it names: with a Claude
-account it says nothing about Codex, and `aas here` shows what is not limited.
+**A folder for one client:** `aas here client --setup` in it. There aas picks only that account. For providers you
+did not name, as Codex, it picks only accounts of the same owner (here by email domain), and starts nothing if there is
+none. Any account still runs by its name, for the named provider with `--anyway`. `aas here` shows what holds.
 
 ## More
 

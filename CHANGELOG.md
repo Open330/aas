@@ -5,6 +5,16 @@ All notable user-facing changes are recorded here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- Two starts by a provider's name (`aas exec claude`) now start nothing where they used to start, unless you have said
+  whether email domains matter (`aas owner --together` or `--by-email`). A named account (`aas exec work`) starts as before.
+  - **Without a terminal, on a nearly empty account:** if the account picked has a tenth or less left and one of another
+    email domain has more, aas exits with 1 and prints the command that runs that one. With no such account it starts as before.
+  - **In a folder with accounts of its own:** a provider that the folder does not name is kept to the owners of the accounts
+    it does name. With a client's Claude account named, your private Codex account is no longer picked there; also not by
+    plain `codex` once it starts through aas. `aas here` shows it, and `aas here <account>` adds an account.
+
 ## [0.3.1] - 2026-12-30
 
 ### Changed

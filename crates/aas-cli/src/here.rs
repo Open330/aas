@@ -2,7 +2,8 @@
 //!
 //! The rule is kept with aas on this computer, never in the folder. It holds for the folder and
 //! everything below it, for each provider on its own: the nearest folder that names an account of
-//! the provider decides. An account given to a folder is not picked anywhere else, unless shared.
+//! the provider decides. For a provider that none names, accounts of owners other than those of the
+//! named accounts are not picked. An account given to a folder is not picked anywhere else, unless shared.
 
 use crate::ui;
 use aas_core::model::AccountRecord;
@@ -167,6 +168,65 @@ pub struct Place {
     unclear: bool,
     /// Nobody said whose any is, so only the emails keep them apart.
     by_email: bool,
+    /// The folder that names accounts of other providers only: `others` are of none of their owners.
+    of_folder: Option<String>,
+}
+
+/// Whose accounts a folder names, for a provider that it does not name.
+struct FolderOwners {
+    folder: String,
+    owners: Vec<Option<String>>,
+}
+
+impl FolderOwners {
+    /// `None` if a folder names accounts of the provider, or if it is not known whose the named ones are.
+    fn of(
+        store: &AccountStore,
+        rules: &Rules,
+        dir: &Path,
+        provider: &str,
+    ) -> anyhow::Result<Option<Self>> {
+        if rules.nearest(dir, provider).is_some() || !store.folders_keep_owners() {
+            return Ok(None);
+        }
+        let Some(folder) = dir.ancestors().find_map(|above| {
+            let mut folders = rules.folders.iter();
+            folders.find(|folder| same_folder(&folder.path, above))
+        }) else {
+            return Ok(None);
+        };
+        let mut owners: Vec<Option<String>> = Vec::new();
+        for entry in &folder.accounts {
+            let Some(account) = store.get(&entry.provider, &entry.name)? else {
+                continue;
+            };
+            // A key without an email says nothing; one of a public mail service has no owner.
+            let known = account.owner().is_some() || account.email.is_some();
+            let owner = account.owner().map(str::to_string);
+            if known && !owners.contains(&owner) {
+                owners.push(owner);
+            }
+        }
+        Ok((!owners.is_empty()).then(|| Self {
+            folder: shown(&folder.path),
+            owners,
+        }))
+    }
+
+    fn has(&self, owner: Option<&str>) -> bool {
+        let mut owners = self.owners.iter();
+        owners.any(|of| aas_core::model::same_owner(of.as_deref(), owner))
+    }
+
+    fn name(&self) -> Option<String> {
+        let named: Vec<_> = self.owners.iter().flatten().map(String::as_str).collect();
+        let more = if self.has(None) {
+            ", or without an owner"
+        } else {
+            ""
+        };
+        (!named.is_empty()).then(|| named.join(" or ") + more)
+    }
 }
 
 /// Whose accounts may be picked, besides what the folder says.
@@ -300,12 +360,24 @@ fn of_others(
 impl Place {
     pub fn scoped(store: &AccountStore, provider: &str, scope: Scope) -> anyhow::Result<Self> {
         let mut place = Self::by_folder(store, provider)?;
-        (place.owner, place.others, place.unclear) =
-            of_others(store, provider, scope, place.is_limited())?;
+        let (owner, others, unclear) = of_others(store, provider, scope, place.is_limited())?;
+        // For a new start the folder's owners come before the one of the account in use. A
+        // conversation that goes on is asked about, or its account was named.
+        let new = matches!(scope, Scope::Here | Scope::Resume);
+        let narrower = unclear
+            || (!others.is_empty()
+                && !place
+                    .others
+                    .iter()
+                    .any(|(_, of)| aas_core::model::same_owner(of.as_deref(), owner.as_deref())));
         let accounts = store.list(Some(provider))?;
         place.by_email = accounts
             .iter()
             .all(|account| account.said_owner().is_none());
+        if !new || place.others.is_empty() || narrower {
+            (place.owner, place.others, place.unclear) = (owner, others, unclear);
+            place.of_folder = None;
+        }
         Ok(place)
     }
 
@@ -335,11 +407,27 @@ impl Place {
                 kept.push((account.name, folders.join(" and ")));
             }
         }
-        Ok(Self {
+        let mut place = Self {
             only,
             kept,
             ..Self::default()
-        })
+        };
+        let accounts = store.list(Some(provider))?;
+        let of = match dir.as_deref() {
+            Some(dir) => FolderOwners::of(store, &rules, dir, provider)?,
+            None => None,
+        };
+        if let Some(of) = of {
+            let others = accounts.iter().filter(|account| !of.has(account.owner()));
+            place.others = others
+                .map(|account| (account.name.clone(), account.owner().map(str::to_string)))
+                .collect();
+            if !place.others.is_empty() {
+                place.owner = of.name();
+                place.of_folder = Some(of.folder);
+            }
+        }
+        Ok(place)
     }
 
     pub fn is_limited(&self) -> bool {
@@ -411,8 +499,16 @@ impl Place {
             return Some(format!("only {}", names.join(", ")));
         }
         let active = active?;
-        let (_, folder) = self.kept.iter().find(|(name, _)| name == active)?;
-        Some(format!("not {active}, which is for {folder}"))
+        if let Some((_, folder)) = self.kept.iter().find(|(name, _)| name == active) {
+            return Some(format!("not {active}, which is for {folder}"));
+        }
+        let folder = self.of_folder.as_ref()?;
+        let (_, owner) = self.others.iter().find(|(name, _)| name == active)?;
+        Some(format!(
+            "not {active}, which is {}: {folder} is for accounts {}",
+            whose(owner.as_deref()),
+            whose(self.owner())
+        ))
     }
 
     pub fn folder(&self) -> Option<&str> {
@@ -480,6 +576,15 @@ impl Place {
                      Run one of them:       aas exec <account>\n  \
                      Choose the default:    aas switch <account>\n  \
                      Pick among them all:   aas exec {provider} --anyway",
+                    all.join(", ")
+                );
+            }
+            if let Some(folder) = &self.of_folder {
+                return anyhow::anyhow!(
+                    "{folder} is for accounts {}, and no {provider} account is; there are: {}. Nothing was started.\n  \
+                     Run one of them once:  aas exec <account>\n  \
+                     Use one here always:   aas here <account>",
+                    whose(self.owner()),
                     all.join(", ")
                 );
             }
@@ -924,6 +1029,31 @@ fn print_rule(store: &AccountStore, rules: &Rules, dir: &Path) -> anyhow::Result
     for (provider, name, note) in &lines {
         println!("  {provider:a$}  {name:b$}  {}", ui::dim(note));
     }
+    let mut free = Vec::new();
+    for provider in open {
+        let accounts = store.list(Some(&provider))?;
+        let of = FolderOwners::of(store, rules, dir, &provider)?;
+        let (picked, others): (Vec<_>, Vec<_>) = accounts
+            .iter()
+            .partition(|account| of.as_ref().is_none_or(|of| of.has(account.owner())));
+        let Some(of) = of.filter(|_| !others.is_empty()) else {
+            free.push(provider);
+            continue;
+        };
+        let others: Vec<_> = others.iter().map(|a| a.name.as_str()).collect();
+        let (whose, others) = (whose(of.name().as_deref()), others.join(", "));
+        println!(
+            "  {}",
+            ui::dim(&if picked.is_empty() {
+                format!("{provider}: no account {whose}, so none is picked. By its name one runs: {others}")
+            } else {
+                format!(
+                    "{provider}: picked only among those {whose}. By its name also runs: {others}"
+                )
+            })
+        );
+    }
+    let open = free;
     if !open.is_empty() {
         println!(
             "  {}",
