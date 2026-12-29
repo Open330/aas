@@ -184,7 +184,7 @@ pub fn rank_items(
 
 /// Under the usage table: what `aas exec <provider>` would start now, and whether the account that
 /// plain `claude` or `codex` uses is nearly out.
-pub fn print_next(ranked: &[Candidate]) {
+pub fn print_next(store: &AccountStore, ranked: &[Candidate]) -> anyhow::Result<()> {
     let mut providers: Vec<&str> = ranked.iter().map(|c| c.provider.as_str()).collect();
     providers.sort_unstable();
     providers.dedup();
@@ -218,20 +218,45 @@ pub fn print_next(ranked: &[Candidate]) {
         let Some((active, meter, left)) = low else {
             continue;
         };
-        let mut line = format!(
+        lines.push(format!(
             "  {:15}   {}, the active one, is nearly out: {} {left:.0}% left",
             "", active.name, meter.label
-        );
-        if let Some(next) = of.iter().find(|c| c.eligible && !c.active) {
-            line.push_str(&format!(
-                ". Leave it for good: aas switch {}",
-                aas_core::naming::shell_arg(&next.name)
-            ));
+        ));
+        let Some(next) = of.iter().find(|c| c.eligible && !c.active) else {
+            continue;
+        };
+        let shared = |name: &str| -> anyhow::Result<bool> {
+            let account = store.get(provider, name)?;
+            Ok(account.is_some_and(|account| {
+                let share = account.share.as_ref();
+                share.is_none_or(|parts| parts.iter().any(|part| part == "sessions"))
+            }))
+        };
+        let last = match provider {
+            "claude" => Some("--continue"),
+            "codex" => Some("resume --last"),
+            _ => None,
+        };
+        // Accounts that share their sessions can go on with each other's conversations.
+        if let Some(last) =
+            last.filter(|_| of.iter().find(|c| c.eligible).is_some_and(|c| !c.active))
+        {
+            if shared(&active.name)? && shared(&next.name)? {
+                lines.push(format!(
+                    "  {:15}   go on with your last conversation in this folder:  aas exec {provider} -- {last}",
+                    ""
+                ));
+            }
         }
-        lines.push(line);
+        lines.push(format!(
+            "  {:15}   make {} the default of every terminal:  aas switch {}",
+            "",
+            next.name,
+            aas_core::naming::shell_arg(&next.name)
+        ));
     }
     if lines.is_empty() {
-        return;
+        return Ok(());
     }
     let limited = ranked.iter().any(|c| c.reason == "not_for_this_folder");
     println!(
@@ -241,6 +266,7 @@ pub fn print_next(ranked: &[Candidate]) {
     for line in lines {
         println!("{line}");
     }
+    Ok(())
 }
 
 pub async fn run(

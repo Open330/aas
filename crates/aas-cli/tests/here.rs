@@ -400,4 +400,13 @@ fn what_would_be_lost_or_misunderstood_stops_first() {
     assert!(why.contains("aas usage client"), "{why}");
     let why = f.refused("home", &["exec", "home", "--fallback", "clent"]);
     assert!(why.contains("--fallback client"), "{why}");
+    let said = f.ok("home", &["switch", "home"]);
+    assert!(said.contains("back: aas switch claude client"), "{said}");
+    for command in ["exec", "switch"] {
+        let why = f.refused("home", &[command]);
+        assert!(
+            why.contains("Which account?") && why.contains("home.codex"),
+            "{why}"
+        );
+    }
 }

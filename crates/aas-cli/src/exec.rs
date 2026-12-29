@@ -569,6 +569,9 @@ async fn resolve_exec_target(
     crate::names::refuse_mistyped_option(rest)?;
     let (anyway, rest) = take_anyway(rest);
     let rest = rest.as_slice();
+    if anyway {
+        crate::here::say_anyway(store, name)?;
+    }
     if let Some(account) = store.get_by_name(name)? {
         let place = place_of(store, &account.provider, anyway)?;
         // The shim names the active account, which nobody chose for this folder.

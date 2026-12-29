@@ -241,7 +241,7 @@ enum Command {
     Remove {
         /// `[provider] <name>`
         args: Vec<String>,
-        /// Do not ask about an account that is in use.
+        /// Do not ask. Needed in a script for the active account, or one that a folder uses.
         #[arg(long, short)]
         yes: bool,
     },
@@ -512,7 +512,34 @@ async fn main() {
 
 fn parse_cli_with_default_exec(store: &AccountStore) -> anyhow::Result<Cli> {
     let args = rewrite_default_exec_args(store, std::env::args_os().collect())?;
-    Ok(Cli::parse_from(args))
+    let error = match Cli::try_parse_from(&args) {
+        Ok(cli) => return Ok(cli),
+        Err(error) => error,
+    };
+    let command = args.get(1).map(|word| word.to_string_lossy().into_owned());
+    let command = match command.as_deref() {
+        Some("exec" | "e") => "aas exec",
+        Some("switch" | "s") => "aas switch",
+        _ => error.exit(),
+    };
+    if error.kind() != clap::error::ErrorKind::MissingRequiredArgument {
+        error.exit();
+    }
+    let accounts = store.list(None)?;
+    let names: Vec<_> = accounts
+        .iter()
+        .map(|account| aas_core::naming::shell_arg(&account.name))
+        .collect();
+    let Some(first) = names.first() else {
+        error.exit()
+    };
+    ui::error(format!("Which account? For example: {command} {first}"));
+    ui::hint(format!("stored: {}", names.join(", ")));
+    if command == "aas exec" {
+        ui::hint("or a provider, to let aas pick the account: aas exec claude");
+    }
+    ui::hint("what each has left: aas usage");
+    std::process::exit(2);
 }
 
 /// Whether `word` names a subcommand or one of its aliases. Asked of clap rather than a list kept
@@ -682,6 +709,15 @@ async fn cmd_list(
                 let stored = secure_store::get_secret(&it.provider, &it.name);
                 let current = matches!((&stored, &live_cred), (Some(s), Some(l)) if exec::same_credential(&it.provider, s, l));
                 UsageRow {
+                    note: ranked
+                        .iter()
+                        .find(|c| c.provider == it.provider && c.name == it.name)
+                        .and_then(|c| match c.reason {
+                            "hidden" => Some("hidden"),
+                            "not_for_this_folder" => Some("not for this folder"),
+                            "kept_for_another_folder" => Some("for another folder"),
+                            _ => None,
+                        }),
                     uncertain: it.uncertain,
                     provider: it.provider,
                     name: it.name,
@@ -697,7 +733,7 @@ async fn cmd_list(
             hint_first_account(store)?;
         } else {
             render::render_usage_table(&rows);
-            candidates::print_next(&ranked);
+            candidates::print_next(store, &ranked)?;
         }
         return Ok(());
     }
@@ -718,7 +754,7 @@ async fn cmd_list(
             println!("{}", ui::heading(&format!("{}:", p.id())));
             for a in &accts {
                 let cred = match secure_store::get_secret_result(p.id(), &a.name) {
-                    Ok(Some(raw)) => format!("(stored, {} bytes, hidden)", raw.len()),
+                    Ok(Some(raw)) => format!("(stored, {} bytes, not shown)", raw.len()),
                     Ok(None) => "(none)".into(),
                     Err(error) => format!("(unreadable: {error})"),
                 };
@@ -1630,6 +1666,7 @@ async fn cmd_switch(store: &AccountStore, a: &str, b: Option<&str>) -> anyhow::R
     let Some(adapter) = get_adapter(&prov) else {
         anyhow::bail!("Unknown provider: {prov}");
     };
+    let before = store.get_active(adapter.id())?;
     if let Some(owner) = adapter.switch_to(&name).await? {
         ui::success(format!(
             "Saved the login that was in use to {}/{owner}, which held an older copy",
@@ -1637,6 +1674,13 @@ async fn cmd_switch(store: &AccountStore, a: &str, b: Option<&str>) -> anyhow::R
         ));
     }
     ui::success(format!("Switched {} → {}", adapter.id(), name));
+    if let Some(before) = before.filter(|before| *before != name) {
+        ui::hint(format!(
+            "it was {before}; back: aas switch {} {}",
+            adapter.id(),
+            aas_core::naming::shell_arg(&before)
+        ));
+    }
     here::warn_shell(store, adapter.id(), &name)?;
     if let Some(folders) = here::kept_folders(&prov, &name) {
         ui::hint(format!(
@@ -1707,16 +1751,23 @@ fn cmd_email(
 fn confirm_removal(store: &AccountStore, provider: &str, name: &str) -> anyhow::Result<()> {
     let active = store.get_active(provider)?.as_deref() == Some(name);
     let uses = match here::folders_of(provider, name) {
-        Some(folders) => format!("the account of {folders}"),
-        None if active => format!("the active {provider} account"),
-        None => return Ok(()),
+        Some(folders) => Some(format!("the account of {folders}")),
+        None if active => Some(format!("the active {provider} account")),
+        None => None,
     };
+    let is = uses.as_ref().map_or(String::new(), |uses| {
+        format!("{provider}/{name} is {uses}. ")
+    });
     if let Some(yes) = ui::ask(&format!(
-        "{provider}/{name} is {uses}. Remove its login from aas?"
+        "{is}Remove the login of {provider}/{name} from aas? To have it back you sign in again."
     ))? {
         anyhow::ensure!(yes, "Nothing was removed.");
         return Ok(());
     }
+    // A script that removes an account nothing depends on means it.
+    let Some(uses) = uses else {
+        return Ok(());
+    };
     anyhow::bail!(
         "{provider}/{name} is {uses}. Nothing was removed.\n  \
          Remove it all the same:  aas remove {provider} {0} --yes   (its login has to be signed in to again)\n  \
@@ -1782,6 +1833,10 @@ fn cmd_remove(store: &AccountStore, args: &[String], yes: bool) -> anyhow::Resul
                 ));
             } else {
                 ui::success(format!("Removed {prov}/{name}"));
+                ui::hint(format!(
+                    "to have it back, sign in again: aas login {prov} {}",
+                    aas_core::naming::shell_arg(&name)
+                ));
             }
             if let Err(error) = secure_store::delete_claude_own_item(&prov, &name) {
                 ui::warn(format!(

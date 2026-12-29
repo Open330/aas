@@ -262,7 +262,8 @@ within 10 minutes sinks it below the rest. So 40% of a week that resets tomorrow
 
 The choice and its reason go to stderr (`aas: → codex/work  7d 40% left · resets 1d 0h · 5h 90% left ·
 pace 2.80×  (3 candidates, cached 2m)`). `aas usage` ends with the same line for each provider and says when
-the active account is nearly out, and `aas candidates <provider>` lists the whole ranking, with
+the active account is nearly out, with the command that goes on with your last conversation on the next one
+(accounts share their sessions unless you isolate them), and `aas candidates <provider>` lists the whole ranking, with
 what is left of each window and the pace of every account. Usage
 comes from the same 10-minute cache as `usage`; if it is not available within 4 seconds, or no
 account has usable quota, the provider's active account runs instead. A system profile is not

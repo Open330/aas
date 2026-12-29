@@ -247,7 +247,7 @@ fn listing_with_debug_never_prints_a_credential() {
     assert!(r.status.success(), "{r:?}");
     let stdout = String::from_utf8_lossy(&r.stdout);
     assert!(
-        stdout.contains("work") && stdout.contains("hidden"),
+        stdout.contains("work") && stdout.contains("not shown"),
         "{stdout}"
     );
     assert!(!stdout.contains("synthetic"), "{stdout}");

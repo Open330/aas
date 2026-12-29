@@ -266,7 +266,12 @@ fn vault_passphrase() -> anyhow::Result<String> {
         }
         return Ok(passphrase);
     }
-    let first = rpassword::prompt_password("Vault passphrase: ")?;
+    let first = rpassword::prompt_password("Vault passphrase: ").map_err(|error| {
+        anyhow::anyhow!(
+            "could not ask for the vault passphrase ({error}). Without a terminal, give it in \
+             AAS_VAULT_PASSPHRASE"
+        )
+    })?;
     if first.is_empty() {
         anyhow::bail!("vault passphrase cannot be empty");
     }

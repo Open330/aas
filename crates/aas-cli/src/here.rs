@@ -325,6 +325,22 @@ pub fn warn_shell(store: &AccountStore, provider: &str, name: &str) -> anyhow::R
     Ok(())
 }
 
+/// A run with `--anyway` says which rule it leaves aside.
+pub fn say_anyway(store: &AccountStore, target: &str) -> anyhow::Result<()> {
+    let provider = match store.get_by_name(target)? {
+        Some(account) => account.provider,
+        None => aas_core::naming::normalize_provider(target).unwrap_or_default(),
+    };
+    let place = Place::now(store, &provider)?;
+    if place.is_limited() {
+        eprintln!(
+            "aas: --anyway: this run is outside the rule of {}",
+            place.described()
+        );
+    }
+    Ok(())
+}
+
 /// Every folder whose rule names an account.
 pub fn folders_of(provider: &str, name: &str) -> Option<String> {
     let rules = Rules::load().ok()?;

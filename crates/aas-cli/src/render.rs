@@ -15,6 +15,8 @@ pub struct UsageRow {
     pub usage: Usage,
     /// The meters are an older reading (see `AccountUsage::uncertain`).
     pub uncertain: bool,
+    /// Why no automatic pick here takes it, if the user has set it aside.
+    pub note: Option<&'static str>,
 }
 
 /// Rounded, dynamically-arranged base table shared by every view.
@@ -33,11 +35,14 @@ fn tighten(t: &mut Table) {
     }
 }
 
-fn account_cell(name: &str, email: &Option<String>) -> Cell {
+fn account_cell(name: &str, email: &Option<String>, note: Option<&str>) -> Cell {
     let mut s = name.to_string();
     if let Some(e) = email {
         s.push('\n');
         s.push_str(e);
+    }
+    if let Some(note) = note {
+        s.push_str(&format!("\n({note})"));
     }
     Cell::new(s)
 }
@@ -90,7 +95,7 @@ pub fn render_list_table(rows: &[ListRow]) {
         table.add_row(vec![
             marker_cell(r.active, r.current_in_system),
             Cell::new(&r.provider),
-            account_cell(&r.name, &r.email),
+            account_cell(&r.name, &r.email, None),
             Cell::new(txt).fg(color),
         ]);
     }
@@ -322,7 +327,7 @@ pub fn render_usage_table(rows: &[UsageRow]) {
         table.add_row(vec![
             marker_cell(r.active, r.current_in_system),
             Cell::new(&r.provider),
-            account_cell(&r.name, &r.email),
+            account_cell(&r.name, &r.email, r.note),
             Cell::new(plan_label(&r.usage)),
             Cell::new(usage),
             Cell::new(reset),
@@ -410,6 +415,7 @@ mod tests {
             current_in_system: false,
             usage: Usage::error("t", format!("refused (HTTP 401). Sign in again: {command}")),
             uncertain: false,
+            note: None,
         };
         let rows = [row];
         assert!(broken_commands(&format!("| {command} |"), &rows).is_empty());
