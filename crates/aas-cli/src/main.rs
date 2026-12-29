@@ -255,6 +255,9 @@ enum Command {
         /// shell's startup file. Needed once.
         #[arg(long, conflicts_with_all = ["clear", "list"])]
         setup: bool,
+        /// Make the rule for `aas exec` alone: plain `claude` and `codex` do not keep to it.
+        #[arg(long, conflicts_with_all = ["clear", "list", "setup"])]
+        exec_only: bool,
         /// For the wrappers: may a shell that is already on an account run its CLI here?
         #[arg(long, value_name = "PROVIDER", hide = true, exclusive = true)]
         holds: Option<String>,
@@ -435,6 +438,7 @@ async fn main() {
             clear,
             list,
             setup,
+            exec_only,
             holds,
         } => match holds {
             Some(provider) => {
@@ -444,7 +448,7 @@ async fn main() {
                 }
                 Ok(())
             }
-            None => here::run(&store, &accounts, &shared, clear, list, setup),
+            None => here::run(&store, &accounts, &shared, clear, list, setup, exec_only),
         },
         Command::Unhide { args } => cmd_set_hidden(&store, &args, false),
         Command::Refresh {
@@ -901,8 +905,10 @@ async fn cmd_status(store: &AccountStore, provider: Option<&str>) -> anyhow::Res
         Some(p) => vec![normalize_provider_key(p)],
         None => all_providers().iter().map(|p| p.id().to_string()).collect(),
     };
-    let mut rows: Vec<(String, Option<String>)> = Vec::new();
-    for provider in provs {
+    let mut rows: Vec<render::StatusRow> = Vec::new();
+    let mut without = Vec::new();
+    for prov in provs {
+        let provider = prov.clone();
         let mut active = store.get_active(&provider)?;
         if active.is_none() {
             // Nothing was switched to yet: the CLI uses the login it had, which `aas load` stored.
@@ -913,9 +919,31 @@ async fn cmd_status(store: &AccountStore, provider: Option<&str>) -> anyhow::Res
                 }
             }
         }
-        rows.push((provider, active));
+        if active.is_none() && store.list(Some(&prov))?.is_empty() {
+            without.push(prov.clone());
+        }
+        let here = match here::Place::now(store, &prov) {
+            Ok(place) => place.instead_of(active.as_deref()),
+            Err(error) => Some(format!("unknown: {error}")),
+        };
+        rows.push(render::StatusRow {
+            provider: prov,
+            active,
+            here,
+        });
+    }
+    if without.len() < rows.len() {
+        rows.retain(|row| !without.contains(&row.provider));
+    } else {
+        without.clear();
     }
     render::render_status_table(&rows);
+    if !without.is_empty() {
+        println!(
+            "{}",
+            ui::dim(&format!("no account: {}", without.join(", ")))
+        );
+    }
     Ok(())
 }
 

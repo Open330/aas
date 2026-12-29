@@ -98,15 +98,34 @@ pub fn render_list_table(rows: &[ListRow]) {
     println!("{table}");
 }
 
-pub fn render_status_table(rows: &[(String, Option<String>)]) {
+pub struct StatusRow {
+    pub provider: String,
+    pub active: Option<String>,
+    /// What the rule of the current folder makes of it.
+    pub here: Option<String>,
+}
+
+pub fn render_status_table(rows: &[StatusRow]) {
     let mut table = new_table();
-    table.set_header(vec!["Provider", "Active"]);
-    for (prov, active) in rows {
-        let cell = match active {
+    let limited = rows.iter().any(|row| row.here.is_some());
+    let mut header = vec!["Provider", "Active"];
+    if limited {
+        header.push("In this folder");
+    }
+    table.set_header(header);
+    for row in rows {
+        let cell = match &row.active {
             Some(n) => Cell::new(n).fg(Color::Green),
             None => Cell::new("(none)").fg(Color::DarkGrey),
         };
-        table.add_row(vec![Cell::new(prov), cell]);
+        let mut cells = vec![Cell::new(&row.provider), cell];
+        if limited {
+            cells.push(match &row.here {
+                Some(here) => Cell::new(here).fg(Color::Yellow),
+                None => Cell::new("no rule").fg(Color::DarkGrey),
+            });
+        }
+        table.add_row(cells);
     }
     tighten(&mut table);
     println!("{table}");

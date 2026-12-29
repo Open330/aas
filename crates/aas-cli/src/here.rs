@@ -224,6 +224,16 @@ impl Place {
         }
     }
 
+    /// What runs in this folder where that is not simply the active account, for `aas status`.
+    pub fn instead_of(&self, active: Option<&str>) -> Option<String> {
+        if let Some((_, names)) = &self.only {
+            return Some(format!("only {}", names.join(", ")));
+        }
+        let active = active?;
+        let (_, folder) = self.kept.iter().find(|(name, _)| name == active)?;
+        Some(format!("not {active}, which is for {folder}"))
+    }
+
     pub fn folder(&self) -> Option<&str> {
         self.only.as_ref().map(|(folder, _)| folder.as_str())
     }
@@ -465,14 +475,49 @@ fn print_rule(store: &AccountStore, rules: &Rules, dir: &Path) -> anyhow::Result
     Ok(limited)
 }
 
-/// Whether the bare CLIs keep to the rule, and what is missing if not. `setup` or a yes in the
-/// terminal adds it to the shell's startup file.
-fn print_bare(limited: &[String], setup: bool, may_ask: bool) -> anyhow::Result<()> {
-    let bins: Vec<&str> = limited
-        .iter()
-        .filter(|provider| crate::shim::SHIMMABLE.contains(&provider.as_str()))
-        .filter_map(|provider| crate::exec::agent_bin(provider))
+/// The CLIs of these providers that can keep to a folder by themselves.
+fn bare_bins<'a>(providers: impl IntoIterator<Item = &'a str>) -> Vec<&'static str> {
+    providers
+        .into_iter()
+        .filter(|provider| crate::shim::SHIMMABLE.contains(provider))
+        .filter_map(crate::exec::agent_bin)
+        .collect()
+}
+
+/// A rule that plain `claude` walks past looks kept and is not. So where that can be helped, and
+/// nobody has said which of the two is wanted, no rule is made. Returns whether to set it up.
+fn whole_rule(providers: &[&str], words: &[String], shared: &[String]) -> anyhow::Result<bool> {
+    let miss: Vec<&str> = bare_bins(providers.iter().copied())
+        .into_iter()
+        .filter(|bin| !crate::shim::follows(bin) && crate::shim::shim_dir().join(bin).is_file())
         .collect();
+    let (file, line) = crate::shim::path_line();
+    if miss.is_empty() || cfg!(windows) || crate::shim::has_line(&file, &line) {
+        return Ok(false);
+    }
+    let bins: Vec<_> = miss.iter().map(|bin| format!("`{bin}`")).collect();
+    let (bins, file) = (bins.join(" and "), shown(&file));
+    if let Some(answer) = agreed(&bins, &file)? {
+        return Ok(answer);
+    }
+    let mut command = "aas here".to_string();
+    for word in words {
+        command.push_str(&format!(" {}", shell_arg(word)));
+    }
+    for word in shared {
+        command.push_str(&format!(" --shared {}", shell_arg(word)));
+    }
+    anyhow::bail!(
+        "Plain {bins} would not keep to this yet, only `aas exec` would. No rule was made; say which you want:\n  \
+         Plain {bins} too:   {command} --setup      (once for all folders: adds a line to {file})\n  \
+         Only `aas exec`:   {command} --exec-only"
+    )
+}
+
+/// Whether the bare CLIs keep to the rule, and what is missing if not. `setup` adds it to the
+/// shell's startup file.
+fn print_bare(limited: &[String], setup: bool) -> anyhow::Result<()> {
+    let bins = bare_bins(limited.iter().map(String::as_str));
     let (follow, miss): (Vec<&str>, Vec<&str>) =
         bins.iter().partition(|bin| crate::shim::follows(bin));
     let quoted = |bins: &[&str], before: &str| {
@@ -497,7 +542,7 @@ fn print_bare(limited: &[String], setup: bool, may_ask: bool) -> anyhow::Result<
     let at = shown(&file);
     let possible = there && !cfg!(windows);
     let mut added = crate::shim::has_line(&file, &line);
-    if possible && !added && (setup || (may_ask && agreed(&quoted(&miss, ""), &at)?)) {
+    if possible && !added && setup {
         crate::shim::add_line(&file, &line)
             .map_err(|error| anyhow::anyhow!("could not add the line to {at}: {error}"))?;
         added = true;
@@ -526,17 +571,18 @@ fn print_bare(limited: &[String], setup: bool, may_ask: bool) -> anyhow::Result<
     Ok(())
 }
 
-/// Ask before a startup file is changed; nobody to ask is a no.
-fn agreed(bins: &str, file: &str) -> anyhow::Result<bool> {
+/// Ask before a startup file is changed; `None` if there is nobody to ask.
+fn agreed(bins: &str, file: &str) -> anyhow::Result<Option<bool>> {
     use std::io::{IsTerminal, Write};
     if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
-        return Ok(false);
+        return Ok(None);
     }
     print!("Let plain {bins} keep to this too? It adds one line to {file}. [y/N] ");
     std::io::stdout().flush()?;
     let mut answer = String::new();
     std::io::stdin().read_line(&mut answer)?;
-    Ok(matches!(answer.trim().to_lowercase().as_str(), "y" | "yes"))
+    let answer = answer.trim().to_lowercase();
+    Ok(Some(matches!(answer.as_str(), "y" | "yes")))
 }
 
 pub fn run(
@@ -546,6 +592,7 @@ pub fn run(
     clear: bool,
     list: bool,
     setup: bool,
+    exec_only: bool,
 ) -> anyhow::Result<()> {
     if list {
         let rules = Rules::load()?;
@@ -598,6 +645,7 @@ pub fn run(
         return Ok(());
     }
     let own = accounts(store, words, "aas here")?;
+    let shared_words = shared;
     let shared = accounts(store, shared, "aas here --shared")?;
     if own.is_empty() && shared.is_empty() {
         let rules = Rules::load()?;
@@ -618,7 +666,7 @@ pub fn run(
             );
             all.iter()
                 .for_each(|provider| crate::shim::ensure(provider));
-            return print_bare(&all, true, false);
+            return print_bare(&all, true);
         }
         if !any {
             println!("{}: any account may be used here.", shown(&dir));
@@ -628,7 +676,7 @@ pub fn run(
         }
         println!("{} uses only:", shown(&dir));
         let limited = print_rule(store, &rules, &dir)?;
-        print_bare(&limited, false, false)?;
+        print_bare(&limited, false)?;
         for provider in &limited {
             if let Err(error) = check_shell(store, provider) {
                 ui::warn(error.to_string().replace(" Nothing was started.", ""));
@@ -655,6 +703,14 @@ pub fn run(
             });
         }
     }
+    let mut providers: Vec<&str> = Vec::new();
+    for entry in &entries {
+        if !providers.contains(&entry.provider.as_str()) {
+            providers.push(&entry.provider);
+            crate::shim::ensure(&entry.provider);
+        }
+    }
+    let setup = setup || (!exec_only && whole_rule(&providers, words, shared_words)?);
     let rules = Rules::change(|rules| {
         let at = rules
             .folders
@@ -678,10 +734,7 @@ pub fn run(
         shown(&dir)
     ));
     let limited = print_rule(store, &rules, &dir)?;
-    for provider in &limited {
-        crate::shim::ensure(provider);
-    }
-    print_bare(&limited, setup, true)
+    print_bare(&limited, setup)
 }
 
 #[cfg(test)]

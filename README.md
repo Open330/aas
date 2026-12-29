@@ -193,16 +193,17 @@ Say once which accounts a project may use:
 
 ```bash
 cd ~/work/client
-aas here client --shared personal     # `client` for this folder only, `personal` for others too
+aas here client --shared personal --setup     # `client` for this folder only, `personal` for others too
 ```
 
 From then on, in that folder and everything below it:
 
 - `aas exec claude` picks by quota among the folder's Claude accounts, and says for which folder.
-- Plain `claude` and `codex` do the same once `aas here --setup` has run, a single time for all folders. It
-  adds one line to your shell's startup file, which puts aas's wrappers (see `shim install` above) first on
-  `PATH` in new terminals. In a terminal `aas here <account>` offers to do it. Until then only `aas exec`
-  keeps to the rule, and `aas here` says so.
+- Plain `claude` and `codex` do the same. That needs `--setup`, a single time for all folders: it adds one line
+  to your shell's startup file, which puts aas's wrappers (see `shim install` above) first on `PATH` in new
+  terminals. Until then `aas here <account>` asks for it, or in a script makes no rule without `--setup` or
+  `--exec-only`, which limits only `aas exec`. So a rule is never kept by half without you knowing.
+- `aas status` shows next to the active account what the folder uses instead.
 - Naming another account (`aas exec home`) starts nothing. `aas exec home --anyway` runs it once.
 - If the folder's accounts have no quota left, one of them is started all the same, never another.
 

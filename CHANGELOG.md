@@ -9,8 +9,9 @@ All notable user-facing changes are recorded here. The format follows
 
 - `aas here <account>...` keeps a folder, and everything below it, to the accounts named. `aas exec <provider>`
   then picks only among them, and another account does not start there without `--anyway`. Plain `claude` and
-  `codex` do the same after `aas here --setup`, which adds one line to the shell's startup file. An account given to a folder is not picked elsewhere, unless named with `--shared`. `aas here`
-  shows the rule, `--list` every folder, `--clear` removes it.
+  `codex` do the same after `aas here --setup`, which adds one line to the shell's startup file. Until then no
+  rule is made without a yes, `--setup`, or `--exec-only` for `aas exec` alone. An account given to a folder is
+  not picked elsewhere, unless named with `--shared`. `aas here` shows the rule, `--list` every folder, `--clear` removes it.
 - `aas candidates` has the reasons `not_for_this_folder` and `kept_for_another_folder`, and `aas list` shows
   the folder an account is kept for.
 
@@ -20,6 +21,10 @@ All notable user-facing changes are recorded here. The format follows
   `aas export` now run it under its own home, beside the account in use, instead of asking to switch the
   whole machine back. `aas exec <provider>` can pick it too. If the login in use may be a newer copy of
   the same account, aas still asks to switch, as the stored one can be out of date.
+- `aas exec <provider>` always names the account it starts if more than one is stored, also when only one may be
+  picked or it falls back to the active one, and `--fallback` says which accounts come next.
+- `aas status` shows what the rule of the current folder makes of the active account, and lists providers
+  without an account on one line.
 - Before the first `aas switch`, `aas status` names the stored account the CLI is signed in to, as `aas list`
   does, instead of `(none)`.
 - `aas candidates` without `--json` also shows what the ranking is made of: what is left of each window,

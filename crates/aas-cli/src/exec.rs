@@ -619,6 +619,14 @@ async fn resolve_exec_target(
     }
     let account = resolve_target(store, name)?;
     place_of(store, &provider, anyway)?.check(&account.provider, &account.name)?;
+    if mode == PickMode::Auto && store.list(Some(&provider))?.len() > 1 {
+        let hidden = if account.hidden {
+            ", though hidden"
+        } else {
+            ""
+        };
+        eprintln!("aas: → {provider}/{}  the active one{hidden}", account.name);
+    }
     Ok((account, rest))
 }
 
@@ -729,18 +737,28 @@ async fn auto_pick(
     everywhere: bool,
 ) -> anyhow::Result<Option<aas_core::AccountRecord>> {
     let mut accounts = store.list(Some(provider))?;
+    let several = accounts.len() > 1;
     // A hidden account runs only when named, never as an automatic pick.
     accounts.retain(|account| {
         (!account.hidden || place.names(&account.name))
             && !exclude.contains(&account.name)
             && place.leaves_out(&account.name).is_none()
     });
-    // In a folder of its own even the only account is announced: the line says whose it is.
+    // Where another account could have been meant, even the only one left is announced: the line
+    // says whose it is and what it has left.
     let slow = get_adapter(provider).is_some_and(|adapter| adapter.slow_usage());
-    let announced = place.is_limited() && !accounts.is_empty() && !slow;
+    let announced = (place.is_limited() || several) && !accounts.is_empty() && !slow;
     if (accounts.len() <= 1 && !announced) || get_adapter(provider).is_none() {
         return Ok(accounts.into_iter().next());
     }
+    let only = (accounts.len() == 1 && !place.is_limited()).then(|| accounts[0].clone());
+    let the_only = |account: aas_core::AccountRecord, why: &str| {
+        eprintln!(
+            "aas: → {provider}/{}  the only one that may be picked{why}",
+            account.name
+        );
+        Ok(Some(account))
+    };
     let instead = if place.leaves_out_any() {
         "one that may be used here"
     } else {
@@ -763,6 +781,9 @@ async fn auto_pick(
     .await
     {
         Ok(Ok(ranked)) => ranked,
+        Ok(Err(_)) | Err(_) if only.is_some() => {
+            return the_only(only.unwrap(), "; its usage is not known");
+        }
         Ok(Err(error)) => {
             eprintln!("aas: could not rank {provider} accounts ({error}); using {instead}.");
             return Ok(None);
@@ -788,6 +809,12 @@ async fn auto_pick(
         let summary = pick_summary(candidate, eligible);
         eprintln!("aas: → {summary}{}", of.unwrap_or_default());
         return Ok(Some(account));
+    }
+    if let Some(account) = only {
+        return the_only(
+            account,
+            "; no quota is known to be left (see: aas candidates)",
+        );
     }
     match place.folder() {
         Some(folder) => eprintln!(
@@ -901,6 +928,14 @@ pub async fn cmd_exec(store: &AccountStore, name: &str, rest: &[String]) -> anyh
         fallback_names.push(candidate.name.clone());
     }
     let use_proxy = is_cross || !fallback_credentials.is_empty();
+    if !fallback_names.is_empty() {
+        eprintln!(
+            "aas: starts on {}/{}; when that is out of quota, goes on with {}",
+            acct.provider,
+            acct.name,
+            fallback_names.join(", then ")
+        );
+    }
     // agy cannot be pointed at another endpoint, nor its credential served to another agent.
     if use_proxy
         && (normalize_provider_key(&agent_provider) == "agy"

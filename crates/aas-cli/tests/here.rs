@@ -143,7 +143,7 @@ impl Drop for Fixture {
 fn a_folder_runs_only_its_accounts() {
     let f = Fixture::new();
     f.ok("home", &["switch", "home.codex"]);
-    let said = f.ok("home/client", &["here", "client"]);
+    let said = f.ok("home/client", &["here", "client", "--exec-only"]);
     assert!(said.contains("~/client and everything below it"), "{said}");
     assert!(said.contains("not limited here: codex"), "{said}");
     for folder in ["home/client", "home/client/api"] {
@@ -169,12 +169,15 @@ fn a_folder_runs_only_its_accounts() {
 #[test]
 fn an_account_is_picked_elsewhere_only_if_shared_and_never_when_it_is_the_last() {
     let f = Fixture::new();
-    f.ok("home/client", &["here", "client", "home", "spare"]);
+    f.ok(
+        "home/client",
+        &["here", "client", "home", "spare", "--exec-only"],
+    );
     let why = f.refused("home/mine", &["exec", "claude"]);
     assert!(why.contains("--shared"), "{why}");
     f.ok(
         "home/client",
-        &["here", "client", "home", "--shared", "spare"],
+        &["here", "client", "home", "--shared", "spare", "--exec-only"],
     );
     let ran = f.ok("home/mine", &["exec", "claude"]);
     assert!(ran.contains("ran spare"), "{ran}");
@@ -185,7 +188,7 @@ fn an_account_is_picked_elsewhere_only_if_shared_and_never_when_it_is_the_last()
 #[test]
 fn a_rule_survives_a_rename_and_fails_closed_after_a_removal() {
     let f = Fixture::new();
-    f.ok("home/client", &["here", "client"]);
+    f.ok("home/client", &["here", "client", "--exec-only"]);
     f.ok("home", &["rename", "client", "acme"]);
     let ran = f.ok("home/client", &["exec", "claude"]);
     assert!(ran.contains("ran client"), "{ran}");
@@ -199,8 +202,21 @@ fn a_rule_survives_a_rename_and_fails_closed_after_a_removal() {
 #[test]
 fn the_plain_command_keeps_to_the_folder() {
     let f = Fixture::new();
+    // Half a rule is not made unless that is what was asked for.
+    let why = f.refused(
+        "home/client",
+        &["here", "client", "--shared", "client.codex"],
+    );
+    for choice in ["--setup", "--exec-only"] {
+        let command = format!("aas here client --shared client.codex {choice}");
+        assert!(why.contains(&command), "{why}");
+    }
+    assert!(f.ok("home", &["here", "--list"]).contains("No folder"));
     // No account is active yet, which must not let the bare CLI run past the rule.
-    let said = f.ok("home/client", &["here", "client", "client.codex"]);
+    let said = f.ok(
+        "home/client",
+        &["here", "client", "client.codex", "--exec-only"],
+    );
     assert!(said.contains("aas here --setup"), "{said}");
     let rc = f.dir.join("home/.zshrc");
     assert!(!rc.exists(), "changed without having been asked to");
@@ -233,7 +249,7 @@ fn the_plain_command_keeps_to_the_folder() {
 #[test]
 fn a_shell_left_on_another_account_does_not_get_past_the_rule() {
     let f = Fixture::new();
-    f.ok("home/client", &["here", "client"]);
+    f.ok("home/client", &["here", "client", "--exec-only"]);
     let shim = f.dir.join("aas/shims/claude");
     crate::test_program::settle(&shim);
     let run = |account: &str, folder: &str| {
@@ -283,7 +299,7 @@ fn an_import_does_not_replace_the_login_of_someone_else() {
 #[test]
 fn candidates_and_the_list_say_what_a_folder_keeps() {
     let f = Fixture::new();
-    f.ok("home/client", &["here", "claude/client"]);
+    f.ok("home/client", &["here", "claude/client", "--exec-only"]);
     let inside = f.ok("home/client", &["candidates", "--provider", "claude"]);
     assert_eq!(inside.matches("not_for_this_folder").count(), 2, "{inside}");
     let outside = f.ok("home/mine", &["candidates", "--provider", "claude"]);
@@ -296,4 +312,30 @@ fn candidates_and_the_list_say_what_a_folder_keeps() {
     assert!(list.contains("for ~/client"), "{list}");
     let why = f.refused("home/mine", &["here", "clent"]);
     assert!(why.contains("aas here client"), "{why}");
+}
+
+#[test]
+fn it_is_said_which_account_runs() {
+    let f = Fixture::new();
+    f.ok("home/client", &["here", "client", "--exec-only"]);
+    f.ok("home", &["switch", "home"]);
+    // The active account is not what runs in the folder, nor one that is kept for another.
+    let said = f.ok("home/client", &["status"]);
+    assert!(said.contains("only client"), "{said}");
+    assert!(said.contains("no account: "), "{said}");
+    assert!(!f.ok("home/mine", &["status"]).contains("In this folder"));
+    f.ok("home", &["switch", "client"]);
+    let said = f.ok("home/mine", &["status"]);
+    assert!(said.contains("not client, which is for ~/client"), "{said}");
+    // One is left to pick, then none but the hidden active one.
+    f.ok("home", &["switch", "home"]);
+    f.ok("home", &["hide", "home"]);
+    let said = f.ok("home/mine", &["exec", "claude"]);
+    assert!(said.contains("aas: → claude/spare"), "{said}");
+    f.ok("home", &["hide", "spare"]);
+    let said = f.ok("home/mine", &["exec", "claude"]);
+    assert!(
+        said.contains("aas: → claude/home") && said.contains("hidden"),
+        "{said}"
+    );
 }
