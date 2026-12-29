@@ -1803,6 +1803,7 @@ fn cmd_rename(store: &AccountStore, from: &str, to: &str) -> anyhow::Result<()> 
         })?;
     store.rename(from, to)?;
     here::renamed(&account.provider, from, to)?;
+    sessions::renamed(&account.provider, from, to);
     aas_core::usage_cache::invalidate(&format!("{}/{from}", account.provider));
     aas_core::usage_cache::invalidate(&format!("{}/{to}", account.provider));
     ui::success(format!("Renamed {from} → {to}"));

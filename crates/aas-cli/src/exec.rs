@@ -954,7 +954,21 @@ async fn auto_pick(
     };
     let eligible = ranked.iter().filter(|c| c.eligible).count();
     let mut turn = None;
+    let mut can_start = HashMap::new();
     if spread {
+        // This may ask the network, so before the turn that others wait for.
+        let checks = ranked.iter().filter(|c| c.eligible).map(|candidate| async {
+            let account = store.get(&candidate.provider, &candidate.name);
+            let starts = match account {
+                Ok(Some(account)) => {
+                    let check = tokio::time::timeout(PICK_TIMEOUT, can_run(store, &account));
+                    check.await.unwrap_or(false)
+                }
+                _ => false,
+            };
+            (candidate.name.clone(), starts)
+        });
+        can_start.extend(futures_util::future::join_all(checks).await);
         // One at a time from the count until this one is counted too, or all that start at the same
         // moment would take the same account.
         let limit = std::time::Duration::from_secs(5);
@@ -969,7 +983,9 @@ async fn auto_pick(
         }
         crate::candidates::order(&mut ranked, true);
     }
+    let mut passed_over = Vec::new();
     for candidate in ranked.iter().filter(|c| c.eligible) {
+        passed_over.push(&candidate.name);
         let Some(account) = store.get(&candidate.provider, &candidate.name)? else {
             continue;
         };
@@ -977,7 +993,11 @@ async fn auto_pick(
         if account.hidden && !place.names(&account.name) {
             continue;
         }
-        if !can_run(store, &account).await {
+        let starts = match can_start.get(&account.name) {
+            Some(starts) => *starts,
+            None => can_run(store, &account).await,
+        };
+        if !starts {
             continue;
         }
         let of = place.folder().map(|folder| format!(", for {folder}"));
@@ -992,7 +1012,23 @@ async fn auto_pick(
             open => format!(", {open} open on it"),
         };
         eprintln!("aas: → {summary}{}{open}", of.unwrap_or_default());
-        say_open(&ranked, candidate, spread);
+        // Only accounts that could have been started instead are worth a word. Without spreading, one
+        // that would first have to be asked for is left out.
+        let others = ranked.iter().filter(|c| {
+            let starts = || match can_start.get(&c.name) {
+                Some(starts) => *starts,
+                None => {
+                    let account = store.get(provider, &c.name).ok().flatten();
+                    account.is_some_and(|a| a.profile_type != Some(ProfileType::System))
+                }
+            };
+            c.eligible && (spread || !passed_over.contains(&&c.name)) && starts()
+        });
+        say_open(
+            others.filter(|c| c.name != candidate.name),
+            candidate,
+            spread,
+        );
         // It may be the best only because others were set aside.
         let now = crate::candidates::now_ms();
         let left = candidate.meters.iter().filter(|m| m.used_pct.is_finite());
@@ -1037,20 +1073,15 @@ async fn auto_pick(
 }
 
 /// Why an account other than the one with most quota was picked, or that the sessions pile up on one.
-fn say_open(
-    ranked: &[crate::candidates::Candidate],
+fn say_open<'a>(
+    others: impl Iterator<Item = &'a crate::candidates::Candidate>,
     picked: &crate::candidates::Candidate,
     spread: bool,
 ) {
-    let others = || {
-        let others = ranked
-            .iter()
-            .filter(|c| c.eligible && c.name != picked.name);
-        others.filter_map(|c| Some((c, c.score?)))
-    };
+    let mut others = others.filter_map(|c| Some((c, c.score?)));
     let Some(own) = picked.score else { return };
     if spread {
-        let ahead = others()
+        let ahead = others
             .filter(|(c, score)| {
                 c.open > 0 && aas_core::pick::compare(score, c.active, &own, picked.active).is_lt()
             })
@@ -1074,7 +1105,7 @@ fn say_open(
         )
         .is_lt()
     };
-    if picked.open > 0 && crate::sessions::spread().is_none() && others().any(better) {
+    if picked.open > 0 && crate::sessions::spread().is_none() && others.any(better) {
         eprintln!(
             "aas: to share new sessions out over your accounts: aas spread on  (or never: aas spread off)"
         );

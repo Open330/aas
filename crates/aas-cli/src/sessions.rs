@@ -20,7 +20,7 @@ pub struct Session {
     pub account: String,
     /// The agent's provider, which is another one if it runs through the proxy.
     pub agent: String,
-    pub folder: PathBuf,
+    pub folder: String,
     pub started_at_ms: i64,
     /// Of the aas process that started it.
     pub pid: u32,
@@ -69,8 +69,20 @@ fn enter(session: Session) -> std::io::Result<Open> {
 
 impl Open {
     fn write(&self) -> std::io::Result<()> {
-        write_restricted_file(&self.entry, &serde_json::to_string(&self.session)?)
+        write(&self.entry, &self.session)
     }
+}
+
+/// Replace an entry in one step, so that nobody reads half of it. It is not flushed to the disk: after
+/// a crash no session is open.
+fn write(entry: &Path, session: &Session) -> std::io::Result<()> {
+    let new = entry.with_extension(format!("{}.new", std::process::id()));
+    let text = serde_json::to_string(session)?;
+    let written = std::fs::write(&new, text).and_then(|()| std::fs::rename(&new, entry));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&new);
+    }
+    written
 }
 
 fn session(provider: &str, account: &str) -> Session {
@@ -78,7 +90,10 @@ fn session(provider: &str, account: &str) -> Session {
         provider: provider.into(),
         account: account.into(),
         agent: provider.into(),
-        folder: std::env::current_dir().unwrap_or_default(),
+        folder: std::env::current_dir()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned(),
         started_at_ms: crate::candidates::now_ms(),
         pid: std::process::id(),
         uses_default_login: false,
@@ -96,31 +111,51 @@ pub fn picked(provider: &str, account: &str) {
 pub fn start(provider: &str, account: &str, agent: &str, uses_default_login: bool) -> Option<Open> {
     let picked = PICKED.lock().ok().and_then(|mut picked| picked.take());
     let picked = picked.filter(|o| o.session.provider == provider && o.session.account == account);
-    let mut open = match picked {
-        Some(open) => open,
-        None => enter(session(provider, account)).ok()?,
+    let described = Session {
+        agent: agent.into(),
+        uses_default_login,
+        ..session(provider, account)
     };
-    open.session.agent = agent.into();
-    open.session.uses_default_login = uses_default_login;
-    open.write().ok()?;
-    Some(open)
+    match picked {
+        Some(mut open) => {
+            open.session = described;
+            // What was written for the pick already counts for the right account.
+            let _ = open.write();
+            Some(open)
+        }
+        None => enter(described).ok(),
+    }
+}
+
+/// An account has another name now, and its open sessions go with it.
+pub fn renamed(provider: &str, from: &str, to: &str) {
+    for (entry, mut session) in entries() {
+        if session.provider == provider && session.account == from {
+            session.account = to.into();
+            let _ = write(&entry, &session);
+        }
+    }
 }
 
 /// Every open session, the longest open first within an account.
 pub fn all() -> Vec<Session> {
-    let Ok(entries) = std::fs::read_dir(dir()) else {
-        return Vec::new();
-    };
-    let entries = entries.filter_map(|entry| Some(entry.ok()?.path()));
-    let mut found: Vec<Session> = entries
-        .filter(|path| path.extension().is_some_and(|e| e == "json"))
-        .filter_map(|path| read(&path))
-        .collect();
+    let mut found: Vec<Session> = entries().into_iter().map(|(_, session)| session).collect();
     found.sort_by(|a, b| {
         let key = |s: &Session| (s.provider.clone(), s.account.clone(), s.started_at_ms);
         key(a).cmp(&key(b))
     });
     found
+}
+
+fn entries() -> Vec<(PathBuf, Session)> {
+    let Ok(entries) = std::fs::read_dir(dir()) else {
+        return Vec::new();
+    };
+    let entries = entries.filter_map(|entry| Some(entry.ok()?.path()));
+    entries
+        .filter(|path| path.extension().is_some_and(|e| e == "json"))
+        .filter_map(|path| read(&path).map(|session| (path, session)))
+        .collect()
 }
 
 fn read(entry: &Path) -> Option<Session> {
@@ -159,7 +194,7 @@ pub fn sessions_are(count: usize) -> String {
 pub fn folders<'a>(sessions: impl IntoIterator<Item = &'a Session>) -> String {
     let mut folders: Vec<(String, usize)> = Vec::new();
     for session in sessions {
-        let name = crate::here::shown(&session.folder);
+        let name = crate::here::shown(Path::new(&session.folder));
         match folders.iter_mut().find(|(known, _)| *known == name) {
             Some((_, times)) => *times += 1,
             None => folders.push((name, 1)),
@@ -236,7 +271,7 @@ pub fn list(provider: Option<&str>, json: bool) -> anyhow::Result<()> {
         let widths = open.iter().map(|s| text(s).chars().count());
         widths.max().unwrap_or(0)
     };
-    let folder = |s: &Session| crate::here::shown(&s.folder);
+    let folder = |s: &Session| crate::here::shown(Path::new(&s.folder));
     let (first, second) = (widest(&account), widest(&folder));
     for s in &open {
         let age = aas_core::usage::short_duration((now - s.started_at_ms).max(0));

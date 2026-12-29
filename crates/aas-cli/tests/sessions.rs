@@ -78,6 +78,13 @@ impl Fixture {
         crate::test_program::settle(&path);
     }
 
+    /// All run in the default home while its login is theirs, as after `aas load`.
+    fn as_system_profiles(&self) {
+        let accounts = self.dir.join("aas/accounts.json");
+        let stored = std::fs::read_to_string(&accounts).unwrap();
+        std::fs::write(&accounts, stored.replace("\"isolated\"", "\"system\"")).unwrap();
+    }
+
     fn command(&self, folder: &str, args: &[&str]) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_aas"));
         let path = format!("{}:/usr/bin:/bin", self.dir.join("bin").display());
@@ -195,6 +202,91 @@ fn started_at_the_same_moment_they_are_shared_out_by_quota() {
     assert!(said.iter().all(|said| !said.contains("aas spread on")));
 }
 
+/// Says whose a login is, but takes its time.
+fn slow_server() -> String {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            std::thread::spawn(move || {
+                let (mut request, mut part) = (Vec::new(), [0; 2048]);
+                while !request.windows(4).any(|end| end == b"\r\n\r\n") {
+                    match stream.read(&mut part) {
+                        Ok(count @ 1..) => request.extend(&part[..count]),
+                        _ => return,
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(1200));
+                let request = String::from_utf8_lossy(&request).to_lowercase();
+                let who = ["work", "home", "low"];
+                let who = who
+                    .iter()
+                    .find(|who| request.contains(&format!("bearer {who}")));
+                let who = who.unwrap();
+                let body = json!({"account":{"email":format!("{who}@a.example"),"uuid":who},
+                    "organization":{"uuid":format!("org-{who}"),"name":who}})
+                .to_string();
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            });
+        }
+    });
+    base
+}
+
+#[test]
+fn a_slow_network_does_not_keep_them_from_being_shared_out() {
+    let f = Fixture::new();
+    f.as_system_profiles();
+    f.ok("app", &["switch", "low"]);
+    f.ok("app", &["spread", "on"]);
+    let server = slow_server();
+    let start = |_| {
+        let mut command = f.command("app", &["exec", "claude"]);
+        command
+            .env("AAS_TEST_USAGE_BASE", &server)
+            .env("NO_PROXY", "127.0.0.1")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        command.spawn().unwrap()
+    };
+    let started: Vec<Child> = (0..5).map(start).collect();
+    let open = f.wait_for(5);
+    let said = f.close(started);
+    assert_eq!(open, ["home", "home", "work", "work", "work"], "{said:?}");
+}
+
+#[test]
+fn an_account_keeps_its_open_sessions_when_it_is_renamed() {
+    let f = Fixture::new();
+    let started = vec![f.start("app", &["exec", "home"])];
+    f.wait_for(1);
+    f.ok("app", &["rename", "home", "own"]);
+    assert_eq!(f.wait_for(1), ["own"]);
+    f.close(started);
+    assert!(f.wait_for(0).is_empty());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_folder_with_an_odd_name_is_counted_too() {
+    use std::os::unix::ffi::OsStrExt;
+    let f = Fixture::new();
+    let odd = f
+        .dir
+        .join("home")
+        .join(std::ffi::OsStr::from_bytes(b"a\xff"));
+    std::fs::create_dir(&odd).unwrap();
+    let mut command = f.command("app", &["exec", "work"]);
+    let started = vec![command.current_dir(odd).spawn().unwrap()];
+    assert_eq!(f.wait_for(1), ["work"]);
+    f.close(started);
+}
+
 #[test]
 fn it_can_be_asked_for_one_start_and_declined_for_good() {
     let f = Fixture::new();
@@ -227,10 +319,7 @@ fn a_session_whose_aas_was_killed_is_not_listed() {
 #[test]
 fn a_switch_names_what_stays_open_on_the_account_before() {
     let f = Fixture::new();
-    // These run in the default home while its login is theirs.
-    let accounts = f.dir.join("aas/accounts.json");
-    let stored = std::fs::read_to_string(&accounts).unwrap();
-    std::fs::write(&accounts, stored.replace("\"isolated\"", "\"system\"")).unwrap();
+    f.as_system_profiles();
     f.ok("app", &["switch", "work"]);
     let started = vec![f.start("api", &["exec", "work"])];
     f.wait_for(1);
