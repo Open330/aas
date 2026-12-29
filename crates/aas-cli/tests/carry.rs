@@ -932,6 +932,13 @@ fn a_limit_names_what_is_set_aside_and_repeats_no_answered_question() {
             || said.contains("run by name: home (kept for another folder), tight (hidden)"),
         "{said}"
     );
+    // In a folder of its own accounts they would be refused.
+    f.run("client", &["here", "work", "--exec-only"]);
+    let (_, said) = f.run("client", &["exec", "work"]);
+    assert!(
+        said.contains("No other claude account") && !said.contains("run by name"),
+        "{said}"
+    );
 }
 
 /// What is said about a nearly empty account is what a start does, whatever else is set.

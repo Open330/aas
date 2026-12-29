@@ -814,7 +814,8 @@ pub async fn offer(
         );
         let mut aside = Vec::new();
         for account in store.list(Some(provider))? {
-            if account.name == from.name || place.names(&account.name) {
+            // In a folder kept to its accounts, another one does not run by its name either.
+            if account.name == from.name || place.is_limited() {
                 continue;
             }
             if account.hidden {
@@ -997,7 +998,7 @@ pub async fn refuse_spent(
     } else {
         4000
     };
-    let same = if typed.chars().count() > most {
+    let same = if typed.chars().count() > most || (cfg!(windows) && typed.contains("$'")) {
         " <the same arguments>".to_string()
     } else {
         typed
