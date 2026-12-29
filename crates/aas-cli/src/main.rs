@@ -1505,7 +1505,7 @@ async fn cmd_load(
             .map(|p| (p.id().to_string(), None))
             .collect(),
     };
-    let mut loaded_any = false;
+    let mut loaded = Vec::new();
     let mut refused_any = false;
     for (prov, explicit) in targets {
         let Some(adapter) = get_adapter(&prov) else {
@@ -1580,7 +1580,7 @@ async fn cmd_load(
                 store.set_profile_type(adapter.id(), &final_name, ProfileType::System)?;
                 ui::success(format!("Loaded {}/{}", adapter.id(), final_name));
                 warn_unreadable_claude_item(adapter.id(), &final_name);
-                loaded_any = true;
+                loaded.push(format!("{}/{final_name}", adapter.id()));
             }
             Err(e) => {
                 if provider.is_some() {
@@ -1589,12 +1589,12 @@ async fn cmd_load(
             }
         }
     }
-    if provider.is_none() && !loaded_any && !refused_any {
+    if provider.is_none() && loaded.is_empty() && !refused_any {
         ui::warn("No configured agents found to load.");
         ui::hint("sign in to one with: aas login <provider> <name>");
     }
-    if loaded_any {
-        setup::after_a_login(store);
+    if !loaded.is_empty() {
+        setup::after_a_login(store, &loaded);
     }
     Ok(())
 }
@@ -1714,7 +1714,7 @@ async fn cmd_login(
             }
         }
         if is_new {
-            setup::after_a_login(store);
+            setup::after_a_login(store, &[format!("{}/{final_name}", adapter.id())]);
         }
     }
     Ok(())

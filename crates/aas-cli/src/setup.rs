@@ -60,17 +60,26 @@ fn domains(accounts: &[AccountRecord]) -> Vec<(String, Vec<&AccountRecord>)> {
     found
 }
 
-/// The CLIs of stored accounts that start without aas in a new terminal.
-fn without_aas(accounts: &[AccountRecord]) -> Vec<&'static str> {
+/// The CLIs of stored accounts, by whether new terminals start them through aas.
+fn plain(accounts: &[AccountRecord]) -> (Vec<&'static str>, Vec<&'static str>) {
     if cfg!(windows) {
-        return Vec::new();
+        return Default::default();
     }
-    let (file, line) = shim::path_line();
     let bins = ["claude", "codex"].into_iter();
     bins.filter(|bin| accounts.iter().any(|account| account.provider == *bin))
         .filter(|bin| shim::launched_binary(bin).is_some())
-        .filter(|bin| !shim::follows(bin) && !shim::is_set_up(&file, &line, &[bin]))
-        .collect()
+        .partition(|bin| shim::is_ready(bin))
+}
+
+fn quoted(bins: &[&str]) -> String {
+    let bins: Vec<_> = bins.iter().map(|bin| format!("`{bin}`")).collect();
+    bins.join(" and ")
+}
+
+fn yes(question: &str) -> anyhow::Result<bool> {
+    // An Enter from before, as while the browser was open, is not an answer.
+    crate::exec::carry::forget_typed();
+    Ok(ui::ask(question)? == Some(true))
 }
 
 fn ids(accounts: &[&AccountRecord]) -> String {
@@ -82,11 +91,11 @@ fn ids(accounts: &[&AccountRecord]) -> String {
 
 /// After an account was stored: ask what was not asked before, once there is a second account to go
 /// on with. A failure here does not undo the login.
-pub fn after_a_login(store: &AccountStore) {
+pub fn after_a_login(store: &AccountStore, stored: &[String]) {
     if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
         return;
     }
-    if let Err(error) = ask(store, false) {
+    if let Err(error) = ask(store, false, stored) {
         ui::warn(format!(
             "could not finish the questions: {error}. Again:  aas setup"
         ));
@@ -95,10 +104,10 @@ pub fn after_a_login(store: &AccountStore) {
 
 /// `aas setup`
 pub fn run(store: &AccountStore) -> anyhow::Result<()> {
-    ask(store, true)
+    ask(store, true, &[])
 }
 
-fn ask(store: &AccountStore, again: bool) -> anyhow::Result<()> {
+fn ask(store: &AccountStore, again: bool, stored: &[String]) -> anyhow::Result<()> {
     let accounts = store.list(None)?;
     let can_ask = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
     let several = ["claude", "codex"]
@@ -110,31 +119,33 @@ fn ask(store: &AccountStore, again: bool) -> anyhow::Result<()> {
         return Ok(());
     }
 
-    let bins = without_aas(&accounts);
+    let (ready, bins) = plain(&accounts);
     if !bins.is_empty() && (again || (several && !asked().wrappers)) {
-        let quoted: Vec<_> = bins.iter().map(|bin| format!("`{bin}`")).collect();
-        let quoted = quoted.join(" and ");
+        let quoted = quoted(&bins);
         let file = crate::here::shown(&shim::path_line().0);
         if can_ask {
             println!(
                 "\nPlain {quoted} can start through aas too: at a usage limit you are then asked whether to go on \
                  with another account, and folders keep to their accounts (aas here)."
             );
-            let yes = ui::ask(&format!(
-                "Do that? It adds one line to {file}; undo with `aas shim uninstall`."
-            ))? == Some(true);
+            let yes = yes(&format!(
+                "Do that? {file} gets a line for it; `aas shim uninstall` ends it."
+            ))?;
             remember(|asked| asked.wrappers = true)?;
             if yes {
-                let targets: Vec<String> = bins.iter().map(|bin| bin.to_string()).collect();
-                shim::install(&targets, None, true)?;
+                shim::set_up(&bins)?;
             }
         } else {
             println!(
                 "Plain {quoted} starts without aas. To change that:  aas shim install --setup"
             );
         }
-    } else if again {
-        ui::success("plain `claude` and `codex` need no setting up");
+    }
+    if again && !ready.is_empty() {
+        ui::success(format!(
+            "new terminals start plain {} through aas",
+            quoted(&ready)
+        ));
     }
 
     let domains = domains(&accounts);
@@ -149,21 +160,35 @@ fn ask(store: &AccountStore, again: bool) -> anyhow::Result<()> {
             );
             return Ok(());
         }
-        let yes = ui::ask(
-            "Keep these apart? aas then goes from one group to another only after your y.",
-        )? == Some(true);
+        let yes = yes(
+            "Keep these apart? aas then goes from one group to another only after your y, or in a folder \
+             that you give to both.",
+        )?;
         remember(|asked| asked.owners = true)?;
         if yes {
             for (domain, of) in &domains {
                 for account in of {
-                    store.set_owner(&account.provider, &account.name, Some(domain))?;
+                    // It may have been removed meanwhile, which is no reason to leave out the others.
+                    if let Err(error) =
+                        store.set_owner(&account.provider, &account.name, Some(domain))
+                    {
+                        ui::warn(format!("{}/{}: {error}", account.provider, account.name));
+                    }
                 }
             }
             ui::success("They are kept apart. To see or change whose they are:  aas owner");
-            let rest: Vec<_> = accounts.iter().filter(|a| a.email.is_none()).collect();
+            let rest: Vec<_> = accounts
+                .iter()
+                .filter(|a| {
+                    !domains.iter().any(|(_, of)| {
+                        of.iter()
+                            .any(|o| o.name == a.name && o.provider == a.provider)
+                    })
+                })
+                .collect();
             if !rest.is_empty() {
                 ui::hint(format!(
-                    "no email is known of {}; say whose:  aas owner <account> <whose>",
+                    "no email says whose these are: {}. Say it:  aas owner <account> <whose>",
                     ids(&rest)
                 ));
             }
@@ -173,9 +198,10 @@ fn ask(store: &AccountStore, again: bool) -> anyhow::Result<()> {
     } else if accounts.iter().any(|account| account.owner().is_some()) {
         // A new one belongs with none of them until somebody says so.
         let new = accounts.iter().filter(|a| a.owner().is_none());
-        for account in new.filter(|_| again) {
+        let new = new.filter(|a| again || stored.contains(&format!("{}/{}", a.provider, a.name)));
+        for account in new {
             ui::hint(format!(
-                "{}/{} is without an owner:  aas owner {} <whose>",
+                "{}/{} is without an owner, so it does not stand in for those that have one:  aas owner {} <whose>",
                 account.provider,
                 account.name,
                 shell_arg(&account.name)

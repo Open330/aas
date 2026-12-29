@@ -376,17 +376,47 @@ fn setup_asks_once_and_changes_nothing_without_a_yes() {
     assert!(line("home.example").contains("claude/home"), "{of}");
     // Everything is said, so there is nothing left to ask.
     let (_, said) = f.answered(f.command("project", &["setup"]), &[]);
-    assert!(said.contains("need no setting up"), "{said}");
+    assert!(
+        said.contains("start plain `claude` and `codex` through aas"),
+        "{said}"
+    );
     assert!(said.contains("work.codex is without an owner"), "{said}");
+    // The line stays when a wrapper goes, and does nothing without it.
+    f.run("project", &["shim", "uninstall", "claude"]);
+    let (_, said) = f.run("project", &["setup"]);
+    assert!(said.contains("Plain `claude` starts without aas"), "{said}");
+    // An account that is stored later is not one of them until somebody says so.
+    f.run("project", &["owner", "work", "--clear"]);
+    let (_, said) = f.answered(f.command("project", load), &[]);
+    assert!(said.contains("claude/work is without an owner"), "{said}");
+}
+
+#[test]
+fn setup_keeps_the_cli_that_was_chosen_for_a_wrapper() {
+    let f = Fixture::new();
+    f.program("../home/chosen", "echo chosen");
+    std::fs::create_dir_all(f.dir.join("own")).unwrap();
+    let own = f.dir.join("own/claude");
+    std::fs::rename(f.dir.join("home/chosen"), &own).unwrap();
+    let args = ["shim", "install", "claude", "--bin", own.to_str().unwrap()];
+    let (code, said) = f.run("project", &args);
+    assert_eq!(code, Some(0), "{said}");
+    let wrapper = || std::fs::read_to_string(f.dir.join("aas/shims/claude")).unwrap();
+    assert!(wrapper().contains(own.to_str().unwrap()));
+    let (_, said) = f.answered(f.command("project", &["setup"]), &["y\n"]);
+    assert!(f.dir.join("home/.zshrc").exists(), "{said}");
+    assert!(wrapper().contains(own.to_str().unwrap()), "{said}");
 }
 
 #[test]
 fn removing_the_wrapper_says_which_folders_plain_claude_no_longer_keeps_to() {
     let f = Fixture::new();
-    f.run("project", &["shim", "install"]);
-    let (_, said) = f.run("project", &["shim", "uninstall", "codex"]);
-    assert!(!said.contains("no longer keeps"), "{said}");
     f.run("client", &["here", "work", "--exec-only"]);
+    // Without the line it never kept to it.
+    f.run("project", &["shim", "install"]);
+    let (_, said) = f.run("project", &["shim", "uninstall"]);
+    assert!(!said.contains("no longer keeps"), "{said}");
+    f.run("project", &["shim", "install", "--setup"]);
     let (_, said) = f.run("project", &["shim", "uninstall"]);
     let folder = "`claude` no longer keeps to the accounts of ~/client";
     assert!(said.contains(folder), "{said}");

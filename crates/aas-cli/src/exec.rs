@@ -1061,7 +1061,11 @@ async fn auto_pick(
             let aside = ranked.iter().filter_map(|c| match c.reason {
                 "hidden" => Some(format!("{} (hidden)", c.name)),
                 "kept_for_another_folder" => Some(format!("{} (kept for another folder)", c.name)),
-                "other_owner" if c.score.is_some_and(|score| score.remaining_pct > 10.0) => {
+                "other_owner"
+                    if c.score.is_some_and(|score| score.remaining_pct > 10.0)
+                        && c.cooldown_until_ms.is_none()
+                        && !exclude.contains(&c.name) =>
+                {
                     let account = store.get(provider, &c.name).ok().flatten()?;
                     Some(format!(
                         "{} ({})",

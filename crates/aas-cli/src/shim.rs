@@ -350,6 +350,26 @@ pub fn install(
     }
     println!();
     ui::hint(format!("shim dir: {}", dir.display()));
+    put_first(setup)
+}
+
+/// Let these start through aas in new terminals, keeping the CLI that a wrapper runs already.
+pub(crate) fn set_up(providers: &[&str]) -> anyhow::Result<()> {
+    for provider in providers {
+        ensure(provider);
+    }
+    put_first(true)
+}
+
+/// Whether new terminals start `bin` through aas.
+pub(crate) fn is_ready(bin: &str) -> bool {
+    let (file, line) = path_line();
+    follows(bin) || (shim_dir().join(bin).is_file() && is_set_up(&file, &line, &[bin]))
+}
+
+/// Put the shims first on `PATH` with `setup`, or say how.
+fn put_first(setup: bool) -> anyhow::Result<()> {
+    let dir = shim_dir();
     if path_has_precedence(&dir) {
         ui::success("shim directory already precedes the real CLIs on PATH.");
     } else if setup && !cfg!(windows) {
@@ -539,10 +559,12 @@ pub fn uninstall(providers: &[String]) -> anyhow::Result<()> {
             continue;
         };
         let path = dir.join(bin);
+        let was_ready = is_ready(bin);
         match std::fs::remove_file(&path) {
             Ok(()) => {
                 ui::success(format!("removed {bin}"));
-                if let Some(folders) = crate::here::limited_folders(&provider) {
+                if let Some(folders) = crate::here::limited_folders(&provider).filter(|_| was_ready)
+                {
                     ui::warn(format!(
                         "plain `{bin}` no longer keeps to the accounts of {folders}, only `aas exec {bin}` does. \
                          To have it back:  aas shim install {provider} --setup"

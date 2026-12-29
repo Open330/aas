@@ -902,7 +902,7 @@ fn enter_is_yes(place: &crate::here::Place, from: &AccountRecord) -> bool {
 }
 
 /// What was typed for the agent is not an answer.
-fn forget_typed() {
+pub(crate) fn forget_typed() {
     #[cfg(unix)]
     // SAFETY: only drops what is unread of the terminal that is this process's input.
     unsafe {
