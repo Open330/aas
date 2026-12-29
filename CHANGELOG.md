@@ -5,6 +5,15 @@ All notable user-facing changes are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-30
+
+**Changed default:** if your accounts have several email domains, `aas exec <provider>` picks only among accounts of
+the same domain as the default one, and a run that cannot ask (a script, `claude -p`, `codex exec`) can stop when
+those have 0% left. To pick among all accounts as before: `aas owner --together`.
+
+Tested with made-up logins only. Not tested yet: signing in and switching with real accounts, a real Keychain,
+and Windows beyond the automatic checks.
+
 ### Added
 
 - `aas here <account>...` keeps a folder, and everything below it, to the accounts named. `aas exec <provider>`
