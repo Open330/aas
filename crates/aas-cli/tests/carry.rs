@@ -437,7 +437,7 @@ fn setup_asks_once_and_changes_nothing_without_a_yes() {
     // Enter alone changes nothing, and the next login does not ask or tell again.
     let (code, said) = f.answered(f.command("project", load), &["\n", "\n"]);
     assert_eq!(code, Some(0), "{said}");
-    let question = "May aas use any of them for any work?";
+    let question = "Which of them may aas pick?";
     assert!(
         said.contains("Loaded claude/work") && said.contains(question),
         "{said}"
@@ -451,8 +451,11 @@ fn setup_asks_once_and_changes_nothing_without_a_yes() {
     assert!(said.contains(question), "{said}");
     assert!(!f.dir.join("aas/together.json").exists(), "{said}");
     assert!(std::fs::read_to_string(&startup).unwrap().contains("PATH"));
-    // A no is the second answer here, as it is labelled.
-    let (_, said) = f.answered(f.command("project", &["setup"]), &["n\n"]);
+    // A yes or no from habit is no answer.
+    let (_, said) = f.answered(f.command("project", &["setup"]), &["y\n", "n\n", "\n"]);
+    assert_eq!(said.matches("type a number").count(), 2, "{said}");
+    assert!(!f.dir.join("aas/together.json").exists(), "{said}");
+    let (_, said) = f.answered(f.command("project", &["setup"]), &["2\n"]);
     assert!(said.contains("Kept apart"), "{said}");
     assert!(f.dir.join("aas/together.json").exists(), "{said}");
     assert!(!said.contains("has no default account yet"), "{said}");
@@ -741,7 +744,9 @@ fn a_nearly_empty_account_asks_until_the_person_said_whether_email_domains_matte
         left(4.0);
         let (_, said) = f.answered(start(), &[answer]);
         assert!(
-            said.contains("Start on work of company.example instead of home? [y/N]"),
+            said.contains(
+                "Start on work of company.example instead of home of home.example? [y/N]"
+            ),
             "{said}"
         );
         assert!(
@@ -829,11 +834,10 @@ fn a_script_waits_for_the_word_about_email_domains() {
     assert_eq!(output.status.code(), Some(1), "{said}");
     assert!(output.stdout.is_empty(), "{output:?}");
     for part in [
-        "claude/home has only 4% left of its 5h",
+        "claude/home, of home.example, has only 4% left of its 5h",
         "Nothing was started",
         ", of company.example:\n",
         "aas exec work -p hello\n",
-        "aas exec home -p hello\n",
         "aas owner --together (",
         "aas owner --by-email (",
     ] {
@@ -1008,6 +1012,25 @@ fn the_question_about_email_domains_is_announced_only_where_it_comes() {
     );
     let (code, said) = f.run("project", &["exec", "claude"]);
     assert!(code != Some(0) && !said.contains("ran "), "{said}");
+    // Kept apart it would not start either.
+    assert!(
+        said.contains("aas owner --together") && !said.contains("--by-email"),
+        "{said}"
+    );
+    // An account that was named is asked about whatever is set, so no setting is named for it.
+    let settles = "without this question:  aas owner --together";
+    let (_, said) = f.answered(f.command("project", &["exec", "home"]), &["y\n", "\n"]);
+    assert!(
+        said.contains("ran work") && !said.contains(settles),
+        "{said}"
+    );
+    left(0.0, 80.0);
+    let (_, said) = f.answered(start(&[]), &["y\n", "\n"]);
+    assert!(
+        said.contains("ran work") && said.contains(settles),
+        "{said}"
+    );
+    left(0.0, 80.0);
     let (_, said) = f.answered(start(&[]), &["n\n"]);
     assert!(
         said.contains("has nothing left of its 5h") && !said.contains("use up home"),
@@ -1020,7 +1043,7 @@ fn the_question_about_email_domains_is_announced_only_where_it_comes() {
     left(4.0, 80.0);
     let (_, said) = f.answered(start(&[]), &["\n"]);
     assert!(
-        said.contains("Start on work of company.example instead of home?"),
+        said.contains("Start on work of company.example instead of home of home.example?"),
         "{said}"
     );
     let (_, said) = f.answered(f.command("project", &["setup"]), &["n\n", "\n"]);
@@ -1044,7 +1067,7 @@ fn setup_says_that_without_a_default_account_all_are_picked_from() {
     let f = Fixture::new();
     f.run("project", &["email", "work", "me@company.example"]);
     f.run("project", &["email", "home", "me@home.example"]);
-    let (_, said) = f.answered(f.command("project", &["setup"]), &["\n", "n\n"]);
+    let (_, said) = f.answered(f.command("project", &["setup"]), &["\n", "2\n"]);
     assert!(
         said.contains("claude has no default account yet: aas picks among all"),
         "{said}"
@@ -1058,13 +1081,13 @@ fn setup_says_that_without_a_default_account_all_are_picked_from() {
     std::fs::write(native.join(".credentials.json"), login.to_string()).unwrap();
     let (_, said) = f.run("project", &["exec", "claude"]);
     assert!(said.contains("ran home"), "{said}");
-    let (_, said) = f.answered(f.command("project", &["setup"]), &["\n", "n\n"]);
+    let (_, said) = f.answered(f.command("project", &["setup"]), &["\n", "2\n"]);
     assert!(!said.contains("has no default account yet"), "{said}");
     // So does an owner that was given: those of others are not picked then.
     std::fs::remove_file(f.dir.join("aas/together.json")).unwrap();
     std::fs::remove_file(native.join(".credentials.json")).unwrap();
     f.run("project", &["owner", "tight", "client"]);
-    let (_, said) = f.answered(f.command("project", &["setup"]), &["\n", "n\n"]);
+    let (_, said) = f.answered(f.command("project", &["setup"]), &["\n", "2\n"]);
     assert!(!said.contains("has no default account yet"), "{said}");
 }
 

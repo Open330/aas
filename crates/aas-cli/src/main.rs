@@ -63,13 +63,17 @@ struct Cli {
 
 #[derive(Args, Default, Clone)]
 struct ShareArgs {
+    /// Share nothing: conversations, skills, agents, hooks and settings of its own.
     #[arg(long)]
     isolated: bool,
+    /// Share all of them with the other accounts (default).
     #[arg(long)]
     shared: bool,
-    #[arg(long)]
+    /// Share only these: sessions, skills, agents, hooks, settings (comma-separated).
+    #[arg(long, value_name = "CATEGORIES")]
     share: Option<String>,
-    #[arg(long)]
+    /// Share all but these.
+    #[arg(long, value_name = "CATEGORIES")]
     isolate: Option<String>,
 }
 

@@ -268,6 +268,31 @@ fn a_folder_keeps_the_providers_it_does_not_name_to_its_owners() {
     emails(&[("home.codex", "me@home.example")]);
     f.ok("home", &["email", "spare", "--clear"]);
     f.ok("home/client", &["here", "client", "--exec-only"]);
+    // Lifted for all, it is said where, and the command that is named keeps it.
+    let said = f.ok("home", &["owner", "--together"]);
+    assert!(
+        said.contains("client too, for codex") && said.contains("there:  aas here client.codex\n"),
+        "{said}"
+    );
+    let ran = f.ok(there, &["exec", "codex"]);
+    assert!(ran.contains("ran home.codex"), "{ran}");
+    f.ok("home/client", &["here", "client.codex", "--exec-only"]);
+    let ran = f.ok(there, &["exec", "codex"]);
+    assert!(ran.contains("ran client.codex"), "{ran}");
+    let said = f.ok("home", &["owner", "--together"]);
+    assert!(!said.contains("too, for"), "{said}");
+    f.ok("home/client", &["here", "--clear"]);
+    f.ok("home/client", &["here", "client", "--exec-only"]);
+    std::fs::remove_file(f.dir.join("aas/together.json")).unwrap();
+    // Also if none of the folder's owner is there to be named.
+    emails(&[("client.codex", "you@home.example")]);
+    let said = f.ok("home", &["owner", "--together"]);
+    assert!(
+        said.contains("client too, for codex") && said.contains("there:  aas here <account>\n"),
+        "{said}"
+    );
+    std::fs::remove_file(f.dir.join("aas/together.json")).unwrap();
+    emails(&[("client.codex", "me@client.example")]);
     // Outside nothing changes.
     let ran = f.ok("home/mine", &["exec", "codex"]);
     assert!(ran.contains("ran home.codex"), "{ran}");

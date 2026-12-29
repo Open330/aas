@@ -766,6 +766,11 @@ pub fn owner(
 
 /// `aas owner --together` and `--by-email`
 pub fn set_together(store: &AccountStore, together: bool) -> anyhow::Result<()> {
+    let freed = if together {
+        kept_by_owner(store)?
+    } else {
+        Vec::new()
+    };
     store.set_together(together)?;
     if !together {
         ui::success("Accounts of different email domains are kept apart");
@@ -777,7 +782,35 @@ pub fn set_together(store: &AccountStore, together: bool) -> anyhow::Result<()> 
         "  It picks among all{}. Back: aas owner --by-email",
         if said { " that you gave no owner" } else { "" }
     );
+    for (folder, provider, account) in freed {
+        eprintln!(
+            "  In {folder} too, for {provider}, which that folder does not name. To limit it there:  aas here {}",
+            account.map_or("<account>".into(), |name| shell_arg(&name))
+        );
+    }
     Ok(())
+}
+
+/// The folders that keep a provider they do not name to the owners of the accounts they name, with
+/// an account of these if there is one.
+fn kept_by_owner(store: &AccountStore) -> anyhow::Result<Vec<(String, String, Option<String>)>> {
+    let rules = Rules::load()?;
+    let accounts = store.list(None)?;
+    let mut kept: Vec<(String, String, Option<String>)> = Vec::new();
+    for folder in &rules.folders {
+        for account in &accounts {
+            let (at, provider) = (shown(&folder.path), &account.provider);
+            let Some(of) = FolderOwners::of(store, &rules, &folder.path, provider)? else {
+                continue;
+            };
+            let name = of.has(account.owner()).then(|| account.name.clone());
+            match kept.iter_mut().find(|(f, p, _)| *f == at && p == provider) {
+                Some((_, _, known)) => *known = known.take().or(name),
+                None => kept.push((at, provider.clone(), name)),
+            }
+        }
+    }
+    Ok(kept)
 }
 
 /// The folders that name accounts of `provider`, which another account does not start in.

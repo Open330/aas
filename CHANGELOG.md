@@ -8,8 +8,15 @@ All notable user-facing changes are recorded here. The format follows
 ### Changed
 
 - When the account picked is nearly out and one of another email domain is not, `aas exec <provider>` asks `y/N` instead of
-  a question with three answers. A `y` is for that start; the command that settles it for good is named below.
+  a question with three answers. A `y` is for that start; `aas owner --together` or `--by-email` settles it for good.
 - Without a terminal the message for such a start is shorter and begins with the command to run.
+- `aas setup` takes only `1` or `2` where it asks which accounts may be picked, no `y` from habit.
+- `aas owner --together` names the folders where it lifts a limit, and the command that keeps it.
+
+### Fixed
+
+- With nothing left, the message without a terminal no longer names `aas owner --by-email`, which does not let it start.
+- `aas sharing --help` explains its options.
 
 ## [0.3.2] - 2026-12-30
 

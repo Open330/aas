@@ -1003,15 +1003,29 @@ pub async fn refuse_spent(
     } else {
         typed
     };
+    let settle = if !undecided {
+        format!(
+            "Pick among them all:\n    aas exec {} --anyway{same}{always}",
+            from.provider
+        )
+    } else if spent {
+        // Kept apart, scripts would wait for the reset all the same.
+        "To let scripts always start on the one with most quota:  aas owner --together".to_string()
+    } else {
+        format!(
+            "To let scripts start by themselves:  aas owner --together (on the one with most quota)\n    \
+             or  aas owner --by-email (on {} until it is used up)",
+            from.name
+        )
+    };
     anyhow::bail!(
-        "{0}/{1} has {2} left of its {window}. Nothing was started.\n  \
-         Run {3}, {4}:\n    \
-         aas exec {5}{same}\n  \
-         Or on {1} all the same:\n    \
-         aas exec {6}{same}\n  \
-         {7}",
+        "{}/{}, {}, has {} left of its {window}. Nothing was started.\n  \
+         Run {}, {}:\n    \
+         aas exec {}{same}\n  \
+         {settle}",
         from.provider,
         from.name,
+        whose(from.owner()),
         if spent {
             "nothing".to_string()
         } else {
@@ -1020,19 +1034,6 @@ pub async fn refuse_spent(
         next.summary,
         whose(next.account.owner()),
         shell_arg(&next.account.name),
-        shell_arg(&from.name),
-        if undecided {
-            format!(
-                "To let scripts start by themselves:  aas owner --together (on the one with most quota)\n    \
-                 or  aas owner --by-email (on {} until it is used up)",
-                from.name
-            )
-        } else {
-            format!(
-                "Pick among them all:\n    aas exec {} --anyway{same}{always}",
-                from.provider
-            )
-        }
     )
 }
 
@@ -1068,13 +1069,18 @@ pub(crate) fn say_aside(aside: &mut Option<String>) {
 
 /// Before the agent starts on an account that has nothing left, or hardly anything where the others
 /// are of another owner: the next one, if the person takes it. Nothing is said if there is nobody to ask or no other account.
+/// `aside` is what was found while picking; `None` if the person named the account.
 pub async fn offer_at_start(
     store: &AccountStore,
     from: &AccountRecord,
     (window, left): (&str, f64),
     rest: &[String],
-    aside: &mut Option<String>,
+    aside: Option<&mut Option<String>>,
 ) -> anyhow::Result<Option<AccountRecord>> {
+    // How aas picks changes nothing for an account that was named.
+    let picked = aside.is_some();
+    let mut nothing = None;
+    let aside = aside.unwrap_or(&mut nothing);
     if !can_ask_at_start(store, from, rest)? {
         return Ok(None);
     }
@@ -1148,9 +1154,17 @@ pub async fn offer_at_start(
     } else {
         String::new()
     };
-    let question = format!("     Start on {}{of} instead of {}?", to.name, from.name);
+    let than = if undecided {
+        format!(" {}", whose(from.owner()))
+    } else {
+        String::new()
+    };
+    let question = format!(
+        "     Start on {}{of} instead of {}{than}?",
+        to.name, from.name
+    );
     let agreed = yes(question, !next.crosses && enter_is_yes(&place, from)).await?;
-    if undecided && agreed {
+    if undecided && agreed && picked {
         eprintln!("     To always start on the one with most quota, without this question:  aas owner --together");
     } else if undecided && left > 0.0 {
         eprintln!(

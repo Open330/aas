@@ -90,9 +90,9 @@ fn ask_apart(
         ""
     };
     println!(
-        "May aas use any of them for any work?\n  \
-         1  yes: always pick the one with most quota{said}\n  \
-         2  no: pick within the domain of my default account, and go to another only after my yes"
+        "Which of them may aas pick?\n  \
+         1  any, for any work: always the one with most quota{said}\n  \
+         2  kept apart: only within the domain of my default account, and go to another only after my yes"
     );
     // With neither a default account nor a login in the CLI there is no domain to keep to.
     let mut open: Vec<&str> = Vec::new();
@@ -114,7 +114,7 @@ fn ask_apart(
         );
     }
     crate::exec::carry::forget_typed();
-    match ui::choose("Enter alone keeps them as they are now.", 2, (1, 2))? {
+    match ui::choose("Enter alone keeps them as they are now.", 2)? {
         Some(1) => crate::here::set_together(store, true),
         Some(2) => {
             store.set_together(false)?;
