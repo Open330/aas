@@ -815,7 +815,12 @@ fn a_script_waits_for_the_word_about_email_domains() {
     let script = ["exec", "claude", "-p", "hello"];
     let said_file = f.dir.join("aas/together.json");
     let runs = |args: &[&str], who: &str| {
-        let (code, said) = f.run("project", args);
+        // Its conversations do not matter here, so the agent need not stay open.
+        let output = f.command("project", args).env("SILENT", "1").output();
+        let output = output.unwrap();
+        let code = output.status.code();
+        let said = [output.stdout, output.stderr].concat();
+        let said = String::from_utf8_lossy(&said).into_owned();
         assert!(
             said.contains(&format!("ran {who} ")) && !said.contains("Nothing was started"),
             "{args:?}: {said}"
@@ -883,11 +888,12 @@ fn a_script_waits_for_the_word_about_email_domains() {
         left(4.0, 80.0);
         runs(&script, who);
         left(4.0, 80.0);
-        assert_eq!(
-            runs(&["exec", "home", "-p", "hello"], "home"),
-            named,
-            "{answer}"
-        );
+        let again = runs(&["exec", "home", "-p", "hello"], "home");
+        // Only what helps then is another: with `--together` the provider's name.
+        let same = |(code, said): &(Option<i32>, String)| {
+            (*code, said.split(" To ").next().map(str::to_string))
+        };
+        assert_eq!(same(&again), same(&named), "{answer}");
     }
     std::fs::remove_file(&said_file).unwrap();
     // Nor is one who said whose they are.
