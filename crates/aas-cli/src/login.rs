@@ -437,6 +437,15 @@ async fn login_in_home(
         provider.id(),
         if device_auth { " (headless)" } else { "" }
     ));
+    // The browser may be signed in as someone else, which is refused only when that is done.
+    let recorded = AccountStore::open_default()
+        .get(provider.id(), target)?
+        .and_then(|account| account.email);
+    if let Some(email) = recorded.filter(|_| !replace) {
+        ui::hint(format!(
+            "{target} is {email}: sign in as that. For another login, stop here and give a new name"
+        ));
+    }
     if provider == Provider::Agy {
         ui::hint("open the URL agy prints, sign in, then paste the code it shows back here");
         run_agy_login(home).await?;
@@ -524,6 +533,16 @@ pub async fn run_login_flow(
              To sign in to it again: aas login {0} {1}",
             provider.id(),
             aas_core::naming::shell_arg(&target)
+        );
+    }
+
+    // Nor is a second one stored under a name that nobody chose.
+    if name.is_none() && !store.list(Some(provider.id()))?.is_empty() {
+        anyhow::bail!(
+            "Name the account, as other {0} accounts are stored already. Nothing was signed in to.\n  \
+             Another one:     aas login {0} <new-name>\n  \
+             One that is stored, again:  aas login {0} <name>   (see: aas list {0})",
+            provider.id()
         );
     }
 

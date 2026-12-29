@@ -42,6 +42,36 @@ fn acquire_in(dir: &Path, scope: &str, key: &str) -> io::Result<File> {
     Ok(file)
 }
 
+/// As [`acquire`], giving up after `limit`.
+pub fn acquire_within(
+    scope: &str,
+    key: &str,
+    limit: std::time::Duration,
+) -> io::Result<Option<File>> {
+    acquire_in_within(&crate::platform::config_dir(), scope, key, limit)
+}
+
+/// Create a lock file at `path` and hold it until the returned file is dropped.
+pub fn hold(path: &Path) -> io::Result<File> {
+    if let Some(dir) = path.parent() {
+        create_private_dir(dir)?;
+    }
+    let file = open_file(path, true)?;
+    if !try_exclusive(&file)? {
+        return Err(io::Error::from(io::ErrorKind::WouldBlock));
+    }
+    Ok(file)
+}
+
+/// Whether another file handle holds the lock at `path`. Asking does not make it look held to others
+/// that ask at the same time. One that cannot be asked for counts as held.
+pub fn is_held(path: &Path) -> bool {
+    match open_file(path, false) {
+        Ok(file) => FileExt::try_lock_shared(&file).is_err(),
+        Err(error) => error.kind() != io::ErrorKind::NotFound,
+    }
+}
+
 /// Open the lock file for an operation without waiting for its owner.
 pub fn open(scope: &str, key: &str) -> io::Result<File> {
     open_in(&crate::platform::config_dir(), scope, key)
@@ -59,12 +89,7 @@ pub fn try_exclusive(file: &File) -> io::Result<bool> {
 }
 
 fn open_in(dir: &Path, scope: &str, key: &str) -> io::Result<File> {
-    std::fs::create_dir_all(dir)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
-    }
+    create_private_dir(dir)?;
 
     let mut hasher = Sha256::new();
     hasher.update(scope.as_bytes());
@@ -77,8 +102,26 @@ fn open_in(dir: &Path, scope: &str, key: &str) -> io::Result<File> {
         .collect::<String>();
     let path = dir.join(format!(".operation-{}.lock", &hash[..24]));
 
+    open_file(&path, true)
+}
+
+fn create_private_dir(dir: &Path) -> io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
+}
+
+fn open_file(path: &Path, create: bool) -> io::Result<File> {
     let mut options = OpenOptions::new();
-    options.read(true).write(true).create(true).truncate(false);
+    options
+        .read(true)
+        .write(true)
+        .create(create)
+        .truncate(false);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
@@ -92,6 +135,24 @@ mod tests {
     use super::*;
     use std::sync::mpsc;
     use std::time::Duration;
+
+    #[test]
+    fn a_held_lock_shows_until_it_is_dropped() {
+        let dir = std::env::temp_dir().join(format!("aas-held-{}", std::process::id()));
+        let path = dir.join("one.lock");
+        assert!(!is_held(&path));
+        let lock = hold(&path).unwrap();
+        assert!(is_held(&path) && is_held(&path));
+        assert!(hold(&path).is_err());
+        drop(lock);
+        // See below for why it can take a moment.
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while is_held(&path) {
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn same_key_serializes_process_style_callers() {

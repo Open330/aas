@@ -247,7 +247,7 @@ fn listing_with_debug_never_prints_a_credential() {
     assert!(r.status.success(), "{r:?}");
     let stdout = String::from_utf8_lossy(&r.stdout);
     assert!(
-        stdout.contains("work") && stdout.contains("hidden"),
+        stdout.contains("work") && stdout.contains("not shown"),
         "{stdout}"
     );
     assert!(!stdout.contains("synthetic"), "{stdout}");
@@ -729,7 +729,7 @@ fn removing_the_account_the_cli_uses_says_how_to_switch_afterwards() {
         let text = String::from_utf8_lossy(&r.stderr).into_owned();
         (r.status.success(), text)
     };
-    let (ok, text) = run(&["remove", "codex", "work"]);
+    let (ok, text) = run(&["remove", "codex", "work", "--yes"]);
     assert!(ok && text.contains(&aside), "{text}");
     assert_eq!(std::fs::read_to_string(&live).unwrap(), work);
     let (ok, text) = run(&["switch", "codex", "home"]);
@@ -744,11 +744,14 @@ fn removing_the_account_the_cli_uses_says_how_to_switch_afterwards() {
     // Another account has the same login, so nothing stands in the way.
     let (ok, text) = run(&["load", "codex", "again"]);
     assert!(ok, "{text}");
-    let (ok, text) = run(&["remove", "codex", "again"]);
+    let (ok, text) = run(&["remove", "codex", "again", "--yes"]);
     assert!(ok && !text.contains("aside"), "{text}");
     // The CLI uses another account's login.
     let (f, _, _, _) = two_accounts(&work);
-    let r = f.command().args(["remove", "codex", "home"]).output();
+    let r = f
+        .command()
+        .args(["remove", "codex", "home", "--yes"])
+        .output();
     let text = String::from_utf8(r.unwrap().stderr).unwrap();
     assert!(!text.contains("aside"), "{text}");
     // The active account's CLI has been signed in to another one since, which must not be given up.
@@ -757,7 +760,7 @@ fn removing_the_account_the_cli_uses_says_how_to_switch_afterwards() {
     let run = |args: &[&str]| f.command().args(args).output().unwrap();
     assert!(run(&["switch", "codex", "work"]).status.success());
     std::fs::write(&live, stranger).unwrap();
-    let text = String::from_utf8(run(&["remove", "codex", "work"]).stderr).unwrap();
+    let text = String::from_utf8(run(&["remove", "codex", "work", "--yes"]).stderr).unwrap();
     assert!(!text.contains("aside"), "{text}");
 }
 

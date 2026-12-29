@@ -150,9 +150,11 @@ pub enum PickMode {
     Auto,
     /// The provider's active account.
     Active,
+    /// The best quota pace for the sessions that are open on each account.
+    Spread,
 }
 
-/// Consume `--pick <auto|active>` / `--pick=<…>` before `--`; every other token is returned
+/// Consume `--pick <auto|active|spread>` / `--pick=<…>` before `--`; every other token is returned
 /// untouched for `parse_exec_args`.
 pub fn take_pick_mode(args: &[String]) -> anyhow::Result<(PickMode, Vec<String>)> {
     let mut mode = PickMode::default();
@@ -177,7 +179,8 @@ pub fn take_pick_mode(args: &[String]) -> anyhow::Result<(PickMode, Vec<String>)
         mode = match value {
             Some("auto") => PickMode::Auto,
             Some("active") => PickMode::Active,
-            _ => anyhow::bail!("--pick requires `auto` or `active`"),
+            Some("spread") => PickMode::Spread,
+            _ => anyhow::bail!("--pick requires `auto`, `active` or `spread`"),
         };
         i += 1;
     }

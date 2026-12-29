@@ -175,16 +175,40 @@ fn stale_env_vars(
     stale
 }
 
-pub fn cmd_export(store: &AccountStore, name: &str, shell: Shell) -> anyhow::Result<()> {
+pub async fn cmd_export(store: &AccountStore, name: &str, shell: Shell) -> anyhow::Result<()> {
     let Some(acct) = store.get_by_name(name)? else {
-        anyhow::bail!("Account not found: {name}. See the stored ones with: aas list");
+        return Err(crate::names::not_found(store, "aas export", None, name));
     };
     let key = normalize_provider_key(&acct.provider);
-    let system = acct.profile_type == Some(ProfileType::System);
+    // The agent started from this shell no longer asks aas.
+    crate::here::Place::by_folder(store, &acct.provider)?.warn(&acct.provider, &acct.name);
+    let mut system = acct.profile_type == Some(ProfileType::System);
+    let secret = secure_store::get_secret(&acct.provider, &acct.name);
+    let mut refused = None;
+    // The default home is of no use while another account is signed in there.
+    let has_home = matches!(key.as_str(), "claude" | "codex" | "grok" | "pi" | "agy");
+    if system
+        && has_home
+        && secret
+            .as_deref()
+            .and_then(claude_long_lived_token)
+            .is_none()
+    {
+        match crate::exec::system_run(store, &acct.provider, &acct.name).await {
+            crate::exec::SystemRun::Native(_) => {}
+            crate::exec::SystemRun::OwnHome => {
+                system = false;
+                if key != "agy" {
+                    crate::exec::prepare_profile_home(&acct);
+                }
+            }
+            // Going on clears what an earlier export left, which would be another account's.
+            crate::exec::SystemRun::Refused(why) => refused = Some(why),
+        }
+    }
     let home = profile_home(&acct.provider, &acct.name)
         .display()
         .to_string();
-    let secret = secure_store::get_secret(&acct.provider, &acct.name);
 
     if key == "agy" && !system {
         // agy reads its profile from `$HOME`; exporting that would move the whole shell's home.
@@ -204,8 +228,11 @@ pub fn cmd_export(store: &AccountStore, name: &str, shell: Shell) -> anyhow::Res
         println!("{}", fmt_unset(shell, &k));
     }
 
+    let refused = refused.map(ui::warn).is_some();
     if vars.is_empty() {
-        if system {
+        if refused {
+            // Said above.
+        } else if system {
             ui::warn(format!(
                 "{}/{} is a system profile — it uses the provider's default home; no variables to set.",
                 acct.provider, acct.name
@@ -239,7 +266,12 @@ fn vault_passphrase() -> anyhow::Result<String> {
         }
         return Ok(passphrase);
     }
-    let first = rpassword::prompt_password("Vault passphrase: ")?;
+    let first = rpassword::prompt_password("Vault passphrase: ").map_err(|error| {
+        anyhow::anyhow!(
+            "could not ask for the vault passphrase ({error}). Without a terminal, give it in \
+             AAS_VAULT_PASSPHRASE"
+        )
+    })?;
     if first.is_empty() {
         anyhow::bail!("vault passphrase cannot be empty");
     }
@@ -274,6 +306,13 @@ fn export_all(out: Option<&Path>, vault: bool) -> anyhow::Result<()> {
     match out {
         Some(path) => {
             secure_store::write_private_new(path, &bytes).map_err(|error| {
+                if error.kind() == std::io::ErrorKind::AlreadyExists {
+                    return anyhow::anyhow!(
+                        "{} exists already, and aas does not write over it. Give another name with -o, or move \
+                         that file away first.",
+                        path.display()
+                    );
+                }
                 anyhow::anyhow!(
                     "could not create export destination {}: {error}",
                     path.display()
@@ -296,7 +335,7 @@ fn export_all(out: Option<&Path>, vault: bool) -> anyhow::Result<()> {
 }
 
 /// Dispatch for the `export` command: `--all` → bundle, otherwise per-account shell env.
-pub fn run(
+pub async fn run(
     store: &AccountStore,
     name: Option<String>,
     account: Option<String>,
@@ -319,9 +358,14 @@ pub fn run(
     }
     let resolved = match (name, account) {
         (Some(provider), Some(account)) => {
-            let provider = normalize_provider_key(&provider);
-            if store.get(&provider, &account)?.is_none() {
-                anyhow::bail!("Account not found: {provider}/{account}");
+            let key = normalize_provider_key(&provider);
+            if store.get(&key, &account)?.is_none() {
+                return Err(crate::names::not_found(
+                    store,
+                    "aas export",
+                    Some(&provider),
+                    &account,
+                ));
             }
             Some(account)
         }
@@ -330,7 +374,7 @@ pub fn run(
         (None, None) => None,
     };
     match resolved {
-        Some(n) => cmd_export(store, &n, shell),
+        Some(n) => cmd_export(store, &n, shell).await,
         None => {
             ui::error("specify an account, or --all to export every account");
             ui::hint("e.g.  aas export codex work   |   aas export --all");

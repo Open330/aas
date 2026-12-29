@@ -5,8 +5,13 @@ mod background;
 mod candidates;
 mod exec;
 mod export;
+mod here;
 mod login;
+mod names;
+mod order;
 mod render;
+mod sessions;
+mod setup;
 mod shim;
 #[cfg(all(test, unix))]
 #[path = "../../../tests/test_program.rs"]
@@ -82,6 +87,22 @@ impl ShareArgs {
     }
 }
 
+const EXEC_OPTIONS: &str = "\
+aas's own options, before `--`; everything else goes to the agent:
+      --pick active         run the provider's active account instead of picking one
+      --pick spread         count the sessions open on each account (always: `aas spread on`)
+      --fallback <ACCOUNT>  go on with this one when the quota runs out (repeatable)
+      --anyway              run an account that the folder's rule leaves out (see `aas here`)
+  -b, --bypass              start the agent without its permission questions
+  -d, --debug               say what is started, and how
+With another provider's agent, as in `aas exec work claude`:
+  -s, --shared | -i, --isolated | --share <CATEGORIES> | --isolate <CATEGORIES>
+      --keep-context        leave the agent's context size as it is
+
+Examples:
+  aas exec work                       aas exec claude --pick active
+  aas exec claude -- --resume         aas exec work --fallback home";
+
 #[derive(Clone, Copy, Debug, Default, ValueEnum)]
 enum SortMode {
     /// Account name, case-insensitive (default).
@@ -121,8 +142,11 @@ enum Command {
     /// Usage table for every account (shorthand for `list -u`).
     #[command(visible_alias = "u")]
     Usage {
-        #[arg(value_name = "PROVIDER_OR_ACCOUNT")]
+        #[arg(value_name = "PROVIDER_OR_ACCOUNT", conflicts_with = "only")]
         provider: Option<String>,
+        /// The same as naming the provider, as `aas candidates` takes it.
+        #[arg(long = "provider", id = "only", value_name = "PROVIDER", hide = true)]
+        only: Option<String>,
         /// Emit machine-readable JSON (for aas-bar and other integrations).
         #[arg(long)]
         json: bool,
@@ -135,6 +159,9 @@ enum Command {
     },
     /// Rank account candidates using quota observations (not a model compatibility guarantee).
     Candidates {
+        /// Only this provider's accounts, as with `--provider`.
+        #[arg(value_name = "PROVIDER", conflicts_with = "provider")]
+        only: Option<String>,
         #[arg(long)]
         provider: Option<String>,
         /// Exclude a stored account name; repeat for each attempted account.
@@ -216,9 +243,53 @@ enum Command {
         #[arg(long, conflicts_with = "address")]
         clear: bool,
     },
+    /// Say whose an account is, such as a company's or a client's; list the owners without arguments.
+    ///
+    /// aas then never goes from one owner's account to another's by itself: not when it picks an
+    /// account, and at the usage limit only after a yes. Where you say nothing, an account is of the
+    /// domain of its email, if your accounts have different ones. Those with an address of a public
+    /// mail service, as gmail.com, or no known email have no owner, and belong together.
+    Owner {
+        account: Option<String>,
+        /// A short name: `aas owner work acme`
+        owner: Option<String>,
+        /// Forget whose it is.
+        #[arg(long, conflicts_with = "owner", requires = "account")]
+        clear: bool,
+        /// Let emails of different domains say nothing: aas picks among all accounts that you gave no
+        /// owner.
+        #[arg(long, conflicts_with_all = ["account", "owner", "clear", "by_email"])]
+        together: bool,
+        /// Back to keeping accounts of different email domains apart.
+        #[arg(long, conflicts_with_all = ["account", "owner", "clear"])]
+        by_email: bool,
+    },
+    /// List the open sessions that aas started, and the account and folder of each.
+    Sessions {
+        provider: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Share new sessions out over your accounts, instead of starting all on the one with most quota.
+    ///
+    /// It is about `aas exec <provider>`, which then counts the sessions that are open on each
+    /// account. An account that you name runs as before. Without `on` or `off`, say which it is.
+    Spread {
+        #[arg(value_parser = ["on", "off"])]
+        state: Option<String>,
+    },
+    /// Ask whether plain `claude` and `codex` may start through aas, and show which accounts are kept
+    /// apart. Nothing changes without a yes.
+    Setup,
     /// Remove a stored account.
     #[command(visible_alias = "rm")]
-    Remove { args: Vec<String> },
+    Remove {
+        /// `[provider] <name>`
+        args: Vec<String>,
+        /// Do not ask. Needed where nobody can answer, as in a script.
+        #[arg(long, short)]
+        yes: bool,
+    },
     /// Show/change profile sharing.
     Sharing {
         name: String,
@@ -231,6 +302,34 @@ enum Command {
         /// `[provider] <name>`
         #[arg(num_args = 1..=2, required = true)]
         args: Vec<String>,
+    },
+    /// Say which accounts this folder may use, and everything below it; show it without arguments.
+    ///
+    /// `aas exec claude`, and plain `claude` with the shim, then pick only among them, and another
+    /// account does not start here. They are not picked in other folders, unless `--shared`.
+    Here {
+        /// The accounts, of one or more providers: `aas here client client.codex`
+        #[arg(value_name = "ACCOUNT")]
+        accounts: Vec<String>,
+        /// An account for this folder that other folders may use as well (repeatable).
+        #[arg(long, value_name = "ACCOUNT")]
+        shared: Vec<String>,
+        /// Let this folder use any account again.
+        #[arg(long, conflicts_with_all = ["accounts", "shared", "list"])]
+        clear: bool,
+        /// Show every folder that has accounts of its own.
+        #[arg(long, conflicts_with_all = ["accounts", "shared"])]
+        list: bool,
+        /// Make plain `claude` and `codex` keep to the folders too: add aas's wrappers to PATH in your
+        /// shell's startup file. Needed once.
+        #[arg(long, conflicts_with_all = ["clear", "list"])]
+        setup: bool,
+        /// Make the rule for `aas exec` alone: plain `claude` and `codex` do not keep to it.
+        #[arg(long, conflicts_with_all = ["clear", "list", "setup"])]
+        exec_only: bool,
+        /// For the wrappers: may a shell that is already on an account run its CLI here?
+        #[arg(long, value_name = "PROVIDER", hide = true, exclusive = true)]
+        holds: Option<String>,
     },
     /// Let a hidden account be picked automatically again.
     Unhide {
@@ -248,9 +347,11 @@ enum Command {
     },
     /// Run a profile, or a provider's best-paced account (`--pick active` for its active one).
     /// `--fallback <account>` (repeatable, before `--`) enables proxy HTTP 429 failover.
-    #[command(visible_alias = "e")]
+    #[command(visible_alias = "e", after_help = EXEC_OPTIONS)]
     Exec {
+        /// An account, or a provider to pick the best-paced account of.
         name: String,
+        /// `[agent] [options] [-- arguments for the agent]`
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         rest: Vec<String>,
     },
@@ -307,6 +408,16 @@ async fn main() {
             std::process::exit(1);
         }
     };
+    if matches!(
+        cli.command,
+        Command::Exec { .. }
+            | Command::Switch { .. }
+            | Command::List { .. }
+            | Command::Usage { json: false, .. }
+            | Command::Candidates { json: false, .. }
+    ) {
+        setup::say_apart_once(&store);
+    }
     let result = match cli.command {
         Command::List {
             provider,
@@ -326,10 +437,12 @@ async fn main() {
         }
         Command::Usage {
             provider,
+            only,
             json,
             fresh,
             sort,
         } => {
+            let provider = provider.or(only);
             let cache_mode = if fresh {
                 aas_providers::UsageCacheMode::Refresh
             } else {
@@ -349,7 +462,7 @@ async fn main() {
                 .await
             }
         }
-        Command::Status { provider } => cmd_status(&store, provider.as_deref()),
+        Command::Status { provider } => cmd_status(&store, provider.as_deref()).await,
         Command::Export {
             name,
             account,
@@ -357,7 +470,7 @@ async fn main() {
             vault,
             shell,
             out,
-        } => export::run(&store, name, account, all, vault, shell, out),
+        } => export::run(&store, name, account, all, vault, shell, out).await,
         Command::Import { file } => cmd_import(&file),
         Command::Migrate { finish, force } => cmd_migrate(finish, force),
         Command::Load {
@@ -387,11 +500,12 @@ async fn main() {
             .await
         }
         Command::Candidates {
+            only,
             provider,
             exclude,
             json,
             fresh,
-        } => candidates::run(&store, provider.as_deref(), &exclude, json, fresh).await,
+        } => candidates::run(&store, only.or(provider).as_deref(), &exclude, json, fresh).await,
         Command::Switch { provider, name } => cmd_switch(&store, &provider, name.as_deref()).await,
         Command::Rename { from, to } => cmd_rename(&store, &from, &to),
         Command::Email {
@@ -399,9 +513,43 @@ async fn main() {
             address,
             clear,
         } => cmd_email(&store, &name, address.as_deref(), clear),
-        Command::Remove { args } => cmd_remove(&store, &args),
+        Command::Owner {
+            account,
+            owner,
+            clear,
+            together,
+            by_email,
+        } => {
+            if together || by_email {
+                here::set_together(&store, together)
+            } else {
+                here::owner(&store, account.as_deref(), owner.as_deref(), clear)
+            }
+        }
+        Command::Sessions { provider, json } => sessions::list(provider.as_deref(), json),
+        Command::Spread { state } => sessions::set_spread(state.map(|state| state == "on")),
+        Command::Setup => setup::run(&store),
+        Command::Remove { args, yes } => cmd_remove(&store, &args, yes),
         Command::Sharing { name, share } => cmd_sharing(&store, &name, &share),
         Command::Hide { args } => cmd_set_hidden(&store, &args, true),
+        Command::Here {
+            accounts,
+            shared,
+            clear,
+            list,
+            setup,
+            exec_only,
+            holds,
+        } => match holds {
+            Some(provider) => {
+                if let Err(error) = here::check_shell(&store, &provider) {
+                    ui::error(error);
+                    std::process::exit(shim::NOT_HERE);
+                }
+                Ok(())
+            }
+            None => here::run(&store, &accounts, &shared, clear, list, setup, exec_only),
+        },
         Command::Unhide { args } => cmd_set_hidden(&store, &args, false),
         Command::Refresh {
             provider,
@@ -410,16 +558,18 @@ async fn main() {
         } => cmd_refresh(&store, &provider, name.as_deref(), no_login).await,
         Command::Exec { name, rest } => exec::cmd_exec(&store, &name, &rest).await,
         Command::Proxy { name, frontend } => exec::cmd_proxy(&store, &name, &frontend).await,
-        Command::Active { provider } => cmd_active(&store, &provider),
+        Command::Active { provider } => cmd_active(&store, &provider).await,
         Command::Update {
             providers,
             dry_run,
             no_prune,
         } => update::run(&providers, dry_run, no_prune).await,
         Command::Shim { action } => match action {
-            shim::ShimAction::Install { providers, bin } => {
-                shim::install(&providers, bin.as_deref())
-            }
+            shim::ShimAction::Install {
+                providers,
+                bin,
+                setup,
+            } => shim::install(&providers, bin.as_deref(), setup),
             shim::ShimAction::Uninstall { providers } => shim::uninstall(&providers),
             shim::ShimAction::Status => shim::status(),
         },
@@ -437,7 +587,54 @@ async fn main() {
 
 fn parse_cli_with_default_exec(store: &AccountStore) -> anyhow::Result<Cli> {
     let args = rewrite_default_exec_args(store, std::env::args_os().collect())?;
-    Ok(Cli::parse_from(args))
+    let error = match Cli::try_parse_from(&args) {
+        Ok(cli) => return Ok(cli),
+        Err(error) => error,
+    };
+    let command = args.get(1).map(|word| word.to_string_lossy().into_owned());
+    let command = match command.as_deref() {
+        Some("exec" | "e") => "aas exec",
+        Some("switch" | "s") => "aas switch",
+        Some(typed)
+            if error.kind() == clap::error::ErrorKind::InvalidSubcommand && !is_command(typed) =>
+        {
+            // The first word may be an account as well.
+            let Some(accounts) = names::commands_for_near(store, "aas exec", typed)? else {
+                error.exit()
+            };
+            if error
+                .get(clap::error::ContextKind::SuggestedSubcommand)
+                .is_some()
+            {
+                let _ = error.print();
+                ui::hint(format!("or, for an account: {accounts}"));
+            } else {
+                ui::error(format!(
+                    "Neither a command nor an account: {typed}. Did you mean {accounts}?"
+                ));
+            }
+            std::process::exit(2);
+        }
+        _ => error.exit(),
+    };
+    if error.kind() != clap::error::ErrorKind::MissingRequiredArgument {
+        error.exit();
+    }
+    let accounts = store.list(None)?;
+    let names: Vec<_> = accounts
+        .iter()
+        .map(|account| aas_core::naming::shell_arg(&account.name))
+        .collect();
+    let Some(first) = names.first() else {
+        error.exit()
+    };
+    ui::error(format!("Which account? For example: {command} {first}"));
+    ui::hint(format!("stored: {}", names.join(", ")));
+    if command == "aas exec" {
+        ui::hint("or a provider, to let aas pick the account: aas exec claude");
+    }
+    ui::hint("what each has left: aas usage");
+    std::process::exit(2);
 }
 
 /// Whether `word` names a subcommand or one of its aliases. Asked of clap rather than a list kept
@@ -448,6 +645,30 @@ fn is_command(word: &str) -> bool {
         || Cli::command().get_subcommands().any(|command| {
             command.get_name() == word || command.get_all_aliases().any(|a| a == word)
         })
+}
+
+/// `aas exec -b work` is `aas exec work -b`: aas's own options may also come before the name.
+fn options_after_name(args: &mut Vec<std::ffi::OsString>) {
+    let mut end = 2;
+    while let Some(option) = args.get(end).and_then(|value| value.to_str()) {
+        end += match option {
+            "-b" | "--bypass" | "-d" | "--debug" | "-i" | "--isolated" | "-s" | "--shared"
+            | "--keep-context" | "--anyway" => 1,
+            "--pick" | "--fallback" | "--share" | "--isolate" => 2,
+            _ if ["--pick=", "--fallback=", "--share=", "--isolate="]
+                .iter()
+                .any(|with_value| option.starts_with(with_value)) =>
+            {
+                1
+            }
+            _ => break,
+        };
+    }
+    let is_name = |value: &std::ffi::OsString| !value.to_string_lossy().starts_with('-');
+    if end > 2 && args.get(end).is_some_and(is_name) {
+        let name = args.remove(end);
+        args.insert(2, name);
+    }
 }
 
 fn rewrite_default_exec_args(
@@ -469,6 +690,7 @@ fn rewrite_default_exec_args(
         if !is_command(candidate)
             && (store.resolve_run_target(candidate)?.is_some() || pickable_provider()?)
         {
+            order::refuse(store, candidate, &args[2..])?;
             args.insert(1, "exec".into());
         }
     }
@@ -479,27 +701,43 @@ fn rewrite_default_exec_args(
         .get(1)
         .and_then(|value| value.to_str())
         .is_some_and(|value| value == "exec" || value == "e");
+    if is_exec {
+        options_after_name(&mut args);
+    }
     if is_exec && args.get(3).is_some_and(|value| value == "--") {
         args.insert(3, "--".into());
     }
     Ok(args)
 }
 
+/// The stored account of `<provider> <name>` or `<name>`. `command` is only for the error.
 fn resolve_provider_name(
     store: &AccountStore,
+    command: &str,
     a: &str,
     b: Option<&str>,
 ) -> anyhow::Result<(String, String)> {
     if let Some(b) = b {
         let prov = normalize_provider(a).unwrap_or_else(|| a.to_lowercase());
+        if store.get(&prov, b)?.is_none() {
+            return Err(names::not_found(store, command, Some(a), b));
+        }
         return Ok((prov, b.to_string()));
     }
     match store.get_by_name(a)? {
         Some(acct) => Ok((acct.provider, a.to_string())),
         None if normalize_provider(a).is_some() => {
-            anyhow::bail!("Name the account too: <provider> <name>. See them with: aas list {a}")
+            let accounts = store.list(normalize_provider(a).as_deref())?;
+            let names: Vec<_> = accounts
+                .iter()
+                .map(|account| aas_core::naming::shell_arg(&account.name))
+                .collect();
+            anyhow::bail!(
+                "Name the account too: <provider> <name>. Stored for {a}: {}. What each has left: aas usage {a}",
+                if names.is_empty() { "none".to_string() } else { names.join(", ") }
+            )
         }
-        None => anyhow::bail!("Account not found: {a}. See the stored ones with: aas list"),
+        None => Err(names::not_found(store, command, None, a)),
     }
 }
 
@@ -530,6 +768,13 @@ fn hint_first_account(store: &AccountStore) -> anyhow::Result<()> {
     Ok(())
 }
 
+fn known_scope(store: &AccountStore, command: &str, typed: &str) -> anyhow::Result<()> {
+    if get_adapter(typed).is_none() && store.get_by_name(typed)?.is_none() {
+        return Err(names::not_found(store, command, None, typed));
+    }
+    Ok(())
+}
+
 async fn cmd_list(
     store: &AccountStore,
     provider: Option<&str>,
@@ -538,6 +783,9 @@ async fn cmd_list(
     sort: AccountSort,
     cache_mode: aas_providers::UsageCacheMode,
 ) -> anyhow::Result<()> {
+    if let Some(typed) = provider {
+        known_scope(store, if usage { "aas usage" } else { "aas list" }, typed)?;
+    }
     let (provs, single_name) = aas_providers::resolve_scope(store, provider)?;
     let live = live_credentials(&provs).await;
 
@@ -546,6 +794,20 @@ async fn cmd_list(
         let items =
             aas_providers::snapshot_sorted_with_cache(store, provider, sort, cache_mode).await?;
         background::refresh_stale(&items);
+        let scope = provs.first().filter(|_| provider.is_some());
+        let scope = scope.map(|p| p.id().to_string());
+        // Rules and hidden accounts are found by the provider's own name.
+        let provider = provider.map(normalize_provider_key);
+        let ranked = match single_name {
+            None => candidates::rank_items(
+                store,
+                provider.as_deref(),
+                &[],
+                items.clone(),
+                Some(here::Scope::Here),
+            )?,
+            Some(_) => Vec::new(),
+        };
         let rows: Vec<UsageRow> = items
             .into_iter()
             .map(|it| {
@@ -553,6 +815,15 @@ async fn cmd_list(
                 let stored = secure_store::get_secret(&it.provider, &it.name);
                 let current = matches!((&stored, &live_cred), (Some(s), Some(l)) if exec::same_credential(&it.provider, s, l));
                 UsageRow {
+                    note: ranked
+                        .iter()
+                        .find(|c| c.provider == it.provider && c.name == it.name)
+                        .and_then(|c| match c.reason {
+                            "hidden" => Some("hidden"),
+                            "not_for_this_folder" => Some("not for this folder"),
+                            "kept_for_another_folder" => Some("for another folder"),
+                            _ => None,
+                        }),
                     uncertain: it.uncertain,
                     provider: it.provider,
                     name: it.name,
@@ -568,6 +839,8 @@ async fn cmd_list(
             hint_first_account(store)?;
         } else {
             render::render_usage_table(&rows);
+            candidates::print_next(store, &ranked).await?;
+            sessions::print_open(&sessions::all(), scope.as_deref(), single_name.as_deref());
         }
         return Ok(());
     }
@@ -588,7 +861,7 @@ async fn cmd_list(
             println!("{}", ui::heading(&format!("{}:", p.id())));
             for a in &accts {
                 let cred = match secure_store::get_secret_result(p.id(), &a.name) {
-                    Ok(Some(raw)) => format!("(stored, {} bytes, hidden)", raw.len()),
+                    Ok(Some(raw)) => format!("(stored, {} bytes, not shown)", raw.len()),
                     Ok(None) => "(none)".into(),
                     Err(error) => format!("(unreadable: {error})"),
                 };
@@ -640,6 +913,8 @@ async fn cmd_list(
                 current_in_system: current,
                 sharing,
                 hidden: a.hidden,
+                folder: here::kept_folders(p.id(), &a.name),
+                owner: a.owner().map(String::from),
             });
         }
     }
@@ -820,9 +1095,49 @@ fn usage_json_response(items: &[aas_providers::AccountUsage]) -> UsageJsonRespon
 
 /// Machine-readable half of `status`, for scripts and the generated shims: just the name on
 /// stdout, or exit 1 so a caller can fall back without parsing anything.
-fn cmd_active(store: &AccountStore, provider: &str) -> anyhow::Result<()> {
+async fn cmd_active(store: &AccountStore, provider: &str) -> anyhow::Result<()> {
     let key = normalize_provider_key(provider);
-    match store.get_active(&key)? {
+    let mut active = store.get_active(&key)?;
+    if active.is_none() && std::env::var_os(shim::ASKS_ENV).is_some() {
+        // Without an account the shim would run the bare CLI, past the folder's rule.
+        let not_here = |why: String| -> ! {
+            eprintln!("✗ {why}");
+            std::process::exit(shim::NOT_HERE)
+        };
+        let place = match here::Place::by_folder(store, &key) {
+            Ok(place) => place,
+            Err(error) => not_here(error.to_string()),
+        };
+        let accounts = store.list(Some(&key))?;
+        if place.is_limited() {
+            active = accounts.into_iter().map(|account| account.name).next();
+            if active.is_none() {
+                not_here(place.none_left(&key).to_string());
+            }
+        } else if place.leaves_out_any() {
+            // Nothing was switched to yet, so the bare CLI has the login it had: it may be one
+            // that another folder keeps.
+            let (kept, free): (Vec<_>, Vec<_>) = accounts
+                .into_iter()
+                .partition(|account| place.is_kept(&account.name));
+            let mut is_free = false;
+            for account in &free {
+                is_free |= exec::is_current_system_profile(&key, &account.name).await;
+            }
+            for account in kept {
+                let may_be = if is_free {
+                    exec::is_current_system_profile(&key, &account.name).await
+                } else {
+                    exec::may_be_signed_in_as(store, &key, &account.name).await
+                };
+                if may_be {
+                    active = Some(account.name);
+                    break;
+                }
+            }
+        }
+    }
+    match active {
         Some(name) => {
             println!("{name}");
             Ok(())
@@ -834,19 +1149,52 @@ fn cmd_active(store: &AccountStore, provider: &str) -> anyhow::Result<()> {
     }
 }
 
-fn cmd_status(store: &AccountStore, provider: Option<&str>) -> anyhow::Result<()> {
+async fn cmd_status(store: &AccountStore, provider: Option<&str>) -> anyhow::Result<()> {
     let provs: Vec<String> = match provider {
         Some(p) => vec![normalize_provider_key(p)],
         None => all_providers().iter().map(|p| p.id().to_string()).collect(),
     };
-    let rows: Vec<(String, Option<String>)> = provs
-        .into_iter()
-        .map(|provider| {
-            let active = store.get_active(&provider)?;
-            Ok((provider, active))
-        })
-        .collect::<Result<_, aas_core::store::StoreError>>()?;
+    let mut rows: Vec<render::StatusRow> = Vec::new();
+    let mut without = Vec::new();
+    for prov in provs {
+        let provider = prov.clone();
+        let mut active = store.get_active(&provider)?;
+        let mut current = "";
+        if active.is_none() {
+            // Nothing was switched to yet: the CLI uses the login it had, which `aas load` stored.
+            for account in store.list(Some(&provider))? {
+                if exec::is_current_system_profile(&provider, &account.name).await {
+                    active = Some(account.name);
+                    current = " (current in system)";
+                    break;
+                }
+            }
+        }
+        if active.is_none() && store.list(Some(&prov))?.is_empty() {
+            without.push(prov.clone());
+        }
+        let here = match here::in_use(store, &prov, active.as_deref()) {
+            Ok(here) => here,
+            Err(error) => Some(format!("unknown: {error}")),
+        };
+        rows.push(render::StatusRow {
+            provider: prov,
+            active: active.map(|name| format!("{name}{current}")),
+            here,
+        });
+    }
+    if without.len() < rows.len() {
+        rows.retain(|row| !without.contains(&row.provider));
+    } else {
+        without.clear();
+    }
     render::render_status_table(&rows);
+    if !without.is_empty() {
+        println!(
+            "{}",
+            ui::dim(&format!("no account: {}", without.join(", ")))
+        );
+    }
     Ok(())
 }
 
@@ -1062,10 +1410,10 @@ fn cmd_import(src: &str) -> anyhow::Result<()> {
         }
     }
     if !report.conflicts.is_empty() {
-        ui::warn(format!(
-            "skipped (name already used): {}",
-            report.conflicts.join(", ")
-        ));
+        ui::warn("skipped, as the name is already used here:");
+        for conflict in &report.conflicts {
+            eprintln!("    {conflict}");
+        }
     }
     if !report.without_credential.is_empty() {
         ui::hint(format!(
@@ -1206,7 +1554,7 @@ async fn cmd_load(
             .map(|p| (p.id().to_string(), None))
             .collect(),
     };
-    let mut loaded_any = false;
+    let mut loaded = Vec::new();
     let mut refused_any = false;
     for (prov, explicit) in targets {
         let Some(adapter) = get_adapter(&prov) else {
@@ -1281,7 +1629,7 @@ async fn cmd_load(
                 store.set_profile_type(adapter.id(), &final_name, ProfileType::System)?;
                 ui::success(format!("Loaded {}/{}", adapter.id(), final_name));
                 warn_unreadable_claude_item(adapter.id(), &final_name);
-                loaded_any = true;
+                loaded.push(format!("{}/{final_name}", adapter.id()));
             }
             Err(e) => {
                 if provider.is_some() {
@@ -1290,9 +1638,12 @@ async fn cmd_load(
             }
         }
     }
-    if provider.is_none() && !loaded_any && !refused_any {
+    if provider.is_none() && loaded.is_empty() && !refused_any {
         ui::warn("No configured agents found to load.");
         ui::hint("sign in to one with: aas login <provider> <name>");
+    }
+    if !loaded.is_empty() {
+        setup::after_a_login(store, &loaded);
     }
     Ok(())
 }
@@ -1319,7 +1670,29 @@ async fn cmd_login(
         }
     };
     let Some(adapter) = get_adapter(&prov) else {
-        anyhow::bail!("Unknown provider: {prov}");
+        // `login work claude` for `login claude work`.
+        if let Some(meant) = name.as_deref().and_then(normalize_provider) {
+            anyhow::bail!(
+                "Unknown provider: {prov}. The provider comes before the name. Did you mean `aas login {meant} {}`?",
+                aas_core::naming::shell_arg(&prov)
+            );
+        }
+        if let Some(name) = name.as_deref() {
+            let meant = names::near_provider(&prov).map_or(String::new(), |id| {
+                format!(
+                    " Did you mean `aas login {id} {}`?",
+                    aas_core::naming::shell_arg(name)
+                )
+            });
+            anyhow::bail!(
+                "Unknown provider: {prov}.{meant} Providers: claude, codex, grok, zai, kimi, pi, agy"
+            );
+        }
+        anyhow::bail!(
+            "Unknown provider: {prov}. Give the provider, then a name for the account: aas login \
+             claude {}. Providers: claude, codex, grok, zai, kimi, pi, agy",
+            aas_core::naming::shell_arg(&prov)
+        );
     };
     let share_sel = resolve_share_selection(&share.to_opts(), Some(adapter.id()))?;
     let system_home = match name.as_deref() {
@@ -1400,6 +1773,9 @@ async fn cmd_login(
                 ));
             }
         }
+        if is_new {
+            setup::after_a_login(store, &[format!("{}/{final_name}", adapter.id())]);
+        }
     }
     Ok(())
 }
@@ -1441,10 +1817,11 @@ async fn hint_use_account(
 }
 
 async fn cmd_switch(store: &AccountStore, a: &str, b: Option<&str>) -> anyhow::Result<()> {
-    let (prov, name) = resolve_provider_name(store, a, b)?;
+    let (prov, name) = resolve_provider_name(store, "aas switch", a, b)?;
     let Some(adapter) = get_adapter(&prov) else {
         anyhow::bail!("Unknown provider: {prov}");
     };
+    let before = store.get_active(adapter.id())?;
     if let Some(owner) = adapter.switch_to(&name).await? {
         ui::success(format!(
             "Saved the login that was in use to {}/{owner}, which held an older copy",
@@ -1452,12 +1829,43 @@ async fn cmd_switch(store: &AccountStore, a: &str, b: Option<&str>) -> anyhow::R
         ));
     }
     ui::success(format!("Switched {} → {}", adapter.id(), name));
+    if let Some(before) = before.filter(|before| *before != name) {
+        ui::hint(format!(
+            "it was {before}; back: aas switch {} {}\n  \
+             a session that is open already may stay on {before}: quit it and start it again",
+            adapter.id(),
+            aas_core::naming::shell_arg(&before)
+        ));
+        let mut open = sessions::all();
+        open.retain(|s| s.provider == adapter.id() && s.account == before);
+        if !open.is_empty() {
+            ui::hint(format!(
+                "{} open on {before}: {}",
+                sessions::sessions_are(open.len()),
+                sessions::folders(&open)
+            ));
+        }
+    }
+    here::warn_shell(store, adapter.id(), &name)?;
+    if store.list(Some(adapter.id()))?.len() > 1 {
+        shim::hint_set_up(adapter.id());
+    }
+    if let Some(folders) = here::kept_folders(&prov, &name) {
+        ui::hint(format!(
+            "it is kept for {folders}, so elsewhere another account is started unless you name it"
+        ));
+    }
     Ok(())
 }
 
 fn cmd_rename(store: &AccountStore, from: &str, to: &str) -> anyhow::Result<()> {
     let Some(account) = store.get_by_name(from)? else {
-        anyhow::bail!("Account not found: {from}. See the stored ones with: aas list");
+        return Err(names::not_found(
+            store,
+            "aas rename {} <new name>",
+            None,
+            from,
+        ));
     };
     let provider_key = normalize_provider_key(&account.provider);
     let _lifecycle =
@@ -1465,6 +1873,8 @@ fn cmd_rename(store: &AccountStore, from: &str, to: &str) -> anyhow::Result<()> 
             anyhow::anyhow!("could not acquire {provider_key} lifecycle lock: {error}")
         })?;
     store.rename(from, to)?;
+    here::renamed(&account.provider, from, to)?;
+    sessions::renamed(&account.provider, from, to);
     aas_core::usage_cache::invalidate(&format!("{}/{from}", account.provider));
     aas_core::usage_cache::invalidate(&format!("{}/{to}", account.provider));
     ui::success(format!("Renamed {from} → {to}"));
@@ -1478,7 +1888,7 @@ fn cmd_email(
     clear: bool,
 ) -> anyhow::Result<()> {
     let Some(account) = store.get_by_name(name)? else {
-        anyhow::bail!("Account not found: {name}. See the stored ones with: aas list");
+        return Err(names::not_found(store, "aas email", None, name));
     };
     let id = format!("{}/{name}", account.provider);
     if clear {
@@ -1506,33 +1916,74 @@ fn cmd_email(
     Ok(())
 }
 
-fn cmd_remove(store: &AccountStore, args: &[String]) -> anyhow::Result<()> {
+/// A stored login may be the only copy, so a slip must not delete it: a yes, or `--yes`.
+fn confirm_removal(store: &AccountStore, provider: &str, name: &str) -> anyhow::Result<()> {
+    let active = store.get_active(provider)?.as_deref() == Some(name);
+    let is = match here::folders_of(provider, name) {
+        Some(folders) => format!("{provider}/{name} is the account of {folders}. "),
+        None if active => format!("{provider}/{name} is the active {provider} account. "),
+        None => String::new(),
+    };
+    if let Some(yes) = ui::ask(&format!(
+        "{is}Remove the login of {provider}/{name} from aas? To have it back you sign in again."
+    ))? {
+        anyhow::ensure!(yes, "Nothing was removed.");
+        return Ok(());
+    }
+    anyhow::bail!(
+        "{is}Nothing was removed: to have {provider}/{name} back you would have to sign in again.\n  \
+         Remove it all the same:             aas remove {provider} {0} --yes\n  \
+         Only keep it from automatic picks:  aas hide {0}",
+        aas_core::naming::shell_arg(name)
+    )
+}
+
+fn cmd_remove(store: &AccountStore, args: &[String], yes: bool) -> anyhow::Result<()> {
     let (prov, name) = match args {
         [name] => {
             let Some(acct) = store.get_by_name(name)? else {
-                anyhow::bail!("Account not found: {name}. See the stored ones with: aas list");
+                return Err(names::not_found(store, "aas remove", None, name));
             };
             (acct.provider, name.clone())
         }
         [prov, name] => (normalize_provider_key(prov), name.clone()),
         _ => anyhow::bail!("Usage: aas remove [provider] <name>"),
     };
+    // Asked before the lock is taken: every start and renewal of the provider waits for that.
+    let login = || secure_store::get_secret(&prov, &name);
+    let asked = (!yes && store.get(&prov, &name)?.is_some()).then(login);
+    if asked.is_some() {
+        confirm_removal(store, &prov, &name)?;
+    }
     let provider_key = normalize_provider_key(&prov);
     let _lifecycle =
         aas_core::keyed_lock::acquire("credential-lifecycle", &provider_key).map_err(|error| {
             anyhow::anyhow!("could not acquire {provider_key} lifecycle lock: {error}")
         })?;
+    let mut cleaned = false;
     match secure_store::cleanup_quarantines(&prov, &name) {
-        Ok(count) if count > 0 => ui::success(format!(
-            "Cleaned {count} deferred profile tombstone(s) for {prov}/{name}"
-        )),
+        Ok(count) if count > 0 => {
+            cleaned = true;
+            ui::success(format!(
+                "Cleaned {count} deferred profile tombstone(s) for {prov}/{name}"
+            ));
+        }
         Ok(_) => {}
         Err(error) => ui::warn(format!("Deferred cleanup is still blocked: {error}")),
     }
     let Some(acct) = store.get(&prov, &name)? else {
-        ui::warn(format!("Not found: {prov}/{name}"));
+        // Asked again to clean up what an earlier removal had to leave.
+        anyhow::ensure!(
+            cleaned,
+            names::not_found(store, "aas remove", args.first().map(String::as_str), &name)
+        );
         return Ok(());
     };
+    // Stored or signed in to again since the question.
+    anyhow::ensure!(
+        yes || asked == Some(login()),
+        "Nothing was removed: the login of {prov}/{name} has changed in the meantime. Run it again."
+    );
     let home = aas_core::naming::profile_home(&prov, &name);
     if cfg!(windows) && home.is_dir() {
         // A session that was killed may have left a change to a shared file only here.
@@ -1557,6 +2008,10 @@ fn cmd_remove(store: &AccountStore, args: &[String]) -> anyhow::Result<()> {
                 ));
             } else {
                 ui::success(format!("Removed {prov}/{name}"));
+                ui::hint(format!(
+                    "to have it back, sign in again: aas login {prov} {}",
+                    aas_core::naming::shell_arg(&name)
+                ));
             }
             if let Err(error) = secure_store::delete_claude_own_item(&prov, &name) {
                 ui::warn(format!(
@@ -1610,7 +2065,12 @@ fn cmd_set_hidden(store: &AccountStore, args: &[String], hidden: bool) -> anyhow
         ),
     };
     let Some(account) = account else {
-        anyhow::bail!("Account not found: {}", args.join(" "));
+        let (provider, name) = match args {
+            [provider, name] => (Some(provider.as_str()), name),
+            _ => (None, &args[0]),
+        };
+        let command = if hidden { "aas hide" } else { "aas unhide" };
+        return Err(names::not_found(store, command, provider, name));
     };
     let id = format!("{}/{}", account.provider, account.name);
     if account.hidden == hidden {
@@ -1640,7 +2100,7 @@ fn cmd_set_hidden(store: &AccountStore, args: &[String], hidden: bool) -> anyhow
 
 fn cmd_sharing(store: &AccountStore, name: &str, share: &ShareArgs) -> anyhow::Result<()> {
     let Some(acct) = store.get_by_name(name)? else {
-        anyhow::bail!("Account not found: {name}. See the stored ones with: aas list");
+        return Err(names::not_found(store, "aas sharing", None, name));
     };
     if !matches!(
         normalize_provider_key(&acct.provider).as_str(),
@@ -1652,7 +2112,8 @@ fn cmd_sharing(store: &AccountStore, name: &str, share: &ShareArgs) -> anyhow::R
     }
     if acct.profile_type == Some(ProfileType::System) {
         anyhow::bail!(
-            "Sharing is not available for a system profile ({}/{name}).",
+            "{0}/{name} was stored by `aas load` and always shares everything with {0}'s own home. For \
+             an account that keeps to itself, sign in under a new name: aas login {0} <name> --isolated",
             acct.provider
         );
     }
@@ -1696,13 +2157,10 @@ async fn cmd_refresh(
     b: Option<&str>,
     no_login: bool,
 ) -> anyhow::Result<()> {
-    let (prov, name) = resolve_provider_name(store, a, b)?;
+    let (prov, name) = resolve_provider_name(store, "aas refresh", a, b)?;
     let Some(adapter) = get_adapter(&prov) else {
         anyhow::bail!("Unknown provider: {prov}");
     };
-    if store.get(&prov, &name)?.is_none() {
-        anyhow::bail!("Account not found: {prov}/{name}");
-    }
     let r = adapter.refresh(&name).await;
     aas_providers::stop_if_asked().await;
     if r.ok {

@@ -5,6 +5,105 @@ All notable user-facing changes are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-30
+
+**Changed default:** if your accounts have several email domains, `aas exec <provider>` picks only among accounts of
+the same domain as the default one, and a run that cannot ask (a script, `claude -p`, `codex exec`) can stop when
+those have 0% left. To pick among all accounts as before: `aas owner --together`.
+
+Tested with made-up logins only. Not tested yet: signing in and switching with real accounts, a real Keychain,
+and Windows beyond the automatic checks.
+
+### Added
+
+- `aas here <account>...` keeps a folder, and everything below it, to the accounts named. `aas exec <provider>`
+  then picks only among them, and another account does not start there without `--anyway`. Plain `claude` and
+  `codex` do the same after `aas here --setup`, which adds one line to the shell's startup file. Until then no
+  rule is made without a yes, `--setup`, or `--exec-only` for `aas exec` alone. An account given to a folder is
+  not picked elsewhere, unless named with `--shared`. `aas here` shows the rule, `--list` every folder, `--clear` removes it.
+- When a Claude Code or Codex conversation started through aas ends at the usage limit, aas offers to open the
+  same conversation on the next account with quota, or without a terminal prints the command. Only accounts
+  that may run in the folder and share their conversations are offered. If it is known at the start that the
+  account has nothing left, aas asks then whether to use the next one. The question names both logins if their
+  emails differ and no owner is set.
+- `aas owner <account> <company or client>` says whose an account is. aas then picks only among accounts of the
+  same owner as the default one, and at the usage limit moves a conversation to another owner's account only
+  after a `y`. Accounts without an owner belong together.
+- **Accounts of different email domains are kept apart by default.** As long as you say nothing, an account is of the
+  domain of its email. `aas exec claude` then picks only among the accounts of the default one's domain, even if
+  another has more quota, and at the usage limit a conversation goes to another domain only after a `y`. Nothing
+  changes if all your emails are of one domain or of public mail services such as gmail.com, for a new conversation while no
+  account is the default one, or for an account that you name. An account with a public or an unknown email has no owner. aas says
+  so once in a terminal. If the account picked is nearly out and another domain's is not, aas asks before it starts;
+  where it cannot ask (no terminal, `claude -p`, `codex exec`) it starts nothing on an account with nothing left, and
+  names the other. To pick among all as before: `aas owner --together`; back: `aas owner --by-email`.
+  An account called `owner` now runs with `aas exec owner` only.
+- `aas usage` ends with the open sessions that aas started, by account and folder; `aas sessions` lists each, also as
+  `--json`. `aas switch` names those that are open on the account before, and `aas candidates --json` has `openSessions`.
+- `aas spread on` shares new sessions out: `aas exec <provider>` then counts the sessions open on each account, also of
+  several that start at the same moment. `--pick spread` does it for one start. Without either, the account is picked
+  as before; the line of the pick says how many sessions are open on it, and names the command.
+  Accounts called `sessions` or `spread` now run with `aas exec <name>` only.
+- `aas setup` asks whether plain `claude` and `codex` may start through aas, and shows which accounts are kept apart.
+  `aas load` and `aas login` do the same once, in a terminal, when a second account is stored. Enter alone changes nothing. An account called `setup` now runs with `aas exec setup` only.
+- The README has the first steps only; the details moved to `docs/guide.md`.
+- `aas work switch` and other commands after the account start nothing any more: aas gives the right order. Before, the word
+  went to the agent as a prompt. `aas exec work -- <word>` still passes it on. A mistyped account as the first word gets
+  a suggestion too.
+- `aas shim uninstall` names the folders that plain `claude` or `codex` then no longer keeps to.
+- When the account picked is nearly out, `aas exec <provider>` names another owner's account that has quota.
+- `aas shim install --setup` puts the wrappers first on `PATH` in new terminals, with one line in the shell's
+  startup file. `aas switch` mentions it as long as plain `claude` or `codex` starts without aas.
+- `aas candidates` has the reasons `not_for_this_folder` and `kept_for_another_folder`, and `aas list` shows
+  the folder an account is kept for.
+
+### Changed
+
+- An account stored by `aas load` keeps working after `aas switch` to another one: `aas exec` and
+  `aas export` now run it under its own home, beside the account in use, instead of asking to switch the
+  whole machine back. `aas exec <provider>` can pick it too. If the login in use may be a newer copy of
+  the same account, aas still asks to switch, as the stored one can be out of date.
+- `aas exec <provider>` always names the account it starts if more than one is stored, also when only one may be
+  picked or it falls back to the active one, and `--fallback` says which accounts come next.
+- `aas status` shows what runs in the current folder and terminal if that is not the active account, and lists
+  providers without an account on one line.
+- `aas usage` ends with the account `aas exec <provider>` would start next and why, and says when the active
+  one is nearly out, with the command that goes on with the last conversation on the next one. It shows what is left of each window beside what is used. The line of an automatic pick
+  shows all windows of the account, not only the tightest.
+- `aas exec <account>`, and plain `claude` or `codex` through aas's wrappers, say so if the account was nearly out
+  at the last reading of its usage.
+- `aas login` says which email the account has before the browser opens, and `aas export -o` says what to do if the
+  file exists.
+- `aas switch` says so if the terminal stays on another account because of `aas export`.
+- `aas candidates` takes the provider without `--provider` too, and `usage`, `list`, `login` and `--fallback`
+  suggest a command for a mistyped name or a wrong order, as the other commands do.
+- `aas remove <provider> <name>` fails if there is no such account, instead of a warning only.
+- `aas remove` asks first, and where nobody can answer, as in a script, it now needs `--yes`.
+- `aas switch` says which account was active before, and how to go back.
+- `aas login <provider>` without a name stops if other accounts of the provider are stored, instead of adding
+  one under a default name.
+- `aas exec` takes its options before the account as well (`aas exec -b work`), lists them in `--help`, and
+  stops at a mistyped `--pick`, `--fallback` or `--anyway` instead of passing it to the agent.
+- Before the first `aas switch`, `aas status` names the stored account the CLI is signed in to, as `aas list`
+  does, instead of `(none)`.
+- `aas candidates` without `--json` also shows what the ranking is made of: what is left of each window,
+  when it resets, and the pace. The new part is a fourth column.
+- A single word right after the provider in `aas exec <provider>` or `aas <provider>` now needs `--` before
+  it if it is meant for the agent, as in `aas exec claude -- hello`. Options, sentences, paths, `/commands`
+  and the agent's own commands such as `mcp` or `resume` are passed on as before.
+
+### Fixed
+
+- `aas import` no longer replaces a stored login by one of the same name with another email, Claude
+  organization or ChatGPT workspace. It skips that account and says how to have both.
+- `aas exec claude work` no longer runs whichever Claude account aas picks, with `work` as the prompt. If the
+  word is an account, may be a mistyped one, or is not known, nothing starts and aas gives the command to use.
+- For a mistyped account, `provider/name`, or a name and provider in the wrong order, `switch`, `refresh`,
+  `export` and the other account commands name the account that was probably meant. `aas switch` no longer
+  suggests `aas load` there, which would have stored the current login under the mistyped name.
+- `aas export --all -o <file>` works with a file name without a folder, as in the README, instead of
+  failing with `No such file or directory`.
+
 ## [0.2.18] - 2026-12-29
 
 Tested with made-up logins only. Not tested yet: signing in and switching with real accounts, and a real

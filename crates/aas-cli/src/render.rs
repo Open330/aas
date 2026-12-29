@@ -15,6 +15,8 @@ pub struct UsageRow {
     pub usage: Usage,
     /// The meters are an older reading (see `AccountUsage::uncertain`).
     pub uncertain: bool,
+    /// Why no automatic pick here takes it, if the user has set it aside.
+    pub note: Option<&'static str>,
 }
 
 /// Rounded, dynamically-arranged base table shared by every view.
@@ -33,11 +35,14 @@ fn tighten(t: &mut Table) {
     }
 }
 
-fn account_cell(name: &str, email: &Option<String>) -> Cell {
+fn account_cell(name: &str, email: &Option<String>, note: Option<&str>) -> Cell {
     let mut s = name.to_string();
     if let Some(e) = email {
         s.push('\n');
         s.push_str(e);
+    }
+    if let Some(note) = note {
+        s.push_str(&format!("\n({note})"));
     }
     Cell::new(s)
 }
@@ -68,6 +73,10 @@ pub struct ListRow {
     pub sharing: Sharing,
     /// Skipped by automatic picks; runs only when named.
     pub hidden: bool,
+    /// The folder the account is kept for (`aas here`).
+    pub folder: Option<String>,
+    /// Whose it is (`aas owner`).
+    pub owner: Option<String>,
 }
 
 pub fn render_list_table(rows: &[ListRow]) {
@@ -82,10 +91,16 @@ pub fn render_list_table(rows: &[ListRow]) {
         if r.hidden {
             txt.push_str(" · hidden");
         }
+        if let Some(owner) = &r.owner {
+            txt.push_str(&format!(" · of {owner}"));
+        }
+        if let Some(folder) = &r.folder {
+            txt.push_str(&format!(" · for {folder}"));
+        }
         table.add_row(vec![
             marker_cell(r.active, r.current_in_system),
             Cell::new(&r.provider),
-            account_cell(&r.name, &r.email),
+            account_cell(&r.name, &r.email, None),
             Cell::new(txt).fg(color),
         ]);
     }
@@ -93,15 +108,34 @@ pub fn render_list_table(rows: &[ListRow]) {
     println!("{table}");
 }
 
-pub fn render_status_table(rows: &[(String, Option<String>)]) {
+pub struct StatusRow {
+    pub provider: String,
+    pub active: Option<String>,
+    /// What runs in this folder and terminal, if not simply the active account.
+    pub here: Option<String>,
+}
+
+pub fn render_status_table(rows: &[StatusRow]) {
     let mut table = new_table();
-    table.set_header(vec!["Provider", "Active"]);
-    for (prov, active) in rows {
-        let cell = match active {
+    let limited = rows.iter().any(|row| row.here.is_some());
+    let mut header = vec!["Provider", "Active"];
+    if limited {
+        header.push("Here");
+    }
+    table.set_header(header);
+    for row in rows {
+        let cell = match &row.active {
             Some(n) => Cell::new(n).fg(Color::Green),
             None => Cell::new("(none)").fg(Color::DarkGrey),
         };
-        table.add_row(vec![Cell::new(prov), cell]);
+        let mut cells = vec![Cell::new(&row.provider), cell];
+        if limited {
+            cells.push(match &row.here {
+                Some(here) => Cell::new(here).fg(Color::Yellow),
+                None => Cell::new("the active one").fg(Color::DarkGrey),
+            });
+        }
+        table.add_row(cells);
     }
     tighten(&mut table);
     println!("{table}");
@@ -224,14 +258,16 @@ fn usage_reset_cells(u: &Usage, uncertain: bool) -> (String, String) {
             continue;
         }
         let used = m.used_pct.clamp(0.0, 100.0);
+        let about = if uncertain { "~" } else { "" };
         // Bar fills with USED (like Claude Code's /usage): a full bar = at the limit.
         let bar = render_bar_plain(used, 8);
         usage_lines.push(color_line(
             format!(
-                "{:<3}{} {:>4} used",
+                "{:<3}{} {:>4} used, {about}{:.0}% left",
                 m.label,
                 bar,
-                format!("{}{used:.0}%", if uncertain { "~" } else { "" })
+                format!("{about}{used:.0}%"),
+                100.0 - used.round()
             ),
             if uncertain {
                 BarLevel::Warn
@@ -239,16 +275,19 @@ fn usage_reset_cells(u: &Usage, uncertain: bool) -> (String, String) {
                 used_level(used)
             },
         ));
-        // e.g. "7h 7m (4%) left" — the time and the % both refer to what remains.
+        // e.g. "in 7h 7m (4% of 7d)": the time to go, and its share of the window.
         let rline = match m.reset_ms {
             Some(ms) => {
                 let amount = time_amount(ms);
                 if amount == "now" {
                     color_line("now".to_string(), BarLevel::Bad)
                 } else if let Some(rem) = remaining_window_pct(&m.label, ms) {
-                    color_line(format!("{amount} ({rem:.0}%) left"), remaining_level(rem))
+                    color_line(
+                        format!("in {amount} ({rem:.0}% of {})", m.label),
+                        remaining_level(rem),
+                    )
                 } else {
-                    format!("{amount} left")
+                    format!("in {amount}")
                 }
             }
             None => String::new(),
@@ -293,7 +332,7 @@ pub fn render_usage_table(rows: &[UsageRow]) {
         table.add_row(vec![
             marker_cell(r.active, r.current_in_system),
             Cell::new(&r.provider),
-            account_cell(&r.name, &r.email),
+            account_cell(&r.name, &r.email, r.note),
             Cell::new(plan_label(&r.usage)),
             Cell::new(usage),
             Cell::new(reset),
@@ -381,6 +420,7 @@ mod tests {
             current_in_system: false,
             usage: Usage::error("t", format!("refused (HTTP 401). Sign in again: {command}")),
             uncertain: false,
+            note: None,
         };
         let rows = [row];
         assert!(broken_commands(&format!("| {command} |"), &rows).is_empty());
@@ -408,8 +448,12 @@ mod tests {
             meters: vec![Meter::new("7d", 100.0, None)],
             ..Default::default()
         };
-        assert!(usage_reset_cells(&usage, false).0.ends_with(" 100% used"));
-        assert!(usage_reset_cells(&usage, true).0.ends_with("~100% used"));
+        assert!(usage_reset_cells(&usage, false)
+            .0
+            .contains(" 100% used, 0% left"));
+        assert!(usage_reset_cells(&usage, true)
+            .0
+            .contains("~100% used, ~0% left"));
     }
 
     #[test]

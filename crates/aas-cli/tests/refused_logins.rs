@@ -62,14 +62,21 @@ fn serve(mut stream: TcpStream, dir: &Path, url: &str) {
             _ => return,
         }
     }
+    let sent = String::from_utf8_lossy(&request[end..]).into_owned();
     let request = head;
     let known = ["bearer new".to_string(), format!("bearer {}", jwt(FAR))]
         .iter()
         .any(|token| request.contains(&token.to_lowercase()));
+    let colleague = request.contains("bearer colleague\r");
     let organization = ["one", "two"]
         .into_iter()
         .find(|name| request.contains(&format!("bearer {name}\r")));
-    let (status, body) = if let Some(organization) = organization {
+    let (status, body) = if colleague {
+        (
+            "200 OK",
+            json!({"account":{"email_address":"you@home.example"},"organization":{"uuid":"one"}}),
+        )
+    } else if let Some(organization) = organization {
         // One person in two organizations.
         (
             "200 OK",
@@ -77,7 +84,15 @@ fn serve(mut stream: TcpStream, dir: &Path, url: &str) {
                 "organization":{"uuid":organization}}),
         )
     } else if request.starts_with("post /token") {
-        ("400 Bad Request", json!({"error":"invalid_grant"}))
+        std::fs::write(dir.join("renewals"), "").unwrap();
+        if sent.contains("r-alive") {
+            (
+                "200 OK",
+                json!({"access_token":"new","refresh_token":"r-new","expires_in":3600}),
+            )
+        } else {
+            ("400 Bad Request", json!({"error":"invalid_grant"}))
+        }
     } else if known {
         (
             "200 OK",
@@ -101,7 +116,7 @@ fn serve(mut stream: TcpStream, dir: &Path, url: &str) {
     } else if request.contains("bearer replaced") && request.starts_with("get /api/oauth/usage") {
         // Only then: a sign-in asks for the profile of the login it replaces.
         let next: &[&str] = if request.contains("replaced-by-none") {
-            &["remove", "my work"]
+            &["remove", "my work", "--yes"]
         } else {
             &["login", "claude", "my work"]
         };
@@ -485,7 +500,7 @@ fn loading_does_not_replace_the_same_persons_login_of_another_organization() {
     let token = stored("server");
     let (ok, text) = load("one", &["server"]);
     assert!(!ok && text.contains("aas load claude <new-name>"), "{text}");
-    let r = f.aas(&["remove", "claude", "work"]);
+    let r = f.aas(&["remove", "claude", "work", "--yes"]);
     assert!(r.status.success(), "{r:?}");
     let (_, text) = load("one", &[]);
     assert!(!text.contains("aas load claude server"), "{text}");
@@ -530,7 +545,7 @@ fn loading_without_a_name_does_not_pick_a_signed_out_account_of_another_organiza
     let (ok, text) = load("one", &["work"]);
     assert!(ok, "{text}");
     sign_out("work");
-    let r = f.aas(&["remove", "claude", "work"]);
+    let r = f.aas(&["remove", "claude", "work", "--yes"]);
     assert!(r.status.success(), "{r:?}");
     let (ok, text) = load("one", &[]);
     assert!(!ok && text.contains("aas load claude me.claude"), "{text}");
@@ -1050,4 +1065,373 @@ fn a_refused_renewal_does_not_offer_the_login_of_another_organization() {
         let text = String::from_utf8_lossy(&output.stderr);
         assert_eq!(text.contains("aas load claude work"), offered, "{text}");
     }
+}
+
+/// The login somebody starts with has to stay usable once another account is the default.
+#[test]
+fn a_loaded_account_runs_beside_the_one_in_use() {
+    let f = Fixture::new();
+    // Says which login it runs with, and where.
+    f.program(
+        "claude",
+        "home=\"${CLAUDE_CONFIG_DIR:-$HOME/.claude}\"; echo \"in $home\"; cat \"$home/.credentials.json\"",
+    );
+    let native = f.dir.join("home/.claude/.credentials.json");
+    std::fs::create_dir_all(native.parent().unwrap()).unwrap();
+    let load = |token: &str, expires: i64, name: &str| {
+        std::fs::write(&native, claude(token, expires)).unwrap();
+        let r = f.aas(&["load", "claude", name]);
+        assert!(r.status.success(), "{r:?}");
+    };
+    let run = |args: &[&str]| {
+        let r = f.aas(args);
+        let text = [r.stdout, r.stderr].concat();
+        (r.status.success(), String::from_utf8(text).unwrap())
+    };
+    load("one", FAR, "first");
+    let (_, text) = run(&["status", "claude"]);
+    assert!(text.contains("first (current in system)"), "{text}");
+    let (ok, text) = run(&["exec", "first"]);
+    assert!(
+        ok && text.contains("home/.claude\n") && text.contains("r-one"),
+        "{text}"
+    );
+
+    load("two", FAR, "second");
+    let (_, text) = run(&["status", "claude"]);
+    assert!(text.contains("second (current in system)"), "{text}");
+    let before = std::fs::read(&native).unwrap();
+    let (ok, text) = run(&["exec", "first"]);
+    assert!(
+        ok && text.contains("profiles/claude-first\n") && text.contains("r-one"),
+        "{text}"
+    );
+    let (ok, text) = run(&["exec", "second"]);
+    assert!(
+        ok && text.contains("home/.claude\n") && text.contains("r-two"),
+        "{text}"
+    );
+    let (ok, text) = run(&["export", "first"]);
+    assert!(ok && text.contains("profiles/claude-first"), "{text}");
+    let (ok, text) = run(&["export", "second"]);
+    assert!(ok && !text.contains("profiles/"), "{text}");
+    assert_eq!(std::fs::read(&native).unwrap(), before);
+}
+
+/// The login in use can be the account's own, renewed by the CLI. Then the stored one is out of
+/// date, and using it could end both.
+#[test]
+fn a_loaded_account_does_not_run_on_a_login_that_may_be_out_of_date() {
+    let f = Fixture::new();
+    let native = f.dir.join("home/.claude/.credentials.json");
+    std::fs::create_dir_all(native.parent().unwrap()).unwrap();
+    std::fs::write(&native, claude("one", FAR)).unwrap();
+    let r = f.aas(&["load", "claude", "first"]);
+    assert!(r.status.success(), "{r:?}");
+    let stored = f.dir.join("aas/profiles/claude-first/.credentials.json");
+    let kept = std::fs::read(&stored).unwrap();
+    // Nobody can say whose it is; the same login with a newer token; and signed out.
+    let renewed = json!({"claudeAiOauth":{"accessToken":"later","refreshToken":"r-one",
+        "expiresAt":(FAR + 1) * 1000}})
+    .to_string();
+    for login in [Some(claude("unknown", FAR)), Some(renewed), None] {
+        match &login {
+            Some(login) => std::fs::write(&native, login).unwrap(),
+            None => std::fs::remove_file(&native).unwrap(),
+        }
+        for command in ["exec", "export"] {
+            let r = f.aas(&[command, "first"]);
+            let text = String::from_utf8_lossy(&r.stderr);
+            // An export goes on, to clear what an earlier one left in the shell.
+            assert_eq!(r.status.success(), command == "export", "{text}");
+            assert!(text.contains("aas switch first"), "{text}");
+            assert!(!String::from_utf8_lossy(&r.stdout).contains("profiles/"));
+        }
+        assert!(!stored.with_file_name("settings.json").exists());
+        assert_eq!(std::fs::read(&stored).unwrap(), kept);
+    }
+}
+
+/// Two people of one organization: only the recorded email tells them apart once the stored login
+/// has expired and the one in use was renewed.
+#[test]
+fn an_expired_loaded_account_runs_beside_a_colleagues() {
+    let f = Fixture::new();
+    f.program("claude", "echo \"in ${CLAUDE_CONFIG_DIR:-$HOME/.claude}\"");
+    let native = f.dir.join("home/.claude/.credentials.json");
+    std::fs::create_dir_all(native.parent().unwrap()).unwrap();
+    std::fs::write(&native, claude("one", FAR)).unwrap();
+    assert!(f.aas(&["load", "claude", "first"]).status.success());
+    let stored = f.dir.join("aas/profiles/claude-first/.credentials.json");
+    // Expired, but with a refresh token the server would still take.
+    std::fs::write(&stored, claude("alive", 1)).unwrap();
+    std::fs::write(&native, claude("colleague", FAR)).unwrap();
+    let before = std::fs::read(&native).unwrap();
+    let r = f.aas(&["exec", "first"]);
+    let out = String::from_utf8_lossy(&r.stdout);
+    assert!(
+        r.status.success() && out.contains("profiles/claude-first\n"),
+        "{r:?}"
+    );
+    assert!(std::fs::read_to_string(&stored)
+        .unwrap()
+        .contains("\"new\""));
+    assert_eq!(std::fs::read(&native).unwrap(), before);
+}
+
+/// Renewing it could end the newer login of the same account, so it is refused before that.
+#[test]
+fn a_run_that_is_refused_renews_nothing() {
+    let f = Fixture::new();
+    let native = f.dir.join("home/.claude/.credentials.json");
+    std::fs::create_dir_all(native.parent().unwrap()).unwrap();
+    std::fs::write(&native, claude("one", FAR)).unwrap();
+    assert!(f.aas(&["load", "claude", "first"]).status.success());
+    let stored = f.dir.join("aas/profiles/claude-first/.credentials.json");
+    std::fs::write(&stored, claude("old", 1)).unwrap();
+    // Nobody can say whose it is; the same person's; and the same with an email set by hand.
+    for (login, email) in [
+        ("later", None),
+        ("one", None),
+        ("one", Some("next@home.example")),
+    ] {
+        std::fs::write(&native, claude(login, FAR)).unwrap();
+        if let Some(email) = email {
+            assert!(f.aas(&["email", "first", email]).status.success());
+        }
+        let r = f.aas(&["exec", "first"]);
+        let text = String::from_utf8_lossy(&r.stderr);
+        assert!(
+            !r.status.success() && text.contains("aas switch first"),
+            "{login} {email:?}: {text}"
+        );
+        assert!(
+            !f.dir.join("renewals").exists(),
+            "{login} {email:?}: {text}"
+        );
+    }
+}
+
+/// Of two sign-ins in one Grok file, the one still there may have been renewed since.
+#[test]
+fn a_loaded_grok_account_with_two_logins_is_not_run_on_an_older_copy() {
+    let entry = |who: &str, key: &str| {
+        json!({"key":key,"refresh_token":format!("r-{key}"),"email":format!("{who}@home.example"),
+            "expires_at":"2090-01-01T00:00:00Z","team_id":who})
+    };
+    let f = Fixture::new();
+    f.program("grok", "echo ran");
+    let native = f.dir.join("home/.grok/auth.json");
+    std::fs::create_dir_all(native.parent().unwrap()).unwrap();
+    let both = json!({"a":entry("a", "a1"),"b":entry("b", "b1")});
+    std::fs::write(&native, both.to_string()).unwrap();
+    let r = f.aas(&["load", "grok", "work"]);
+    assert!(r.status.success(), "{r:?}");
+    std::fs::write(&native, json!({"a":entry("a", "a2")}).to_string()).unwrap();
+    let r = f.aas(&["exec", "work"]);
+    let text = String::from_utf8_lossy(&r.stderr);
+    assert!(!r.status.success() && r.stdout.is_empty(), "{r:?}");
+    assert!(text.contains("aas switch work"), "{text}");
+    // The key goes out all the same, but not without a word.
+    let r = f.aas(&["export", "work"]);
+    let text = String::from_utf8_lossy(&r.stderr);
+    assert!(text.contains("aas switch work"), "{r:?}");
+}
+
+/// Codex logins name their workspace, so this needs no network. One person can have two.
+#[test]
+fn a_loaded_codex_account_runs_beside_another_workspace() {
+    let codex = |workspace: &str| {
+        use base64::Engine;
+        let claims = json!({"exp":FAR,"email":"me@home.example"}).to_string();
+        let body = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(claims);
+        let token = format!("e30.{body}.sig");
+        json!({"tokens":{"access_token":token,"id_token":token,"account_id":workspace,
+            "refresh_token":format!("r-{workspace}")}})
+        .to_string()
+    };
+    let f = Fixture::new();
+    f.program(
+        "codex",
+        "echo \"in ${CODEX_HOME:-$HOME/.codex}\"; cat \"${CODEX_HOME:-$HOME/.codex}/auth.json\"",
+    );
+    let native = f.dir.join("home/.codex/auth.json");
+    std::fs::create_dir_all(native.parent().unwrap()).unwrap();
+    std::fs::write(native.with_file_name("config.toml"), "model = \"x\"\n").unwrap();
+    for (workspace, name) in [("a", "first"), ("b", "second")] {
+        std::fs::write(&native, codex(workspace)).unwrap();
+        let r = f.aas(&["load", "codex", name]);
+        assert!(r.status.success(), "{r:?}");
+    }
+    let r = f.aas(&["exec", "first"]);
+    let text = String::from_utf8_lossy(&r.stdout);
+    assert!(
+        text.contains("profiles/codex-first\n") && text.contains("r-a"),
+        "{r:?}"
+    );
+    // It has the settings of the default home.
+    assert!(f.dir.join("aas/profiles/codex-first/config.toml").exists());
+    let r = f.aas(&["exec", "second"]);
+    let text = String::from_utf8_lossy(&r.stdout);
+    assert!(
+        text.contains("home/.codex\n") && text.contains("r-b"),
+        "{r:?}"
+    );
+}
+
+#[test]
+fn a_bundle_can_be_written_to_the_current_folder_and_candidates_show_their_quota() {
+    let f = Fixture::new();
+    f.import("claude", &claude("new", FAR));
+    let status = Command::new(env!("CARGO_BIN_EXE_aas"))
+        .args(["export", "--all", "-o", "backup.json"])
+        .current_dir(f.dir.join("home"))
+        .env_clear()
+        .env("HOME", f.dir.join("home"))
+        .env(
+            "PATH",
+            format!("{}:/usr/bin:/bin", f.dir.join("bin").display()),
+        )
+        .env("AAS_CONFIG_DIR", f.dir.join("aas"))
+        .env("AAS_NO_KEYCHAIN", "1")
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let written = std::fs::metadata(f.dir.join("home/backup.json")).unwrap();
+    assert_eq!(written.permissions().mode() & 0o777, 0o600);
+
+    let r = f.aas(&["candidates"]);
+    let text = String::from_utf8(r.stdout).unwrap();
+    assert!(
+        text.starts_with("claude/my work\tcandidate\tquota_available\t5h 95% left"),
+        "{text}"
+    );
+}
+
+/// `aas exec claude work` ran whichever account was picked, with `work` as the prompt.
+#[test]
+fn a_name_after_a_provider_never_runs_another_account() {
+    let f = Fixture::new();
+    for (agent, home) in [("claude", "CLAUDE_CONFIG_DIR"), ("codex", "CODEX_HOME")] {
+        f.program(
+            agent,
+            &format!("echo \"ran {agent} in ${{{home}##*/}} with [$*]\""),
+        );
+    }
+    let account = |provider: &str, name: &str, credential: String| {
+        json!({"provider":provider,"name":name,"addedAt":"2026-01-01",
+            "profileType":"isolated","credential":credential})
+    };
+    let accounts = [
+        account("claude", "home", claude("new", FAR)),
+        account("claude", "work", claude("new", FAR)),
+        account("claude", "my desk", claude("new", FAR)),
+        account("codex", "home.codex", codex(FAR, "r-new")),
+        account("codex", "review", codex(FAR, "r-new")),
+    ];
+    let bundle = f.dir.join("bundle.json");
+    std::fs::write(
+        &bundle,
+        json!({"version":1,"accounts":accounts}).to_string(),
+    )
+    .unwrap();
+    let output = f.aas(&["import", bundle.to_str().unwrap()]);
+    assert!(output.status.success(), "{output:?}");
+    let run = |line: &str| {
+        let r = f.aas(&line.split(' ').collect::<Vec<_>>());
+        let text = [r.stdout, r.stderr].concat();
+        (r.status.success(), String::from_utf8(text).unwrap())
+    };
+
+    for (line, right) in [
+        ("exec claude work", "Run it with `aas exec work`."),
+        ("claude work", "Run it with `aas exec work`."),
+        ("e claude work -p hi", "Run it with `aas exec work`."),
+        (
+            "exec claude --pick active work",
+            "Run it with `aas exec work`.",
+        ),
+        ("exec claude -b work", "Run it with `aas exec work`."),
+        (
+            "exec claude --fallback home work",
+            "Run it with `aas exec work`.",
+        ),
+        ("exec claude wrok", "Did you mean `aas exec work`?"),
+        ("exec claude claude/work", "Run it with `aas exec work`."),
+        ("exec claude claude/wrok", "Did you mean `aas exec work`?"),
+        ("exec claude/work", "Did you mean `aas exec work`?"),
+        ("exec wrok", "Did you mean `aas exec work`?"),
+        ("exec wrok codex", "Did you mean `aas exec work codex`?"),
+        ("exec claude personal", "aas exec <account>"),
+        ("exec claude personal", "aas exec claude -- personal"),
+        // Another provider's account runs this agent through the proxy.
+        ("exec claude home.codex", "`aas exec home.codex claude`"),
+        ("exec claude codex work", "`aas exec work codex`"),
+        ("exec claude codex wrok", "aas exec claude codex -- wrok"),
+        ("switch claude wrok", "Did you mean `aas switch work`?"),
+        ("switch claude/work", "Did you mean `aas switch work`?"),
+        ("switch wrok", "Did you mean `aas switch work`?"),
+        ("switch work claude", "Did you mean `aas switch work`?"),
+        ("switch wrok claude", "Did you mean `aas switch work`?"),
+        ("switch codex home", "home is a claude account."),
+        ("switch codex home", "`aas switch home.codex`"),
+        ("switch claude home.codex", "`aas switch home.codex`"),
+        ("refresh claude wrok", "Did you mean `aas refresh work`?"),
+        ("export claude wrok", "Did you mean `aas export work`?"),
+        ("hide wrok", "Did you mean `aas hide work`?"),
+        ("remove wrok", "Did you mean `aas remove work`?"),
+        ("rename wrok job", "`aas rename work <new name>`"),
+        ("proxy wrok codex", "`aas proxy work codex`"),
+        (
+            "switch claude personal",
+            "Account not found: claude/personal. See",
+        ),
+    ] {
+        let (ok, text) = run(line);
+        assert!(!ok && !text.contains("ran "), "{line}: {text}");
+        assert!(text.contains(right), "{line}: {text}");
+        assert!(!text.contains("aas load"), "{line}: {text}");
+    }
+
+    for (line, ran) in [
+        ("exec work", "ran claude in claude-work with []"),
+        ("exec work hoem", "ran claude in claude-work with [hoem]"),
+        (
+            "exec work claude home",
+            "ran claude in claude-work with [home]",
+        ),
+        ("exec claude", "ran claude in claude-"),
+        ("exec claude -- work", "with [work]"),
+        ("exec codex --pick active -- work", "with [work]"),
+        ("exec claude -p work", "with [-p work]"),
+        ("exec claude --model work", "with [--model work]"),
+        ("exec claude mcp list", "with [mcp list]"),
+        ("claude mcp get work", "with [mcp get work]"),
+        ("exec claude daemon status", "with [daemon status]"),
+        ("exec claude /usage", "with [/usage]"),
+        ("exec claude ./work", "with [./work]"),
+        ("exec codex resume", "with [resume]"),
+        // The agent's own command goes before an account of that name, as it always did.
+        ("exec codex review", "with [review]"),
+    ] {
+        if line.contains("--pick active") {
+            // On macOS a Claude switch needs a Keychain that takes the login.
+            let (ok, text) = run("switch codex home.codex");
+            assert!(ok, "{text}");
+        }
+        let (ok, text) = run(line);
+        assert!(ok && text.contains(ran), "{line}: {text}");
+    }
+    for name in ["my desk", "claude/my desk", "claude/my dsek", "my dsek"] {
+        let output = f.aas(&["exec", "claude", name]);
+        let text = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            !output.status.success() && output.stdout.is_empty(),
+            "{output:?}"
+        );
+        assert!(text.contains("`aas exec 'my desk'`"), "{name}: {text}");
+    }
+    let output = f.aas(&["exec", "claude", "fix the work"]);
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(text.contains("with [fix the work]"), "{output:?}");
 }

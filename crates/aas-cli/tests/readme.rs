@@ -1,4 +1,4 @@
-//! The README's commands are followed from top to bottom, so their account names have to work
+//! The commands of the README and of the guide are followed from top to bottom, so their account names have to work
 //! together: aas refuses a name that another provider's account has.
 
 use std::collections::HashMap;
@@ -25,9 +25,9 @@ fn commands(readme: &str) -> Vec<Vec<&str>> {
 #[test]
 fn every_account_the_readme_uses_can_be_added_and_was() {
     // Git may check it out with CRLF on Windows.
-    let readme = include_str!("../../../README.md").replace('\r', "");
+    let guide = include_str!("../../../docs/guide.md").replace('\r', "");
     // Only the examples from here on stand for the reader's own accounts.
-    let readme = &readme[readme.find("\n## Quick start\n").unwrap()..];
+    let readme = &guide[guide.find("\n## Quick start\n").unwrap()..];
     let quick_start = &readme[..readme.find("## Agent skill").unwrap()];
     let kimi = &readme[readme.find("**Kimi / Moonshot.**").unwrap()..];
 
@@ -57,4 +57,42 @@ fn every_account_the_readme_uses_can_be_added_and_was() {
         }
     }
     assert!(owners.len() >= 8 && used >= 9, "{owners:?} {used}");
+}
+
+#[test]
+fn the_readme_names_only_commands_that_exist_and_sections_that_the_guide_has() {
+    let readme = include_str!("../../../README.md").replace('\r', "");
+    let guide = include_str!("../../../docs/guide.md").replace('\r', "");
+    let slug = |title: &str| title.trim().to_lowercase().replace(' ', "-");
+    let sections: Vec<String> = guide
+        .lines()
+        .filter_map(|line| line.strip_prefix("## "))
+        .map(slug)
+        .collect();
+    let links: Vec<&str> = readme
+        .split("docs/guide.md#")
+        .skip(1)
+        .map(|rest| rest.split(')').next().unwrap())
+        .collect();
+    assert!(links.len() >= 6, "{links:?}");
+    for link in links {
+        assert!(sections.iter().any(|section| section == link), "{link}");
+    }
+    let start = &readme[readme.find("\n## Quick start\n").unwrap()..];
+    let start = &start[..start.find("\n## More\n").unwrap()];
+    let words: std::collections::BTreeSet<&str> = start
+        .split("aas ")
+        .skip(1)
+        .filter_map(|rest| rest.split(|c: char| !c.is_ascii_lowercase()).next())
+        .collect();
+    for command in [
+        "load", "login", "setup", "usage", "exec", "switch", "here", "owner",
+    ] {
+        assert!(words.contains(command), "{command}: {words:?}");
+        let help = std::process::Command::new(env!("CARGO_BIN_EXE_aas"))
+            .args([command, "--help"])
+            .output()
+            .unwrap();
+        assert!(help.status.success(), "{command}");
+    }
 }

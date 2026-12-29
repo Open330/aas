@@ -12,6 +12,13 @@ use aas_core::naming::normalize_provider_key;
 use aas_core::platform::config_dir;
 use std::path::{Path, PathBuf};
 
+/// Set by a shim that asks for the active account: in a folder with accounts of its own (`aas here`)
+/// it needs one even if none is active.
+pub(crate) const ASKS_ENV: &str = "AAS_SHIM_ASKS";
+
+/// The exit code by which `aas here --holds` tells a shim not to start the CLI.
+pub(crate) const NOT_HERE: i32 = 73;
+
 /// Providers whose native CLI `aas exec` can launch.
 pub const SHIMMABLE: &[&str] = &["claude", "codex", "grok", "pi", "agy"];
 
@@ -24,6 +31,10 @@ pub enum ShimAction {
         /// Pin a specific executable instead of the first on PATH (requires one provider).
         #[arg(long, value_name = "PATH")]
         bin: Option<PathBuf>,
+        /// Also put the shims first on PATH in new terminals: adds one line to the shell's startup
+        /// file.
+        #[arg(long)]
+        setup: bool,
     },
     /// Remove installed shims (default: all).
     Uninstall {
@@ -230,13 +241,28 @@ fn shim_body(provider: &str, real: &Path, aas: &Path) -> String {
     ));
     s.push_str("  eval \"_aas_val=\\${$_aas_var:-}\"\n");
     s.push_str("  if [ -n \"$_aas_val\" ]; then\n");
+    s.push_str(
+        "    # Unless it is an account of aas that this folder does not use (`aas here`).\n",
+    );
+    s.push_str("    # Any other failure, as of an older aas, must not block the real CLI.\n");
+    s.push_str(&format!(
+        "    _aas_why=$({aas} here --holds {provider} 2>&1)\n"
+    ));
+    s.push_str(&format!("    if [ $? = {NOT_HERE} ]; then\n"));
+    s.push_str("      printf '%s\\n' \"$_aas_why\" >&2\n      exit 1\n    fi\n");
     s.push_str(&format!("    exec {real} \"$@\"\n"));
     s.push_str("  fi\n");
     s.push_str("done\n\n");
     s.push_str("# No active account (or aas unavailable) must never block the real CLI.\n");
     s.push_str(&format!(
-        "active=$({aas} active {provider} 2>/dev/null) || active=''\n"
+        "active=$({ASKS_ENV}=1 {aas} active {provider} 2>/dev/null)\n"
     ));
+    s.push_str("case $? in\n  0) ;;\n");
+    s.push_str("  # Except where the rule of a folder (`aas here`) says that it may not start.\n");
+    s.push_str(&format!(
+        "  {NOT_HERE}) {ASKS_ENV}=1 {aas} active {provider} >/dev/null; exit 1 ;;\n"
+    ));
+    s.push_str("  *) active='' ;;\nesac\n");
     s.push_str("if [ -z \"$active\" ]; then\n");
     s.push_str(&format!("  exec {real} \"$@\"\n"));
     s.push_str("fi\n\n");
@@ -284,7 +310,11 @@ fn set_executable(path: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-pub fn install(providers: &[String], bin_override: Option<&Path>) -> anyhow::Result<()> {
+pub fn install(
+    providers: &[String],
+    bin_override: Option<&Path>,
+    setup: bool,
+) -> anyhow::Result<()> {
     anyhow::ensure!(
         bin_override.is_none() || providers.len() == 1,
         "--bin requires exactly one provider"
@@ -320,13 +350,205 @@ pub fn install(providers: &[String], bin_override: Option<&Path>) -> anyhow::Res
     }
     println!();
     ui::hint(format!("shim dir: {}", dir.display()));
+    put_first(setup)
+}
+
+/// Let these start through aas in new terminals, keeping the CLI that a wrapper runs already.
+pub(crate) fn set_up(providers: &[&str]) -> anyhow::Result<()> {
+    for provider in providers {
+        ensure(provider);
+    }
+    put_first(true)
+}
+
+/// Whether new terminals start `bin` through aas.
+pub(crate) fn is_ready(bin: &str) -> bool {
+    let (file, line) = path_line();
+    follows(bin) || (shim_dir().join(bin).is_file() && is_set_up(&file, &line, &[bin]))
+}
+
+/// Put the shims first on `PATH` with `setup`, or say how.
+fn put_first(setup: bool) -> anyhow::Result<()> {
+    let dir = shim_dir();
     if path_has_precedence(&dir) {
         ui::success("shim directory already precedes the real CLIs on PATH.");
+    } else if setup && !cfg!(windows) {
+        let (file, line) = path_line();
+        if !is_set_up(&file, &line, &installed_shims(&dir)) && !add_line(&file, &line)? {
+            warn_not_first(&file.display().to_string());
+            return Ok(());
+        }
+        ui::success(format!(
+            "every new terminal starts them through aas ({} puts the shim directory first on PATH)",
+            file.display()
+        ));
+        ui::warn(format!(
+            "not in this terminal yet. Open a new one, or run:  {line}"
+        ));
     } else {
         ui::warn("the shim directory is not ahead of the real CLIs on PATH yet — add:");
         println!("  export PATH=\"{}:$PATH\"", dir.display());
+        if !cfg!(windows) {
+            ui::hint("or let aas add it to your shell's startup file:  aas shim install --setup");
+        }
     }
     Ok(())
+}
+
+/// Say what plain `claude` misses when it does not start through aas.
+pub(crate) fn hint_set_up(provider: &str) {
+    if cfg!(windows) || !matches!(provider, "claude" | "codex") {
+        return;
+    }
+    let (file, line) = path_line();
+    let Some(bin) = agent_bin(provider).filter(|bin| !follows(bin)) else {
+        return;
+    };
+    if !is_set_up(&file, &line, &[bin]) {
+        ui::hint(format!(
+            "plain `{bin}` starts without aas, so aas cannot go on with another account when this \
+             one runs out. To change that, once:  aas setup"
+        ));
+    }
+}
+
+/// Put the wrapper for `provider` in place, or bring it up to date, keeping the CLI it runs.
+/// Harmless until the directory is on `PATH`.
+pub(crate) fn ensure(provider: &str) {
+    if cfg!(windows) || !SHIMMABLE.contains(&provider) {
+        return;
+    }
+    let Some(bin) = agent_bin(provider) else {
+        return;
+    };
+    let Some(real) = launched_binary(bin) else {
+        ui::hint(format!(
+            "`{bin}` is not on PATH, so there is no plain `{bin}` to set up"
+        ));
+        return;
+    };
+    let write = || -> std::io::Result<()> {
+        let dir = shim_dir();
+        std::fs::create_dir_all(&dir)?;
+        let (path, body) = (
+            dir.join(bin),
+            shim_body(provider, &real, &std::env::current_exe()?),
+        );
+        if std::fs::read_to_string(&path).ok().as_deref() == Some(body.as_str()) {
+            return Ok(());
+        }
+        // In one step: a shell may be starting the old one.
+        let new = dir.join(format!(".{bin}.{}", std::process::id()));
+        std::fs::write(&new, body)?;
+        set_executable(&new)?;
+        std::fs::rename(&new, &path)
+    };
+    if let Err(error) = write() {
+        ui::warn(format!("could not set up plain `{bin}`: {error}"));
+    }
+}
+
+/// Whether the bare `bin` typed in this shell runs its shim.
+pub(crate) fn follows(bin: &str) -> bool {
+    let dir = shim_dir();
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let first = std::env::split_paths(&path)
+        .filter(|entry| !under_temp_dir(entry) || same_dir(entry, &dir))
+        .find(|entry| is_executable(&entry.join(bin)));
+    first.is_some_and(|entry| same_dir(&entry, &dir))
+}
+
+/// The shell's startup file and the line that puts the shims first in it.
+pub(crate) fn path_line() -> (PathBuf, String) {
+    let dir = shim_dir();
+    let home = aas_core::platform::home_dir();
+    let shell = std::env::var("SHELL").unwrap_or_default();
+    if shell.ends_with("fish") {
+        let line = format!("fish_add_path --path --move {}", sh_quote(&dir));
+        let config = std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty());
+        let config = config.map_or_else(|| home.join(".config"), PathBuf::from);
+        return (config.join("fish/config.fish"), line);
+    }
+    let file = if shell.ends_with("zsh") {
+        let own = std::env::var_os("ZDOTDIR").filter(|v| !v.is_empty());
+        own.map_or(home, PathBuf::from).join(".zshrc")
+    } else if cfg!(target_os = "macos") {
+        // A login shell reads only the first of these. A new one would hide the user's own.
+        let names = [".bash_profile", ".bash_login", ".profile"];
+        let mut own = names.iter().map(|name| home.join(name));
+        own.find(|file| file.exists())
+            .unwrap_or_else(|| home.join(names[0]))
+    } else {
+        home.join(".bashrc")
+    };
+    (file, format!("export PATH=\"{}:$PATH\"", dir.display()))
+}
+
+pub(crate) fn has_line(file: &Path, line: &str) -> bool {
+    std::fs::read_to_string(file).is_ok_and(|text| text.lines().any(|l| l.trim() == line))
+}
+
+/// Whether new terminals start these through aas. The line alone does not say so: something after it
+/// may have put another directory first, which shows in a terminal that has read it.
+pub(crate) fn is_set_up(file: &Path, line: &str, bins: &[&str]) -> bool {
+    has_line(file, line) && !(on_path() && bins.iter().any(|bin| !follows(bin)))
+}
+
+fn on_path() -> bool {
+    let dir = shim_dir();
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let found = std::env::split_paths(&path).any(|entry| same_dir(&entry, &dir));
+    found
+}
+
+/// Append the line to the startup file, leaving what is there as it is. `false` if it is the last one
+/// already: then this terminal is older than the line, or something else overrides it.
+pub(crate) fn add_line(file: &Path, line: &str) -> anyhow::Result<bool> {
+    let text = std::fs::read_to_string(file).unwrap_or_default();
+    let last = text.lines().map(str::trim).rfind(|line| !line.is_empty());
+    if last == Some(line) {
+        return Ok(false);
+    }
+    append(file, line).map_err(|error| {
+        anyhow::anyhow!("could not add the line to {}: {error}", file.display())
+    })?;
+    Ok(true)
+}
+
+/// Said where the line is there and does not work in this terminal.
+pub(crate) fn warn_not_first(file: &str) {
+    ui::warn(format!(
+        "{file} ends with the line that puts aas first on PATH, but in this terminal another \
+         directory with the same CLI comes before it. Try a new terminal. If it is the same there, \
+         something read after {file}, such as another startup file, adds that directory."
+    ));
+}
+
+fn append(file: &Path, line: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    if let Some(parent) = file.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let before = match std::fs::read(file) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(error) => return Err(error),
+    };
+    let gap = if before.is_empty() || before.ends_with(b"\n") {
+        ""
+    } else {
+        "\n"
+    };
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(file)?
+        .write_all(
+            format!(
+                "{gap}# aas: plain claude and codex follow `aas switch` and `aas here`\n{line}\n"
+            )
+            .as_bytes(),
+        )
 }
 
 pub fn uninstall(providers: &[String]) -> anyhow::Result<()> {
@@ -337,9 +559,17 @@ pub fn uninstall(providers: &[String]) -> anyhow::Result<()> {
             continue;
         };
         let path = dir.join(bin);
+        let was_ready = is_ready(bin);
         match std::fs::remove_file(&path) {
             Ok(()) => {
                 ui::success(format!("removed {bin}"));
+                if let Some(folders) = crate::here::limited_folders(&provider).filter(|_| was_ready)
+                {
+                    ui::warn(format!(
+                        "plain `{bin}` no longer keeps to the accounts of {folders}, only `aas exec {bin}` does. \
+                         To have it back:  aas shim install {provider} --setup"
+                    ));
+                }
                 removed += 1;
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -348,6 +578,13 @@ pub fn uninstall(providers: &[String]) -> anyhow::Result<()> {
     }
     if removed == 0 {
         ui::hint("no shims to remove.");
+    }
+    let (file, line) = path_line();
+    if installed_shims(&shim_dir()).is_empty() && has_line(&file, &line) {
+        ui::hint(format!(
+            "{} still has the line that `--setup` added; it does no harm. To delete it:  {line}",
+            file.display()
+        ));
     }
     Ok(())
 }
@@ -485,10 +722,11 @@ mod tests {
 
     #[test]
     fn explicit_selection_requires_one_provider() {
-        assert!(install(&[], Some(Path::new("/bin/codex"))).is_err());
+        assert!(install(&[], Some(Path::new("/bin/codex")), false).is_err());
         assert!(install(
             &["codex".into(), "claude".into()],
-            Some(Path::new("/bin/codex"))
+            Some(Path::new("/bin/codex")),
+            false
         )
         .is_err());
     }

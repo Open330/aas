@@ -247,7 +247,7 @@ esac
                 std::fs::create_dir_all(file.parent().unwrap()).unwrap();
                 std::fs::write(&file, document("another")).unwrap();
             }
-            let text = mac.run(&["remove", "claude", "work"]);
+            let text = mac.run(&["remove", "claude", "work", "--yes"]);
             assert!(text.contains("AAS_SHIM=1 claude auth logout"), "{text}");
             let first = format!("first move this file aside: {}", file.display());
             assert_eq!(text.contains(&first), in_file, "{text}");
@@ -292,7 +292,7 @@ esac
                 String::from_utf8(output.stderr).unwrap()
                     + &String::from_utf8(output.stdout).unwrap()
             };
-            let text = in_shell(mac.command(&["remove", "claude", "work"]));
+            let text = in_shell(mac.command(&["remove", "claude", "work", "--yes"]));
             let printed = text
                 .split_once("sign out for good with: ")
                 .and_then(|(_, rest)| rest.lines().next())
@@ -576,7 +576,7 @@ esac
         assert!(!mac.item("again").exists(), "a removed account's login");
 
         std::fs::write(mac.item("again"), document("first")).unwrap();
-        mac.run(&["remove", "again"]);
+        mac.run(&["remove", "again", "--yes"]);
         assert!(!mac.item("again").exists());
     }
 
@@ -591,7 +591,7 @@ esac
         let bundle = mac.fixture.0.join("bundle.json");
         let output = mac.run(&["import", bundle.to_str().unwrap()]);
         assert!(output.contains(service), "{output}");
-        let output = mac.run(&["remove", "work"]);
+        let output = mac.run(&["remove", "work", "--yes"]);
         assert!(output.contains(service), "{output}");
         assert!(!mac.run(&["list"]).contains("work"));
     }
@@ -1255,7 +1255,7 @@ fn exec_shares_the_system_home_on_windows() {
         fixture
             .command()
             .env("CODEX_HOME", &native)
-            .args(["remove", "codex", "primary"])
+            .args(["remove", "codex", "primary", "--yes"])
             .output()
             .unwrap()
     };
@@ -1830,7 +1830,12 @@ fn login_never_replaces_another_persons_account() {
     assert!(stored("token-bob@example.com"));
 
     // Unnamed logins share one default name, so the second is refused before it signs in.
-    assert!(aas("alice@example.com", &["login", "codex"]).0);
+    // With another account stored, that name has to be chosen by whoever signs in.
+    let (ok, text) = aas("carol@example.com", &["login", "codex"]);
+    assert!(!ok && text.contains("aas login codex <new-name>"), "{text}");
+    assert!(!text.contains("Signing in"), "{text}");
+    assert!(!stored("token-carol@example.com"));
+    assert!(aas("alice@example.com", &["login", "codex", "personal.codex"]).0);
     let (ok, text) = aas("carol@example.com", &["login", "codex"]);
     assert!(
         !ok && text.contains("personal.codex already exists"),

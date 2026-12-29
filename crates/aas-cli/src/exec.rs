@@ -17,6 +17,7 @@ use aas_proxy::{
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+pub(crate) mod carry;
 mod codex_daemon;
 
 /// Lets the proxy renew a credential the upstream rejected with 401 mid-session. `accounts` are in
@@ -326,7 +327,7 @@ fn seed_codex_hook_trust(provider_key: &str, home: &Path) {
     );
 }
 
-fn claude_long_lived_token(raw: &str) -> Option<String> {
+pub(crate) fn claude_long_lived_token(raw: &str) -> Option<String> {
     let v: serde_json::Value = serde_json::from_str(raw).ok()?;
     if v.get("type").and_then(|t| t.as_str()) == Some("claude-code-oauth-token") {
         return v.get("token").and_then(|t| t.as_str()).map(String::from);
@@ -403,16 +404,166 @@ async fn native_credential(provider: &str) -> Option<String> {
     }
 }
 
+/// Where a system profile runs.
+pub(crate) enum SystemRun {
+    /// In the provider's default home, whose login (this one) is the account's.
+    Native(Option<String>),
+    /// Under its own home, as an isolated profile does: the machine is on another account.
+    OwnHome,
+    /// Not at all, and why.
+    Refused(String),
+}
+
+/// Whether the login on this machine is the account's, another account's, or cannot be told.
+///
+/// Only a login that is certainly someone else's leaves the stored copy free to be used. If it can
+/// be this account's own, renewed since by the CLI, the stored one is out of date, and renewing
+/// that could sign the account out everywhere.
+pub(crate) async fn system_run(store: &AccountStore, provider: &str, account: &str) -> SystemRun {
+    let live = native_credential(provider).await;
+    let refused = |signed_in| SystemRun::Refused(not_current_message(provider, account, signed_in));
+    let (Some(stored), Some(adapter)) = (
+        secure_store::get_secret(provider, account),
+        get_adapter(provider),
+    ) else {
+        return refused(live.is_some());
+    };
+    let Some(login) = live.as_deref() else {
+        return refused(false);
+    };
+    if adapter.same_credential(&stored, login) {
+        return SystemRun::Native(live);
+    }
+    if adapter.is_signed_out(login) {
+        return refused(false);
+    }
+    if [&stored, login]
+        .iter()
+        .any(|raw| adapter.has_several_owners(raw))
+    {
+        return refused(true);
+    }
+    use aas_providers::Relation;
+    match adapter.relation(account, login).await {
+        Relation::OtherPerson | Relation::OtherWorkspace => SystemRun::OwnHome,
+        Relation::Same => refused(true),
+        // Without a network, or once the stored login has expired, the login may still be the very
+        // one stored for another account, with another email.
+        Relation::NotTold | Relation::Unknown => {
+            let accounts = store.list(Some(provider)).unwrap_or_default();
+            let email = |name: &str| {
+                let record = accounts.iter().find(|a| a.name == name)?;
+                record.email.as_ref().map(|email| email.to_lowercase())
+            };
+            let own = email(account);
+            let of_another = accounts.iter().filter(|a| a.name != account).any(|other| {
+                secure_store::get_secret(provider, &other.name)
+                    .is_some_and(|raw| adapter.same_credential(&raw, login))
+                    && matches!((&own, email(&other.name)), (Some(own), Some(other)) if *own != other)
+            });
+            // The stored login cannot be asked for once it has expired, but its email was recorded.
+            // Without a note of its organization that may be one set by hand, for another login.
+            let noted = accounts
+                .iter()
+                .any(|a| a.name == account && a.known_organization().is_some());
+            let of_another = of_another
+                || match &own {
+                    Some(own) if noted => adapter.is_of_other_email(login, own).await,
+                    _ => false,
+                };
+            if of_another {
+                SystemRun::OwnHome
+            } else {
+                refused(true)
+            }
+        }
+    }
+}
+
+/// Make an account's own home ready to run its agent in.
+pub(crate) fn prepare_profile_home(account: &aas_core::AccountRecord) -> PathBuf {
+    let provider = normalize_provider_key(&account.provider);
+    let home = profile_home(&account.provider, &account.name);
+    ensure_700(&home);
+    seed_agent_home(&provider, &home);
+    share::link_shared_state(&account.provider, &home, false, account.share.as_deref());
+    // After the symlinks exist: a shared Codex config.toml is trusted per config *path*,
+    // so a fresh (or renamed) profile would re-prompt "Hooks need review" without this.
+    seed_codex_hook_trust(&provider, &home);
+    if cfg!(windows) {
+        // A hard-linked file is another file once it has been replaced, as by the line
+        // above or by the session: join the two again now, and when the session ends.
+        share::link_shared_state(&account.provider, &home, false, account.share.as_deref());
+    }
+    // Codex resolves its package root from CODEX_HOME, so `codex update` run inside a
+    // session would install into this profile alone and repoint the shared launcher at it.
+    share::link_codex_package_root(&provider, &home);
+    // An agy profile is the agent's whole home directory, so it has to carry the user's.
+    share::link_home_overlay(&account.provider, &home);
+    home
+}
+
 /// Is this account's credential the one the provider's native store already holds?
 ///
 /// Only the native store counts. `aas exec` injects `CLAUDE_CODE_OAUTH_TOKEN` itself, so a shell
 /// opened inside one aas-launched agent carries the very token the next launch is about to
 /// compare against — and the account would look like the system profile purely because it was
 /// launched once already, losing its own home.
-async fn is_current_system_profile(provider: &str, name: &str) -> bool {
+pub(crate) async fn is_current_system_profile(provider: &str, name: &str) -> bool {
     let stored = secure_store::get_secret(provider, name);
     let live = native_credential(provider).await;
     matches!((stored, live), (Some(s), Some(l)) if same_credential(provider, &s, &l))
+}
+
+/// Whether the login the CLI has is certainly this account's, also if the CLI has renewed it.
+pub(crate) async fn is_signed_in_as(provider: &str, name: &str) -> bool {
+    let live = native_credential(provider).await;
+    let Some((live, adapter)) = live.zip(get_adapter(provider)) else {
+        return false;
+    };
+    // An account without a login is taken for the same by `relation`, as it loses nothing.
+    let stored = secure_store::get_secret(provider, name);
+    if adapter.is_signed_out(&live) || stored.is_none_or(|stored| adapter.is_signed_out(&stored)) {
+        return false;
+    }
+    let relation = tokio::time::timeout(PICK_TIMEOUT, adapter.relation(name, &live));
+    matches!(relation.await, Ok(aas_providers::Relation::Same))
+}
+
+/// Whether the login the CLI has may be this account's, also if the CLI has renewed it since it was
+/// stored. Not if it is certainly someone else's, or there is none.
+pub(crate) async fn may_be_signed_in_as(store: &AccountStore, provider: &str, name: &str) -> bool {
+    let live = native_credential(provider).await;
+    let Some((live, adapter)) = live.zip(get_adapter(provider)) else {
+        return false;
+    };
+    if adapter.is_signed_out(&live) || (provider == "claude" && claude_noted_another(store, name)) {
+        return false;
+    }
+    let run = tokio::time::timeout(PICK_TIMEOUT, system_run(store, provider, name));
+    !matches!(run.await, Ok(SystemRun::OwnHome))
+}
+
+/// Whether Claude Code itself wrote down that it is signed in to another account than this one. That
+/// also tells once its token has expired, when Anthropic can no longer be asked.
+fn claude_noted_another(store: &AccountStore, name: &str) -> bool {
+    use aas_core::model::{claude_config_organization, profile_organization};
+    let scoped = std::env::var_os("CLAUDE_CONFIG_DIR").filter(|dir| !dir.is_empty());
+    let folder = scoped.map_or_else(platform::home_dir, PathBuf::from);
+    let config = std::fs::read_to_string(folder.join(".claude.json"));
+    let Some((email, organization)) = config.ok().and_then(|c| claude_config_organization(&c))
+    else {
+        return false;
+    };
+    let own = profile_organization(name).or_else(|| {
+        let account = store.get("claude", name).ok()??;
+        let organization = account.known_organization()?.to_string();
+        Some((account.email, organization))
+    });
+    own.is_some_and(|(own_email, own_organization)| {
+        own_organization != organization
+            || matches!((own_email, email), (Some(own), Some(email)) if !own.eq_ignore_ascii_case(&email))
+    })
 }
 
 pub(crate) fn same_credential(provider: &str, stored: &str, live: &str) -> bool {
@@ -448,7 +599,7 @@ fn resolve_target(store: &AccountStore, name: &str) -> anyhow::Result<aas_core::
             "No active account for provider '{provider}'. Name an account, or run: aas switch <account>"
         );
     }
-    anyhow::bail!("Account not found: {name}. See the stored ones with: aas list");
+    Err(crate::names::not_found(store, "aas exec", None, name))
 }
 
 /// How long `aas exec <provider>` waits for usage before falling back to the active account.
@@ -467,34 +618,291 @@ async fn resolve_exec_target(
     name: &str,
     rest: &[String],
 ) -> anyhow::Result<(aas_core::AccountRecord, Vec<String>)> {
+    crate::names::refuse_mistyped_option(rest)?;
+    let (anyway, rest) = take_anyway(rest);
+    let rest = rest.as_slice();
+    if anyway {
+        crate::here::say_anyway(store, name)?;
+    }
     if let Some(account) = store.get_by_name(name)? {
-        return Ok((account, rest.to_vec()));
+        // Whose it is does not matter for an account that was named.
+        let place = folder_of(store, &account.provider, anyway)?;
+        // The shim names the active account, which nobody chose for this folder.
+        let bare = std::env::var_os(SHIM_GUARD_ENV).is_some() && !carry::is_next();
+        if bare && (place.is_limited() || place.leaves_out(&account.name).is_some()) {
+            let place = place_of(store, &account.provider, anyway, rest)?;
+            let spread = crate::sessions::spread() == Some(true);
+            let picked =
+                pick_in_place(store, &account.provider, &[], &place, anyway, spread).await?;
+            return Ok((picked.unwrap_or(account), rest.to_vec()));
+        }
+        place.check(&account.provider, &account.name)?;
+        let other = say_nearly_out(store, &account, rest).await?;
+        return Ok((other.unwrap_or(account), rest.to_vec()));
     }
     let Some(provider) = normalize_provider(name) else {
+        if store.resolve_run_target(name)?.is_none() {
+            // `exec wrok claude`: the agent belongs to the command.
+            let command = match rest.first() {
+                Some(agent) if is_known_provider(agent) => format!("aas exec {{}} {agent}"),
+                _ => "aas exec".to_string(),
+            };
+            return Err(crate::names::not_found(store, &command, None, name));
+        }
         return Ok((resolve_target(store, name)?, rest.to_vec()));
     };
     let (mode, rest) = take_pick_mode(rest)?;
-    if mode == PickMode::Auto {
+    refuse_account_as_argument(store, name, &rest)?;
+    let automatic = mode != PickMode::Active;
+    let spread = mode == PickMode::Spread || crate::sessions::spread() == Some(true);
+    if automatic {
         // Accounts named as `--fallback` are already spoken for; picking one as the primary
         // would make the fallback pool reject it as a duplicate.
         let fallback = parse_exec_args(&rest, false, None)
             .map(|args| args.fallback)
             .unwrap_or_default();
-        if let Some(account) = auto_pick(store, &provider, &fallback).await? {
-            return Ok((account, rest));
+        let place = place_of(store, &provider, anyway, &rest)?;
+        if let Some(account) =
+            pick_in_place(store, &provider, &fallback, &place, anyway, spread).await?
+        {
+            let other = of_another_owner(store, &place, &account, &rest).await?;
+            return Ok((other.unwrap_or(account), rest));
+        }
+        if let Some(active) = store.get_active(&provider)? {
+            anyhow::ensure!(
+                !(place.leaves_out_owners() && fallback.contains(&active)),
+                "No {provider} account {} is left to start with: {active} is the --fallback. Nothing was started.\n  \
+                 Name the first one:    aas exec <account> --fallback {active}\n  \
+                 Pick among them all:   aas exec {provider} --anyway --fallback {active}",
+                crate::here::whose(place.owner())
+            );
         }
         // Ranking gave no answer and there is no active account to fall back on (an interactive
         // login does not make one): run an account rather than refuse.
         if store.get_active(&provider)?.is_none() {
             let mut accounts = store.list(Some(&provider))?;
-            accounts.retain(|account| !account.hidden && !fallback.contains(&account.name));
+            accounts.retain(|account| {
+                !account.hidden
+                    && !fallback.contains(&account.name)
+                    && place.leaves_out(&account.name).is_none()
+            });
             if let Some(account) = accounts.into_iter().next() {
                 eprintln!("aas: no active {provider} account; using {}.", account.name);
                 return Ok((account, rest));
             }
         }
     }
-    Ok((resolve_target(store, name)?, rest))
+    let account = resolve_target(store, name)?;
+    folder_of(store, &provider, anyway)?.check(&account.provider, &account.name)?;
+    if automatic && store.list(Some(&provider))?.len() > 1 {
+        let hidden = if account.hidden {
+            ", though hidden"
+        } else {
+            ""
+        };
+        eprintln!("aas: → {provider}/{}  the active one{hidden}", account.name);
+    }
+    if automatic && !anyway {
+        let place = place_of(store, &provider, anyway, &rest)?;
+        if let Some(other) = of_another_owner(store, &place, &account, &rest).await? {
+            return Ok((other, rest));
+        }
+    }
+    Ok((account, rest))
+}
+
+/// An account that nobody ranked may be nearly out. Said only from a reading that is there already:
+/// a start does not wait for one. What was used an hour ago is still used until the window resets.
+/// If nothing at all is left, a person is asked whether to start on the next account, which is
+/// returned then.
+async fn say_nearly_out(
+    store: &AccountStore,
+    account: &aas_core::AccountRecord,
+    rest: &[String],
+) -> anyhow::Result<Option<aas_core::AccountRecord>> {
+    let provider = &account.provider;
+    let Some((label, left)) = least_left(account) else {
+        return Ok(None);
+    };
+    if left <= 0.0 && !carry::is_next() {
+        if let Some(other) = carry::offer_at_start(store, account, (&label, left), rest).await? {
+            return Ok(Some(other));
+        }
+    }
+    let mut others = store.list(Some(provider))?;
+    others.retain(|other| other.name != account.name);
+    if left <= 10.0 && !others.is_empty() {
+        // By the provider's name perhaps none of these is picked here.
+        let place = place_of(store, provider, false, &[])?;
+        let picked = |a: &aas_core::AccountRecord| place.leaves_out(&a.name).is_none();
+        let another = others.iter().any(|other| !other.hidden && picked(other));
+        let instead = if picked(account) && another {
+            format!("To let aas pick another: aas exec {provider}")
+        } else {
+            "To run another: aas exec <account> (see: aas usage)".to_string()
+        };
+        eprintln!(
+            "aas: {provider}/{} is nearly out: {label} {left:.0}% left. {instead}",
+            account.name
+        );
+    }
+    Ok(None)
+}
+
+/// The window that an account has least left of, from a reading of the last hour.
+fn least_left(account: &aas_core::AccountRecord) -> Option<(String, f64)> {
+    const HOUR_MS: i64 = 3_600_000;
+    let now = crate::candidates::now_ms();
+    let entry = aas_core::usage_cache::get(&format!("{}/{}", account.provider, account.name))
+        .filter(|entry| entry.is_fresh(now, HOUR_MS))?;
+    let left = |m: &aas_core::usage::Meter| aas_core::pick::effective_remaining(m, now);
+    let meters = entry.usage.meters.iter();
+    let measured = meters.filter(|meter| meter.used_pct.is_finite());
+    let least = measured.min_by(|a, b| left(a).total_cmp(&left(b)))?;
+    Some((least.label.clone(), left(least)))
+}
+
+/// `account` was picked although it has hardly anything left, as the others are someone else's: a
+/// person is asked before it starts. With nobody to ask, one that has nothing at all is not started.
+async fn of_another_owner(
+    store: &AccountStore,
+    place: &crate::here::Place,
+    account: &aas_core::AccountRecord,
+    rest: &[String],
+) -> anyhow::Result<Option<aas_core::AccountRecord>> {
+    if !place.leaves_out_owners() || carry::is_next() {
+        return Ok(None);
+    }
+    match least_left(account) {
+        Some((label, left)) if left <= 10.0 => {
+            if carry::can_ask_at_start(store, account, rest)? {
+                return carry::offer_at_start(store, account, (&label, left), rest).await;
+            }
+            if left <= 0.0 {
+                carry::refuse_spent(store, account, &label, place.ends_with(), rest).await?;
+            }
+            Ok(None)
+        }
+        _ => Ok(None),
+    }
+}
+
+/// What `aas here` says about the current folder; nothing with `--anyway`.
+fn folder_of(
+    store: &AccountStore,
+    provider: &str,
+    anyway: bool,
+) -> anyhow::Result<crate::here::Place> {
+    if anyway {
+        return Ok(crate::here::Place::default());
+    }
+    crate::here::Place::by_folder(store, provider)
+}
+
+/// The same with `aas owner`, to pick an account.
+fn place_of(
+    store: &AccountStore,
+    provider: &str,
+    anyway: bool,
+    rest: &[String],
+) -> anyhow::Result<crate::here::Place> {
+    if anyway {
+        return Ok(crate::here::Place::default());
+    }
+    let scope = if carry::resumes(provider, rest) {
+        crate::here::Scope::Resume
+    } else {
+        crate::here::Scope::Here
+    };
+    crate::here::Place::scoped(store, provider, scope)
+}
+
+/// Take `--anyway` out of what precedes `--`.
+fn take_anyway(rest: &[String]) -> (bool, Vec<String>) {
+    let end = rest
+        .iter()
+        .position(|arg| arg == "--")
+        .unwrap_or(rest.len());
+    let own = rest[..end].iter().filter(|arg| *arg != "--anyway");
+    let left: Vec<String> = own.chain(&rest[end..]).cloned().collect();
+    (left.len() != rest.len(), left)
+}
+
+/// The account to run in this place when none was named; never one that the place leaves out.
+/// `None` if ranking gave no answer and nothing speaks against the active account.
+async fn pick_in_place(
+    store: &AccountStore,
+    provider: &str,
+    exclude: &[String],
+    place: &crate::here::Place,
+    anyway: bool,
+    spread: bool,
+) -> anyhow::Result<Option<aas_core::AccountRecord>> {
+    if let Some(account) = auto_pick(store, provider, exclude, place, anyway, spread).await? {
+        return Ok(Some(account));
+    }
+    let active = store.get_active(provider)?;
+    let left_out = |name: &str| place.leaves_out(name).is_some();
+    let mut accounts = store.list(Some(provider))?;
+    let free = match &active {
+        Some(active) => !left_out(active),
+        // The login the CLI has may then be one that another folder keeps.
+        None => !accounts.iter().any(|a| left_out(&a.name)),
+    };
+    if !place.is_limited() && free {
+        return Ok(None);
+    }
+    accounts.retain(|account| {
+        !left_out(&account.name)
+            && !exclude.contains(&account.name)
+            && (!account.hidden || place.names(&account.name))
+    });
+    accounts.sort_by_key(|account| Some(&account.name) != active.as_ref());
+    for account in accounts {
+        if can_run(store, &account).await {
+            eprintln!("aas: → {provider}/{}", account.name);
+            return Ok(Some(account));
+        }
+    }
+    Err(place.none_left(provider))
+}
+
+/// Not a system profile whose stored login may be out of date.
+pub(crate) async fn can_run(store: &AccountStore, account: &aas_core::AccountRecord) -> bool {
+    account.profile_type != Some(ProfileType::System)
+        || !matches!(
+            system_run(store, &account.provider, &account.name).await,
+            SystemRun::Refused(_)
+        )
+}
+
+/// Stop `aas exec <provider> <word>` when the word may be the account that was asked for.
+fn refuse_account_as_argument(
+    store: &AccountStore,
+    target: &str,
+    rest: &[String],
+) -> anyhow::Result<()> {
+    let (agent, rest) = match rest.first() {
+        Some(first) if is_known_provider(first) => (first.as_str(), &rest[1..]),
+        _ => (target, rest),
+    };
+    let Some(spec) = normalize_provider(agent).and_then(|agent| agent_spec(&agent)) else {
+        return Ok(());
+    };
+    // What follows `--` is the agent's, whatever it looks like.
+    let end = rest.iter().position(|arg| arg == "--");
+    let own = &rest[..end.unwrap_or(rest.len())];
+    // Share flags of a cross-provider run are taken out as well; a wrong option is reported later.
+    let cross = normalize_provider(agent) != normalize_provider(target);
+    let Ok(args) = parse_exec_args(own, cross, None) else {
+        return Ok(());
+    };
+    match args.forward_args.first() {
+        Some(word) => {
+            crate::names::refuse_account_as_argument(store, target, agent, spec.bin, word)
+        }
+        None => Ok(()),
+    }
 }
 
 /// The best-paced usable account for `provider`, or `None` to fall back to the active account.
@@ -502,15 +910,39 @@ async fn auto_pick(
     store: &AccountStore,
     provider: &str,
     exclude: &[String],
+    place: &crate::here::Place,
+    everywhere: bool,
+    spread: bool,
 ) -> anyhow::Result<Option<aas_core::AccountRecord>> {
     let mut accounts = store.list(Some(provider))?;
+    let several = accounts.len() > 1;
     // A hidden account runs only when named, never as an automatic pick.
-    accounts.retain(|account| !account.hidden && !exclude.contains(&account.name));
-    if accounts.len() <= 1 || get_adapter(provider).is_none() {
+    accounts.retain(|account| {
+        (!account.hidden || place.names(&account.name))
+            && !exclude.contains(&account.name)
+            && place.leaves_out(&account.name).is_none()
+    });
+    // Where another account could have been meant, even the only one left is announced: the line
+    // says whose it is and what it has left.
+    let slow = get_adapter(provider).is_some_and(|adapter| adapter.slow_usage());
+    let announced = (place.is_limited() || several) && !accounts.is_empty() && !slow;
+    if (accounts.len() <= 1 && !announced) || get_adapter(provider).is_none() {
         return Ok(accounts.into_iter().next());
     }
-    let slow = get_adapter(provider).is_some_and(|adapter| adapter.slow_usage());
-    let ranked = match tokio::time::timeout(
+    let only = (accounts.len() == 1 && !place.is_limited()).then(|| accounts[0].clone());
+    let the_only = |account: aas_core::AccountRecord, why: &str| {
+        eprintln!(
+            "aas: → {provider}/{}  the only one that may be picked{why}",
+            account.name
+        );
+        Ok(Some(account))
+    };
+    let instead = if place.leaves_out_any() {
+        "one that may be used here"
+    } else {
+        "the active one"
+    };
+    let mut ranked = match tokio::time::timeout(
         if slow {
             SLOW_PICK_TIMEOUT
         } else {
@@ -521,43 +953,236 @@ async fn auto_pick(
             Some(provider),
             exclude,
             aas_providers::UsageCacheMode::PreferCache,
+            (!everywhere).then_some(crate::here::Scope::Here),
         ),
     )
     .await
     {
         Ok(Ok(ranked)) => ranked,
+        Ok(Err(_)) | Err(_) if only.is_some() => {
+            return the_only(only.unwrap(), "; its usage is not known");
+        }
         Ok(Err(error)) => {
-            eprintln!("aas: could not rank {provider} accounts ({error}); using the active one.");
+            eprintln!("aas: could not rank {provider} accounts ({error}); using {instead}.");
             return Ok(None);
         }
         Err(_) => {
-            eprintln!("aas: {provider} usage timed out; using the active account.");
+            eprintln!("aas: {provider} usage timed out; using {instead}.");
             return Ok(None);
         }
     };
     let eligible = ranked.iter().filter(|c| c.eligible).count();
+    let mut turn = None;
+    let mut can_start = HashMap::new();
+    if spread {
+        // This may ask the network, so before the turn that others wait for. What takes too long is
+        // not known, and asked again below.
+        let checks = ranked.iter().filter(|c| c.eligible).map(|candidate| async {
+            let account = store.get(&candidate.provider, &candidate.name);
+            let starts = match account {
+                Ok(Some(account)) => {
+                    let check = tokio::time::timeout(PICK_TIMEOUT, can_run(store, &account));
+                    check.await.ok()?
+                }
+                _ => false,
+            };
+            Some((candidate.name.clone(), starts))
+        });
+        let checks = futures_util::future::join_all(checks).await;
+        can_start.extend(checks.into_iter().flatten());
+        loop {
+            // One at a time from the count until this one is counted too, or all that start at the
+            // same moment would take the same account.
+            let limit = std::time::Duration::from_secs(5);
+            turn = tokio::task::block_in_place(|| {
+                aas_core::keyed_lock::acquire_within("pick", provider, limit)
+            })
+            .ok()
+            .flatten();
+            let open = crate::sessions::all();
+            for candidate in &mut ranked {
+                candidate.open = crate::sessions::count(&open, provider, &candidate.name);
+            }
+            crate::candidates::order(&mut ranked, true);
+            let next = ranked
+                .iter()
+                .filter(|c| c.eligible)
+                .find(|c| can_start.get(&c.name) != Some(&false));
+            let Some(next) = next.filter(|c| !can_start.contains_key(&c.name)) else {
+                break;
+            };
+            // Nobody waits for this answer; meanwhile others start, so all are counted again.
+            drop(turn.take());
+            let starts = match store.get(provider, &next.name)? {
+                Some(account) => can_run(store, &account).await,
+                None => false,
+            };
+            can_start.insert(next.name.clone(), starts);
+        }
+    }
+    let mut passed_over = Vec::new();
     for candidate in ranked.iter().filter(|c| c.eligible) {
+        passed_over.push(&candidate.name);
         let Some(account) = store.get(&candidate.provider, &candidate.name)? else {
             continue;
         };
         // Hidden while the accounts were being ranked.
-        if account.hidden {
+        if account.hidden && !place.names(&account.name) {
             continue;
         }
-        // A system profile only runs while it is the live system credential.
-        if account.profile_type == Some(ProfileType::System)
-            && !is_current_system_profile(&account.provider, &account.name).await
+        let starts = match can_start.get(&account.name) {
+            Some(starts) => *starts,
+            None => {
+                // Nobody waits for this.
+                drop(turn.take());
+                can_run(store, &account).await
+            }
+        };
+        if !starts {
+            continue;
+        }
+        let of = place.folder().map(|folder| format!(", for {folder}"));
+        let of = of.or_else(|| place.owner().map(|owner| format!(", of {owner}")));
+        let summary = pick_summary(candidate, Some(eligible));
+        if spread {
+            crate::sessions::picked(provider, &account.name);
+            drop(turn.take());
+        }
+        let open = match candidate.open {
+            0 => String::new(),
+            open => format!(", {open} open on it"),
+        };
+        eprintln!("aas: → {summary}{}{open}", of.unwrap_or_default());
+        // Only accounts that could have been started instead are worth a word. Without spreading, one
+        // that would first have to be asked for is left out.
+        let others = ranked.iter().filter(|c| {
+            let starts = || match can_start.get(&c.name) {
+                Some(starts) => *starts,
+                None => {
+                    let account = store.get(provider, &c.name).ok().flatten();
+                    account.is_some_and(|a| a.profile_type != Some(ProfileType::System))
+                }
+            };
+            c.eligible && (spread || !passed_over.contains(&&c.name)) && starts()
+        });
+        say_open(
+            others.filter(|c| c.name != candidate.name),
+            candidate,
+            spread,
+        );
+        // It may be the best only because others were set aside.
+        let now = crate::candidates::now_ms();
+        let left = candidate.meters.iter().filter(|m| m.used_pct.is_finite());
+        if left
+            .map(|m| aas_core::pick::effective_remaining(m, now))
+            .any(|left| left <= 10.0)
         {
-            continue;
+            let aside = ranked.iter().filter_map(|c| match c.reason {
+                "hidden" => Some(format!("{} (hidden)", c.name)),
+                "kept_for_another_folder" => Some(format!("{} (kept for another folder)", c.name)),
+                "other_owner"
+                    if c.score.is_some_and(|score| score.remaining_pct > 10.0)
+                        && c.cooldown_until_ms.is_none()
+                        && !exclude.contains(&c.name) =>
+                {
+                    let account = store.get(provider, &c.name).ok().flatten()?;
+                    Some(format!(
+                        "{} ({})",
+                        c.name,
+                        crate::here::whose(account.owner())
+                    ))
+                }
+                _ => None,
+            });
+            let aside: Vec<_> = aside.collect();
+            if !aside.is_empty() {
+                eprintln!(
+                    "aas: {} is nearly out. Others may have more and are not picked, but run by name: {}{}",
+                    account.name,
+                    aside.join(", "),
+                    place.ends_with().replacen("; ", ". Pick among all, ", 1)
+                );
+            }
         }
-        eprintln!("aas: → {}", pick_summary(candidate, eligible));
         return Ok(Some(account));
     }
-    eprintln!("aas: no {provider} account has usable quota; using the active account.");
+    if let Some(account) = only {
+        let left = match least_left(&account) {
+            Some((label, left)) => format!("; {label} {left:.0}% left"),
+            None => "; what it has left is not known".to_string(),
+        };
+        return the_only(account, &format!("{left} (see: aas candidates)"));
+    }
+    match place.folder() {
+        Some(folder) => eprintln!(
+            "aas: no {provider} account for {folder} is known to have quota left. No other is used \
+             here; to run one once: aas exec <account> --anyway"
+        ),
+        None if place.leaves_out_owners() => eprintln!(
+            "aas: no {provider} account {} has usable quota; using {instead}. To pick among all: aas \
+             exec {provider} --anyway{}",
+            crate::here::whose(place.owner()),
+            place.ends_with()
+        ),
+        None => eprintln!("aas: no {provider} account has usable quota; using {instead}."),
+    }
     Ok(None)
 }
 
-fn pick_summary(candidate: &crate::candidates::Candidate, eligible: usize) -> String {
+/// With spreading, the account that has more quota than the one picked, and why it was not taken.
+pub(crate) fn passed_for_its_sessions<'a>(
+    others: impl Iterator<Item = &'a crate::candidates::Candidate>,
+    picked: &crate::candidates::Candidate,
+) -> Option<String> {
+    let own = picked.score?;
+    let (ahead, _) = others
+        .filter_map(|c| Some((c, c.score?)))
+        .filter(|(c, score)| {
+            c.open > 0 && aas_core::pick::compare(score, c.active, &own, picked.active).is_lt()
+        })
+        .min_by(|(a, x), (b, y)| aas_core::pick::compare(x, a.active, y, b.active))?;
+    Some(format!(
+        "{} has more quota for the time left, but {} open on it",
+        ahead.name,
+        crate::sessions::sessions_are(ahead.open)
+    ))
+}
+
+/// Why an account other than the one with most quota was picked, or that the sessions pile up on one.
+fn say_open<'a>(
+    others: impl Iterator<Item = &'a crate::candidates::Candidate>,
+    picked: &crate::candidates::Candidate,
+    spread: bool,
+) {
+    if spread {
+        if let Some(why) = passed_for_its_sessions(others, picked) {
+            eprintln!("aas: {why}");
+        }
+        return;
+    }
+    let mut others = others.filter_map(|c| Some((c, c.score?)));
+    let Some(own) = picked.score else { return };
+    // Said until somebody chose, and only where another account would have been taken.
+    let better = |(c, score): (&crate::candidates::Candidate, aas_core::pick::Score)| {
+        aas_core::pick::compare(
+            &score.shared_by(c.open),
+            c.active,
+            &own.shared_by(picked.open),
+            picked.active,
+        )
+        .is_lt()
+    };
+    if picked.open > 0 && crate::sessions::spread().is_none() && others.any(better) {
+        eprintln!(
+            "aas: to share new sessions out over your accounts: aas spread on  (or never: aas spread off)"
+        );
+    }
+}
+
+pub(crate) fn pick_summary(
+    candidate: &crate::candidates::Candidate,
+    eligible: Option<usize>,
+) -> String {
     let now = crate::candidates::now_ms();
     let mut line = candidate.id();
     if let Some(meter) = aas_core::pick::binding_meter(&candidate.meters, now) {
@@ -579,8 +1204,26 @@ fn pick_summary(candidate: &crate::candidates::Candidate, eligible: usize) -> St
             ));
         }
     }
+    // The other windows matter too: a week with much left may have a tight five hours.
+    let binding = aas_core::pick::binding_meter(&candidate.meters, now).map(|m| &m.label);
+    for meter in &candidate.meters {
+        if Some(&meter.label) != binding && meter.used_pct.is_finite() {
+            line.push_str(&format!(
+                " · {} {}{:.0}% left",
+                meter.label,
+                if candidate.uncertain { "~" } else { "" },
+                aas_core::pick::effective_remaining(meter, now)
+            ));
+        }
+    }
     if let Some(score) = candidate.score {
         line.push_str(&format!(" · pace {:.2}×", score.pace));
+    }
+    let Some(eligible) = eligible else {
+        return line;
+    };
+    if candidate.score.is_some() {
+        line.push_str(" (1× lasts until the reset)");
     }
     let plural = if eligible == 1 { "" } else { "s" };
     line.push_str(&format!("  ({eligible} candidate{plural}"));
@@ -596,6 +1239,7 @@ fn pick_summary(candidate: &crate::candidates::Candidate, eligible: usize) -> St
 }
 
 pub async fn cmd_exec(store: &AccountStore, name: &str, rest: &[String]) -> anyhow::Result<()> {
+    let anyway = take_anyway(rest).0;
     let (acct, rest) = resolve_exec_target(store, name, rest).await?;
     let rest = rest.as_slice();
     let profile_provider = acct.provider.clone();
@@ -633,14 +1277,20 @@ pub async fn cmd_exec(store: &AccountStore, name: &str, rest: &[String]) -> anyh
     let mut fallback_names = Vec::new();
     let mut seen = std::collections::HashSet::from([acct.name.clone()]);
     for name in &exec_args.fallback {
-        let candidate = store
-            .get_by_name(name)?
-            .ok_or_else(|| anyhow::anyhow!("Fallback account not found: {name}"))?;
+        let candidate = store.get_by_name(name)?.ok_or_else(|| {
+            let command = format!(
+                "aas exec {} --fallback",
+                aas_core::naming::shell_arg(&acct.name)
+            );
+            crate::names::not_found(store, &command, None, name)
+        })?;
         if candidate.provider != acct.provider || candidate.endpoint() != acct.endpoint() {
             anyhow::bail!(
                 "Fallback accounts must use the same provider and endpoint as the primary"
             );
         }
+        place_of(store, &candidate.provider, anyway, &[])?
+            .check(&candidate.provider, &candidate.name)?;
         if !seen.insert(candidate.name.clone()) {
             anyhow::bail!("Duplicate fallback account: {name}");
         }
@@ -656,6 +1306,14 @@ pub async fn cmd_exec(store: &AccountStore, name: &str, rest: &[String]) -> anyh
         fallback_names.push(candidate.name.clone());
     }
     let use_proxy = is_cross || !fallback_credentials.is_empty();
+    if !fallback_names.is_empty() {
+        eprintln!(
+            "aas: starts on {}/{}; when that is out of quota, goes on with {}",
+            acct.provider,
+            acct.name,
+            fallback_names.join(", then ")
+        );
+    }
     // agy cannot be pointed at another endpoint, nor its credential served to another agent.
     if use_proxy
         && (normalize_provider_key(&agent_provider) == "agy"
@@ -676,9 +1334,35 @@ pub async fn cmd_exec(store: &AccountStore, name: &str, rest: &[String]) -> anyh
         None
     };
 
+    let system_profile = !use_proxy
+        && match acct.profile_type {
+            Some(ProfileType::System) => true,
+            Some(ProfileType::Isolated) => false,
+            None => is_current_system_profile(&profile_provider, &account_name).await,
+        };
+    // Before the renewal below: a stored login that may be out of date must not be renewed, which
+    // could end the newer one.
+    let mut run = None;
+    if system_profile {
+        let Some(secret) = secure_store::get_secret(&profile_provider, &account_name) else {
+            anyhow::bail!("No stored credential for {profile_provider}/{account_name}");
+        };
+        if claude_long_lived_token(&secret).is_none() {
+            let place = system_run(store, &profile_provider, &account_name).await;
+            if let SystemRun::Refused(why) = place {
+                anyhow::bail!(why);
+            }
+            run = Some(place);
+        }
+    }
+
     // Auto-refresh an expired credential before launch.
     if let Some(p) = get_adapter(&profile_provider) {
         check_refresh(p.refresh_if_expired(&account_name).await, &account_name)?;
+    }
+    // The renewal went to the native copy as well.
+    if matches!(run, Some(SystemRun::Native(_))) {
+        run = Some(system_run(store, &profile_provider, &account_name).await);
     }
 
     let mut env: HashMap<String, String> = std::env::vars().collect();
@@ -708,36 +1392,25 @@ pub async fn cmd_exec(store: &AccountStore, name: &str, rest: &[String]) -> anyh
         env.insert("CLAUDE_CODE_OAUTH_TOKEN".into(), token.clone());
     }
 
+    let mut uses_default_login = false;
     let mut proxy_handle = None;
     let mut cross_home: Option<PathBuf> = None;
     let mut profile_dir: Option<PathBuf> = None;
 
     if !use_proxy {
-        let system_profile = match acct.profile_type {
-            Some(ProfileType::System) => true,
-            Some(ProfileType::Isolated) => false,
-            None => is_current_system_profile(&profile_provider, &account_name).await,
+        let native = match run {
+            Some(SystemRun::Native(live)) => Some(live),
+            Some(SystemRun::Refused(why)) => anyhow::bail!(why),
+            // A long-lived token goes with the default home.
+            None if system_profile => Some(native_credential(&profile_provider).await),
+            Some(SystemRun::OwnHome) | None => None,
         };
-        if system_profile {
-            let Some(stored) = secret.as_deref() else {
-                anyhow::bail!("No stored credential for {profile_provider}/{account_name}");
-            };
-            let live = native_credential(&profile_provider).await;
-            if claude_token.is_none()
-                && !live
-                    .as_deref()
-                    .is_some_and(|live| same_credential(&profile_provider, stored, live))
-            {
-                anyhow::bail!(not_current_message(
-                    &profile_provider,
-                    &account_name,
-                    live.is_some()
-                ));
-            }
+        if let Some(live) = native {
+            uses_default_login = claude_token.is_none();
             // The native copy of the same login was renewed in place: keep the stored one level
             // with it, so a later `aas switch` does not write the older token back.
             // For Claude they differ only in MCP server logins, which are not the account's.
-            if profile_provider != "claude" && live.as_deref().is_some_and(|live| live != stored) {
+            if profile_provider != "claude" && live.is_some() && live != secret {
                 if let Some(adapter) = get_adapter(&profile_provider) {
                     if let Err(error) = adapter.load_current(&account_name, None).await {
                         eprintln!("aas: could not update the stored {profile_provider} credential: {error}");
@@ -754,25 +1427,11 @@ pub async fn cmd_exec(store: &AccountStore, name: &str, rest: &[String]) -> anyh
                 env.insert(spec.home_env.into(), dir);
             }
         } else {
-            let home = profile_home(&profile_provider, &account_name);
-            ensure_700(&home);
+            let home = prepare_profile_home(&acct);
             env.insert(spec.home_env.into(), home.display().to_string());
-            seed_agent_home(&normalize_provider_key(&agent_provider), &home);
-            share::link_shared_state(&profile_provider, &home, false, acct.share.as_deref());
-            // After the symlinks exist: a shared Codex config.toml is trusted per config *path*,
-            // so a fresh (or renamed) profile would re-prompt "Hooks need review" without this.
-            seed_codex_hook_trust(&normalize_provider_key(&agent_provider), &home);
             if cfg!(windows) {
-                // A hard-linked file is another file once it has been replaced, as by the line
-                // above or by the session: join the two again now, and when the session ends.
-                share::link_shared_state(&profile_provider, &home, false, acct.share.as_deref());
-                profile_dir = Some(home.clone());
+                profile_dir = Some(home);
             }
-            // Codex resolves its package root from CODEX_HOME, so `codex update` run inside a
-            // session would install into this profile alone and repoint the shared launcher at it.
-            share::link_codex_package_root(&normalize_provider_key(&agent_provider), &home);
-            // An agy profile is the agent's whole home directory, so it has to carry the user's.
-            share::link_home_overlay(&profile_provider, &home);
         }
         if spec.home_env == platform::AGY_HOME_ENV {
             // Whatever agy starts sees the profile as `$HOME`; this names the user's own.
@@ -856,9 +1515,30 @@ pub async fn cmd_exec(store: &AccountStore, name: &str, rest: &[String]) -> anyh
     cmd.env_clear().envs(&env).args(&forward);
     aas_providers::stop_if_asked().await;
     crate::warn_of_unreached_items();
+    let mut watch = None;
+    if !use_proxy {
+        let home = env.get(spec.home_env).map(PathBuf::from);
+        let home = home.or_else(|| platform::system_home_for(&profile_provider));
+        watch = home
+            .and_then(|home| carry::Watch::start(&profile_provider, home, &exec_args.forward_args));
+    }
+    let open = crate::sessions::start(
+        &profile_provider,
+        &account_name,
+        &agent_provider,
+        uses_default_login,
+    );
     let code = match cmd.spawn() {
         Ok(mut child) => {
+            let pid = child.id();
+            let follow = async {
+                match &mut watch {
+                    Some(watch) => watch.follow(pid).await,
+                    None => std::future::pending().await,
+                }
+            };
             tokio::select! {
+                () = follow => unreachable!("it is followed until the agent closes"),
                 status = child.wait() => status.map(exit_status_code).unwrap_or(1),
                 _ = tokio::signal::ctrl_c() => {
                     match tokio::time::timeout(std::time::Duration::from_secs(3), child.wait()).await {
@@ -878,6 +1558,8 @@ pub async fn cmd_exec(store: &AccountStore, name: &str, rest: &[String]) -> anyh
         }
     };
 
+    // Not open any more, whatever is asked or started next.
+    drop(open);
     if let Some(home) = profile_dir.filter(|home| home.is_dir()) {
         // The account may have been changed or removed since the session started.
         if let Ok(Some(now)) = store.get(&profile_provider, &account_name) {
@@ -891,6 +1573,16 @@ pub async fn cmd_exec(store: &AccountStore, name: &str, rest: &[String]) -> anyh
         keep_context |= share::has_unshared_changes(&agent_provider, home);
     }
     cleanup(proxy_handle, &cross_home, keep_context).await;
+    if let Some(watch) = &watch {
+        let mut options = Vec::new();
+        options.extend(exec_args.bypass.then_some("--bypass"));
+        options.extend(exec_args.debug.then_some("--debug"));
+        match carry::offer(watch, store, &acct, &options, &exec_args.forward_args).await {
+            Ok(Some((name, rest))) => return Box::pin(cmd_exec(store, &name, &rest)).await,
+            Ok(None) => {}
+            Err(error) => eprintln!("aas: could not look for another account: {error}"),
+        }
+    }
     // The agent had the terminal, so what the session renewed is reported only now; `main` does it
     // for the other case.
     if code != 0 {
@@ -931,8 +1623,13 @@ async fn cleanup(proxy: Option<aas_proxy::ProxyHandle>, cross_home: &Option<Path
 }
 
 pub async fn cmd_proxy(store: &AccountStore, name: &str, frontend: &str) -> anyhow::Result<()> {
+    if store.get_by_name(name)?.is_none() && !is_known_provider(name) {
+        let command = format!("aas proxy {{}} {frontend}");
+        return Err(crate::names::not_found(store, &command, None, name));
+    }
     let acct = resolve_target(store, name)?;
     let backend_provider = acct.provider.clone();
+    crate::here::Place::by_folder(store, &backend_provider)?.warn(&backend_provider, &acct.name);
     let frontend_norm = normalize_provider(frontend).unwrap_or_else(|| frontend.to_lowercase());
     if !matches!(frontend_norm.as_str(), "claude" | "codex" | "grok" | "pi") {
         anyhow::bail!("Frontend must be one of claude, codex, grok, pi (got {frontend}).");
@@ -1017,8 +1714,9 @@ mod tests {
                 cooldown_until_ms: None,
                 score: aas_core::pick::score(&meters, now),
                 meters,
+                open: 0,
             };
-            pick_summary(&candidate, 1)
+            pick_summary(&candidate, Some(1))
         };
         let passed = summary(now - 60_000, false);
         assert!(passed.contains("7d reset; not measured since"), "{passed}");
