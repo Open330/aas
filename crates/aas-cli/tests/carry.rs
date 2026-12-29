@@ -387,6 +387,15 @@ fn an_account_with_nothing_left_is_not_started_without_asking() {
     let (_, said) = f.answered(start(), &["\n", "y\n"]);
     assert!(said.contains("ran work with: --model opus"), "{said}");
     assert!(said.contains("ran home with: --resume"), "{said}");
+    // Neither is a run that only prints an answer held up, in a terminal or not.
+    for args in [
+        &["exec", "work", "--", "-p", "hello"][..],
+        &["exec", "work", "-p", "hello"],
+    ] {
+        let (_, said) = f.answered(f.command("project", args), &[]);
+        assert!(said.contains("ran work with: -p hello"), "{said}");
+        assert!(said.contains("aas exec home -- --resume"), "{said}");
+    }
     // Nobody to ask: it starts as it was told to.
     let (_, said) = f.run("project", &["exec", "work"]);
     assert!(said.contains("ran work"), "{said}");

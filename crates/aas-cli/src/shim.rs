@@ -507,6 +507,13 @@ pub fn uninstall(providers: &[String]) -> anyhow::Result<()> {
     if removed == 0 {
         ui::hint("no shims to remove.");
     }
+    let (file, line) = path_line();
+    if installed_shims(&shim_dir()).is_empty() && has_line(&file, &line) {
+        ui::hint(format!(
+            "{} still has the line that `--setup` added; it does no harm. To delete it:  {line}",
+            file.display()
+        ));
+    }
     Ok(())
 }
 

@@ -261,6 +261,8 @@ fn again(provider: &str, id: &str, forward: &[String]) -> (Vec<String>, Vec<Stri
                 "--fork-session",
                 "-n",
                 "--name",
+                "-p",
+                "--print",
             ],
         ),
         _ => (
@@ -465,9 +467,14 @@ pub async fn offer_at_start(
 ) -> anyhow::Result<Option<AccountRecord>> {
     let provider = &from.provider;
     let can_ask = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
+    // Here `--` still separates what is aas's own from what is the agent's.
+    let mut agents = rest.to_vec();
+    if let Some(end) = agents.iter().position(|word| word == "--") {
+        agents.remove(end);
+    }
     let fallback = |word: &String| word == "--fallback" || word.starts_with("--fallback=");
     if !can_ask
-        || asks_nothing(provider, rest)
+        || asks_nothing(provider, &agents)
         || rest.iter().take_while(|word| *word != "--").any(fallback)
         // What it was asked to open would not be there.
         || !shares_conversations(from)
