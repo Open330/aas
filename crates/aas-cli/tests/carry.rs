@@ -432,8 +432,11 @@ fn setup_asks_once_and_changes_nothing_without_a_yes() {
     assert!(said.contains(question), "{said}");
     assert!(!f.dir.join("aas/together.json").exists(), "{said}");
     assert!(std::fs::read_to_string(&startup).unwrap().contains("PATH"));
-    let (_, said) = f.answered(f.command("project", &["setup"]), &["2\n"]);
+    // A no is the second answer here, as it is labelled.
+    let (_, said) = f.answered(f.command("project", &["setup"]), &["n\n"]);
     assert!(said.contains("Kept apart"), "{said}");
+    assert!(f.dir.join("aas/together.json").exists(), "{said}");
+    assert!(!said.contains("has no default account yet"), "{said}");
     assert!(
         said.contains("start plain `claude` and `codex` through aas"),
         "{said}"
@@ -759,6 +762,111 @@ fn whether_email_domains_matter_is_asked_once_when_it_costs_something() {
     left(4.0);
     let (_, said) = f.run("project", &["exec", "claude"]);
     assert!(said.contains("ran work"), "{said}");
+}
+
+/// What is said about a nearly empty account is what a start does, whatever else is set.
+#[test]
+fn the_question_about_email_domains_is_announced_only_where_it_comes() {
+    let f = Fixture::new();
+    f.run("project", &["email", "work", "me@company.example"]);
+    f.run("project", &["email", "tight", "you@third.example"]);
+    f.run("project", &["email", "home", "me@home.example"]);
+    f.run("project", &["switch", "home"]);
+    let left = |home: f64, work: f64| {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64;
+        let reading = |left: f64| {
+            json!({"fetchedAtMs":now,"usage":{"plan":"pro","headline":"","notes":[],"meters":[
+                {"label":"5h","used_pct":100.0 - left,"reset_ms":now + 7_200_000}]}})
+        };
+        let cache = json!({"version":1,"entries":{"claude/home":reading(home),
+            "claude/work":reading(work),"claude/tight":reading(1.0)}});
+        std::fs::write(f.dir.join("aas/usage-cache.json"), cache.to_string()).unwrap();
+    };
+    let start = |more: &[&str]| f.command("project", &[&["exec", "claude"], more].concat());
+    let said_file = f.dir.join("aas/together.json");
+    let aside = "are not picked, but run by name";
+    let asks = "asks which, in a terminal";
+
+    // With sessions spread, the line about them does not take the place of the pick.
+    f.run("project", &["spread", "on"]);
+    left(4.0, 80.0);
+    let (_, said) = f.run("project", &["usage", "claude"]);
+    assert_eq!(said.matches("aas exec claude ").count(), 1, "{said}");
+    assert!(said.contains(asks), "{said}");
+    f.run("project", &["spread", "off"]);
+
+    // The other one is nearly out as well: no question, so the warning stays.
+    left(4.0, 9.0);
+    let (_, said) = f.answered(start(&[]), &[]);
+    assert!(said.contains("ran home"), "{said}");
+    let (_, said) = f.run("project", &["usage", "claude"]);
+    assert!(!said.contains(asks), "{said}");
+
+    // The conversation goes along, which is said first.
+    left(4.0, 80.0);
+    let (_, said) = f.answered(start(&["--", "--continue"]), &["\n"]);
+    assert!(
+        said.contains("With 1 or 2 the conversation you go on with goes to work too"),
+        "{said}"
+    );
+    left(4.0, 80.0);
+    let (_, said) = f.answered(start(&[]), &["\n"]);
+    assert!(!said.contains("goes to work too"), "{said}");
+    assert!(said.contains("use up home first"), "{said}");
+
+    // Nothing left: both are shown, and the third answer does not promise to use it up.
+    left(0.0, 80.0);
+    let (_, said) = f.run("project", &["usage", "claude"]);
+    assert!(
+        said.contains("asks which, in a terminal; nothing starts otherwise")
+            && said.contains("of company.example")
+            && said.contains("of home.example"),
+        "{said}"
+    );
+    let (code, said) = f.run("project", &["exec", "claude"]);
+    assert!(code != Some(0) && !said.contains("ran "), "{said}");
+    let (_, said) = f.answered(start(&[]), &["3\n"]);
+    assert!(
+        said.contains("start on home all the same") && !said.contains("use up home"),
+        "{said}"
+    );
+    assert!(said.contains("ran home"), "{said}");
+    std::fs::remove_file(&said_file).unwrap();
+
+    // One that has an owner by the person's word stays apart, and the answer does not claim it.
+    f.run("project", &["owner", "tight", "client"]);
+    left(4.0, 80.0);
+    let (_, said) = f.answered(start(&[]), &["\n"]);
+    assert!(said.contains("all accounts that I gave no owner"), "{said}");
+    let (_, said) = f.answered(f.command("project", &["setup"]), &["n\n", "\n"]);
+    assert!(said.contains("those I gave an owner stay apart"), "{said}");
+
+    // An account with conversations of its own is not asked about: the warning comes instead.
+    f.run("project", &["sharing", "home", "--isolated"]);
+    left(4.0, 80.0);
+    let (_, said) = f.answered(start(&[]), &[]);
+    assert!(said.contains(aside) && said.contains("ran home"), "{said}");
+    let (_, said) = f.run("project", &["usage", "claude"]);
+    assert!(
+        !said.contains(asks) && said.contains("one of company.example has more left"),
+        "{said}"
+    );
+}
+
+/// The domain of the default account is no promise while there is none.
+#[test]
+fn setup_says_that_without_a_default_account_all_are_picked_from() {
+    let f = Fixture::new();
+    f.run("project", &["email", "work", "me@company.example"]);
+    f.run("project", &["email", "home", "me@home.example"]);
+    let (_, said) = f.answered(f.command("project", &["setup"]), &["n\n", "\n"]);
+    assert!(
+        said.contains("claude has no default account yet: aas picks among all"),
+        "{said}"
+    );
 }
 
 #[test]

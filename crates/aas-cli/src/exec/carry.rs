@@ -968,6 +968,13 @@ pub async fn refuse_spent(
     )
 }
 
+/// What was found while picking, unless a question has said it.
+pub(crate) fn say_aside(aside: &mut Option<String>) {
+    if let Some(warning) = aside.take() {
+        eprintln!("{warning}");
+    }
+}
+
 /// Before the agent starts on an account that has nothing left, or hardly anything where the others
 /// are of another owner: the next one, if the person takes it. Nothing is said if there is nobody to ask or no other account.
 pub async fn offer_at_start(
@@ -975,6 +982,7 @@ pub async fn offer_at_start(
     from: &AccountRecord,
     (window, left): (&str, f64),
     rest: &[String],
+    aside: &mut Option<String>,
 ) -> anyhow::Result<Option<AccountRecord>> {
     if !can_ask_at_start(store, from, rest)? {
         return Ok(None);
@@ -1001,6 +1009,14 @@ pub async fn offer_at_start(
         if by_domain_only(from, &next.account) && store.said_together() == Some(false) {
             return Ok(None);
         }
+    }
+    let undecided = next.crosses && is_undecided(store, from, &next.account) && !place.is_limited();
+    if undecided {
+        // Its answers say what the others are and how they are picked.
+        *aside = None;
+    }
+    say_aside(aside);
+    if left > 0.0 {
         eprintln!(
             "aas: {provider}/{} has only {left:.0}% left of its {window}",
             from.name
@@ -1011,8 +1027,8 @@ pub async fn offer_at_start(
             from.name
         );
     }
-    if next.crosses && is_undecided(store, from, &next.account) && !place.is_limited() {
-        return which(store, from, next).await;
+    if undecided {
+        return which(store, from, next, left, rest).await;
     }
     if left > 0.0 {
         eprintln!(
@@ -1066,6 +1082,8 @@ async fn which(
     store: &AccountStore,
     from: &AccountRecord,
     next: Next,
+    left: f64,
+    rest: &[String],
 ) -> anyhow::Result<Option<AccountRecord>> {
     let to = next.account;
     eprintln!("     More left: {}", next.summary);
@@ -1077,13 +1095,32 @@ async fn which(
         whose(to.owner())
     );
     eprintln!("       1  start on {}, this once", to.name);
-    eprintln!("       2  all my accounts are for any work: always pick the one with most quota");
-    eprintln!(
-        "       3  keep email domains apart: use up {} first, ask when nothing is left",
-        from.name
-    );
+    let all = store.list(None)?;
+    let any = if all.iter().any(|a| a.said_owner().is_some()) {
+        "all accounts that I gave no owner"
+    } else {
+        "all my accounts"
+    };
+    eprintln!("       2  {any} are for any work: always pick the one with most quota");
+    if left > 0.0 {
+        eprintln!(
+            "       3  keep email domains apart: use up {} first, ask when nothing is left",
+            from.name
+        );
+    } else {
+        eprintln!(
+            "       3  keep email domains apart: start on {} all the same, and ask y/n whenever nothing is left",
+            from.name
+        );
+    }
+    if resumes(&from.provider, rest) {
+        eprintln!(
+            "     With 1 or 2 the conversation you go on with goes to {} too.",
+            to.name
+        );
+    }
     let question = format!("     Enter alone starts on {}.", from.name);
-    match answer_to(move || crate::ui::choose(&question, 3)).await? {
+    match answer_to(move || crate::ui::choose(&question, 3, 0)).await? {
         Some(1) => Ok(Some(to)),
         Some(2) => {
             store.set_together(true)?;

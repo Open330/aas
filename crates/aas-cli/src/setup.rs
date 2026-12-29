@@ -82,13 +82,34 @@ fn ask_apart(
 ) -> anyhow::Result<()> {
     eprintln!("\nYour accounts have different email domains:");
     say_groups(groups);
+    let accounts = || groups.iter().flat_map(|(_, of)| of);
+    let said = if accounts().any(|a| a.said_owner().is_some()) {
+        " (those I gave an owner stay apart)"
+    } else {
+        ""
+    };
     println!(
         "May aas use any of them for any work?\n  \
-         1  yes: always pick the one with most quota\n  \
-         2  no: keep the domains apart; one stands in for another only after my yes"
+         1  yes: always pick the one with most quota{said}\n  \
+         2  no: pick within the domain of my default account, and go to another only after my yes"
     );
+    // Without a default account there is no domain to keep to.
+    let mut open: Vec<&str> = Vec::new();
+    for account in accounts() {
+        let provider = account.provider.as_str();
+        let mixed = accounts().any(|o| o.provider == provider && !o.has_owner_of(account));
+        if mixed && !open.contains(&provider) && store.get_active(provider)?.is_none() {
+            open.push(provider);
+        }
+    }
+    if !open.is_empty() {
+        println!(
+            "     {} has no default account yet: aas picks among all of its accounts until you choose one (aas switch <account>)",
+            open.join(" and ")
+        );
+    }
     crate::exec::carry::forget_typed();
-    match ui::choose("Enter alone keeps them as they are now.", 2)? {
+    match ui::choose("Enter alone keeps them as they are now.", 2, 2)? {
         Some(1) => crate::here::set_together(store, true),
         Some(2) => {
             store.set_together(false)?;

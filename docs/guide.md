@@ -237,7 +237,7 @@ whether plain `claude` and `codex` may start through aas. `aas setup` does both 
   kept to other accounts.
 - If none of them has more than a tenth of its quota left, aas asks before it starts whether to use another owner's
   account. If only email domains tell the two apart, you can answer for good: `2` picks among all accounts from then on
-  (`aas owner --together`), `3` keeps the domains apart and asks only when nothing is left (`aas owner --by-email`). Where it cannot ask (no terminal, `claude -p`, `codex exec`) it starts nothing if the account has nothing
+  (`aas owner --together`), `3` keeps the domains apart, and asks `y/N` whenever nothing is left (`aas owner --by-email`). Where it cannot ask (no terminal, `claude -p`, `codex exec`) it starts nothing if the account has nothing
   left at all, and names the one that has;
   with `--fallback`, or for a command such as `mcp list` that uses no quota, it starts as always.
 - An agent that is told to go on with a conversation (`aas exec claude -- --continue`) opens it on the account that is
