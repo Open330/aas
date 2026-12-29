@@ -839,6 +839,26 @@ async fn auto_pick(
         let of = place.folder().map(|folder| format!(", for {folder}"));
         let summary = pick_summary(candidate, Some(eligible));
         eprintln!("aas: → {summary}{}", of.unwrap_or_default());
+        // It may be the best only because others were set aside.
+        let now = crate::candidates::now_ms();
+        let left = candidate.meters.iter().filter(|m| m.used_pct.is_finite());
+        if left
+            .map(|m| aas_core::pick::effective_remaining(m, now))
+            .any(|left| left <= 10.0)
+        {
+            let aside = ranked.iter().filter_map(|c| match c.reason {
+                "hidden" => Some(format!("{} (hidden)", c.name)),
+                "kept_for_another_folder" => Some(format!("{} (kept for another folder)", c.name)),
+                _ => None,
+            });
+            let aside: Vec<_> = aside.collect();
+            if !aside.is_empty() {
+                eprintln!(
+                    "aas: it is nearly out. Not picked, but they run if named: {}",
+                    aside.join(", ")
+                );
+            }
+        }
         return Ok(Some(account));
     }
     if let Some(account) = only {

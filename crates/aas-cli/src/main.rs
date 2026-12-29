@@ -138,8 +138,11 @@ enum Command {
     /// Usage table for every account (shorthand for `list -u`).
     #[command(visible_alias = "u")]
     Usage {
-        #[arg(value_name = "PROVIDER_OR_ACCOUNT")]
+        #[arg(value_name = "PROVIDER_OR_ACCOUNT", conflicts_with = "only")]
         provider: Option<String>,
+        /// The same as naming the provider, as `aas candidates` takes it.
+        #[arg(long = "provider", id = "only", value_name = "PROVIDER", hide = true)]
+        only: Option<String>,
         /// Emit machine-readable JSON (for aas-bar and other integrations).
         #[arg(long)]
         json: bool,
@@ -241,7 +244,7 @@ enum Command {
     Remove {
         /// `[provider] <name>`
         args: Vec<String>,
-        /// Do not ask. Needed in a script for the active account, or one that a folder uses.
+        /// Do not ask. Needed where nobody can answer, as in a script.
         #[arg(long, short)]
         yes: bool,
     },
@@ -382,10 +385,12 @@ async fn main() {
         }
         Command::Usage {
             provider,
+            only,
             json,
             fresh,
             sort,
         } => {
+            let provider = provider.or(only);
             let cache_mode = if fresh {
                 aas_providers::UsageCacheMode::Refresh
             } else {
@@ -1676,7 +1681,8 @@ async fn cmd_switch(store: &AccountStore, a: &str, b: Option<&str>) -> anyhow::R
     ui::success(format!("Switched {} → {}", adapter.id(), name));
     if let Some(before) = before.filter(|before| *before != name) {
         ui::hint(format!(
-            "it was {before}; back: aas switch {} {}",
+            "it was {before}; back: aas switch {} {}\n  \
+             a session that is open already may stay on {before}: quit it and start it again",
             adapter.id(),
             aas_core::naming::shell_arg(&before)
         ));
@@ -1747,30 +1753,23 @@ fn cmd_email(
     Ok(())
 }
 
-/// An account that is in use is not removed by a slip: aas has the only copy it can switch to.
+/// A stored login may be the only copy, so a slip must not delete it: a yes, or `--yes`.
 fn confirm_removal(store: &AccountStore, provider: &str, name: &str) -> anyhow::Result<()> {
     let active = store.get_active(provider)?.as_deref() == Some(name);
-    let uses = match here::folders_of(provider, name) {
-        Some(folders) => Some(format!("the account of {folders}")),
-        None if active => Some(format!("the active {provider} account")),
-        None => None,
+    let is = match here::folders_of(provider, name) {
+        Some(folders) => format!("{provider}/{name} is the account of {folders}. "),
+        None if active => format!("{provider}/{name} is the active {provider} account. "),
+        None => String::new(),
     };
-    let is = uses.as_ref().map_or(String::new(), |uses| {
-        format!("{provider}/{name} is {uses}. ")
-    });
     if let Some(yes) = ui::ask(&format!(
         "{is}Remove the login of {provider}/{name} from aas? To have it back you sign in again."
     ))? {
         anyhow::ensure!(yes, "Nothing was removed.");
         return Ok(());
     }
-    // A script that removes an account nothing depends on means it.
-    let Some(uses) = uses else {
-        return Ok(());
-    };
     anyhow::bail!(
-        "{provider}/{name} is {uses}. Nothing was removed.\n  \
-         Remove it all the same:  aas remove {provider} {0} --yes   (its login has to be signed in to again)\n  \
+        "{is}Nothing was removed: to have {provider}/{name} back you would have to sign in again.\n  \
+         Remove it all the same:             aas remove {provider} {0} --yes\n  \
          Only keep it from automatic picks:  aas hide {0}",
         aas_core::naming::shell_arg(name)
     )

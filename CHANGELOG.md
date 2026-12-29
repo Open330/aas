@@ -33,7 +33,7 @@ All notable user-facing changes are recorded here. The format follows
 - `aas switch` says so if the terminal stays on another account because of `aas export`.
 - `aas candidates` takes the provider without `--provider` too, and `usage`, `list`, `login` and `--fallback`
   suggest a command for a mistyped name or a wrong order, as the other commands do.
-- `aas remove` asks first. In a script it needs `--yes` for the active account or one that a folder uses.
+- `aas remove` asks first, and where nobody can answer, as in a script, it now needs `--yes`.
 - `aas switch` says which account was active before, and how to go back.
 - `aas login <provider>` without a name stops if other accounts of the provider are stored, instead of adding
   one under a default name.

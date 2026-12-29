@@ -116,7 +116,7 @@ fn serve(mut stream: TcpStream, dir: &Path, url: &str) {
     } else if request.contains("bearer replaced") && request.starts_with("get /api/oauth/usage") {
         // Only then: a sign-in asks for the profile of the login it replaces.
         let next: &[&str] = if request.contains("replaced-by-none") {
-            &["remove", "my work"]
+            &["remove", "my work", "--yes"]
         } else {
             &["login", "claude", "my work"]
         };
@@ -500,7 +500,7 @@ fn loading_does_not_replace_the_same_persons_login_of_another_organization() {
     let token = stored("server");
     let (ok, text) = load("one", &["server"]);
     assert!(!ok && text.contains("aas load claude <new-name>"), "{text}");
-    let r = f.aas(&["remove", "claude", "work"]);
+    let r = f.aas(&["remove", "claude", "work", "--yes"]);
     assert!(r.status.success(), "{r:?}");
     let (_, text) = load("one", &[]);
     assert!(!text.contains("aas load claude server"), "{text}");
@@ -545,7 +545,7 @@ fn loading_without_a_name_does_not_pick_a_signed_out_account_of_another_organiza
     let (ok, text) = load("one", &["work"]);
     assert!(ok, "{text}");
     sign_out("work");
-    let r = f.aas(&["remove", "claude", "work"]);
+    let r = f.aas(&["remove", "claude", "work", "--yes"]);
     assert!(r.status.success(), "{r:?}");
     let (ok, text) = load("one", &[]);
     assert!(!ok && text.contains("aas load claude me.claude"), "{text}");

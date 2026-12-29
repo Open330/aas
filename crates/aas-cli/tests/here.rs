@@ -350,7 +350,11 @@ fn what_would_be_lost_or_misunderstood_stops_first() {
     f.refused("home", &["remove", "home"]);
     f.refused("home", &["login", "claude"]);
     f.ok("home", &["exec", "home"]);
-    f.ok("home", &["remove", "spare"]);
+    f.refused("home", &["remove", "spare"]);
+    f.ok("home", &["exec", "spare"]);
+    f.ok("home", &["remove", "spare", "--yes"]);
+    let why = f.refused("home", &["exec", "claud"]);
+    assert!(why.contains("aas exec claude"), "{why}");
     // Options of aas on either side of the name; a mistyped one is not the agent's.
     for args in [
         &["exec", "--pick", "active", "claude"][..],

@@ -119,6 +119,16 @@ pub fn not_found(
     }
     let accounts = meant(store, provider, typed).unwrap_or_default();
     if accounts.is_empty() {
+        // `exec codx`: a provider stands for an account there, and in `usage` and `list`.
+        let takes_provider = ["aas exec", "aas usage", "aas list"].contains(&command);
+        let providers = aas_providers::all_providers();
+        let mut known = providers.iter().map(|p| p.id());
+        let near = |id: &&str| distance(typed, id) == 1 && typed.len() > 2;
+        if let Some(id) = known.find(near).filter(|_| takes_provider) {
+            return anyhow::anyhow!(
+                "Neither an account nor a provider: {typed}. Did you mean `{command} {id}`?"
+            );
+        }
         return anyhow::anyhow!("Account not found: {id}. See the stored ones with: aas list");
     }
     let other = accounts.iter().find(|account| {

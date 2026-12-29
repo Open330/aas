@@ -248,6 +248,10 @@ pub fn print_next(store: &AccountStore, ranked: &[Candidate]) -> anyhow::Result<
                 ));
             }
         }
+        // Where the folder decides, a switch is not what helps.
+        if of.iter().any(|c| c.reason == "not_for_this_folder") {
+            continue;
+        }
         lines.push(format!(
             "  {:15}   make {} the default of every terminal:  aas switch {}",
             "",
