@@ -30,6 +30,8 @@ All notable user-facing changes are recorded here. The format follows
 
 ### Fixed
 
+- `aas import` no longer replaces a stored login by one of the same name with another email, Claude
+  organization or ChatGPT workspace. It skips that account and says how to have both.
 - `aas exec claude work` no longer runs whichever Claude account aas picks, with `work` as the prompt. If the
   word is an account, may be a mistyped one, or is not known, nothing starts and aas gives the command to use.
 - For a mistyped account, `provider/name`, or a name and provider in the wrong order, `switch`, `refresh`,

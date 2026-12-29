@@ -79,6 +79,10 @@ impl Fixture {
     }
 
     fn start(&self, program: &str, shims: bool, folder: &str, args: &[&str]) -> Output {
+        self.command(program, shims, folder, args).output().unwrap()
+    }
+
+    fn command(&self, program: &str, shims: bool, folder: &str, args: &[&str]) -> Command {
         let bin = self.dir.join("bin");
         let shim_dir = self.dir.join("aas/shims");
         let first = if shims {
@@ -86,7 +90,8 @@ impl Fixture {
         } else {
             String::new()
         };
-        Command::new(program)
+        let mut command = Command::new(program);
+        command
             .args(args)
             .current_dir(self.dir.join(folder))
             .env_clear()
@@ -98,9 +103,8 @@ impl Fixture {
             .env("AAS_NO_KEYCHAIN", "1")
             .env("AAS_TEST_USAGE_BASE", "http://127.0.0.1:9")
             .env("HTTPS_PROXY", "http://127.0.0.1:9")
-            .stdin(Stdio::null())
-            .output()
-            .unwrap()
+            .stdin(Stdio::null());
+        command
     }
 
     fn aas(&self, folder: &str, args: &[&str]) -> Output {
@@ -224,6 +228,56 @@ fn the_plain_command_keeps_to_the_folder() {
     f.ok("home", &["switch", "client"]);
     let ran = text(&f.plain("claude", "home/mine"));
     assert!(!ran.contains("ran client") && ran.contains("ran "), "{ran}");
+}
+
+#[test]
+fn a_shell_left_on_another_account_does_not_get_past_the_rule() {
+    let f = Fixture::new();
+    f.ok("home/client", &["here", "client"]);
+    let shim = f.dir.join("aas/shims/claude");
+    crate::test_program::settle(&shim);
+    let run = |account: &str, folder: &str| {
+        let home = aas_core::naming::safe_profile_dir_name("claude", account);
+        // As `eval "$(aas export <account>)"` leaves it.
+        let output = f
+            .command(shim.to_str().unwrap(), true, folder, &["hello"])
+            .env("CLAUDE_CONFIG_DIR", f.dir.join("aas/profiles").join(home))
+            .output()
+            .unwrap();
+        text(&output)
+    };
+    assert!(run("client", "home/client").contains("ran client\n"));
+    assert!(run("home", "home/mine").contains("ran home\n"));
+    let why = run("home", "home/client/api");
+    assert!(
+        !why.contains("ran ") && why.contains("claude/home"),
+        "{why}"
+    );
+}
+
+#[test]
+fn an_import_does_not_replace_the_login_of_someone_else() {
+    let f = Fixture::new();
+    let bundle = |email: &str, token: &str| {
+        let credential = json!({"claudeAiOauth":{"accessToken":token,"refreshToken":"r",
+            "expiresAt":4_000_000_000_000i64}});
+        let document = json!({"version":1,"accounts":[{"provider":"claude","name":"home",
+            "addedAt":"2026-01-01","email":email,"credential":credential.to_string()}]});
+        std::fs::write(f.dir.join("other.json"), document.to_string()).unwrap();
+        text(&f.aas(
+            "home",
+            &["import", f.dir.join("other.json").to_str().unwrap()],
+        ))
+    };
+    bundle("me@home.example", "mine");
+    let said = bundle("you@home.example", "yours");
+    assert!(said.contains("aas rename home"), "{said}");
+    let ran = f.ok("home", &["exec", "home"]);
+    assert!(ran.contains("ran mine"), "{ran}");
+    // One's own, renewed on the other computer.
+    bundle("me@home.example", "newer");
+    let ran = f.ok("home", &["exec", "home"]);
+    assert!(ran.contains("ran newer"), "{ran}");
 }
 
 #[test]

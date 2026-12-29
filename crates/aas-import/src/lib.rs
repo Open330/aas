@@ -97,12 +97,49 @@ pub fn export_bundle() -> anyhow::Result<Bundle> {
 pub struct RestoreReport {
     pub accounts: usize,
     pub credentials: usize,
-    /// Accounts skipped because the name is already used by a different provider locally.
+    /// Accounts skipped because the name is already used here, by another provider or login.
     pub conflicts: Vec<String>,
     /// Imported accounts whose bundle entry had no credential.
     pub without_credential: Vec<String>,
     /// Imported accounts whose credential could not be stored at all.
     pub failed: Vec<String>,
+}
+
+/// Why the account stored here under this name is certainly not the one in the bundle.
+fn another_login(here: &AccountRecord, secret: &str, there: &BundleAccount) -> Option<String> {
+    let differ = |a: &Option<String>, b: &Option<String>| match (a, b) {
+        (Some(a), Some(b)) => !a.eq_ignore_ascii_case(b),
+        _ => false,
+    };
+    let what = if differ(&here.email, &there.record.email) {
+        let email = |record: &AccountRecord| record.email.clone().unwrap_or_default();
+        format!("is {} here and {} there", email(here), email(&there.record))
+    } else {
+        // One person in two organizations or workspaces. Without a credential nothing is replaced.
+        let there_credential = there.credential.as_deref()?;
+        let organization = |record: &AccountRecord| record.organization().map(String::from);
+        let workspace = |raw: &str| {
+            let login: serde_json::Value = serde_json::from_str(raw).ok()?;
+            Some(
+                login
+                    .get("tokens")?
+                    .get("account_id")?
+                    .as_str()?
+                    .to_string(),
+            )
+        };
+        let there_workspace = workspace(there_credential);
+        if !differ(&organization(here), &organization(&there.record))
+            && !differ(&workspace(secret), &there_workspace)
+        {
+            return None;
+        }
+        "is of another organization there".to_string()
+    };
+    Some(format!(
+        "{what}. To have both, rename this one and import again: aas rename {} <new name>",
+        aas_core::naming::shell_arg(&here.name)
+    ))
 }
 
 fn restore_account(
@@ -163,6 +200,13 @@ pub fn import_bundle(bundle: &Bundle) -> RestoreReport {
                     continue;
                 }
             };
+
+        if let (Some(here), Some(secret)) = (&previous_account, &previous_secret) {
+            if let Some(why) = another_login(here, secret, ba) {
+                report.conflicts.push(format!("{id}: {why}"));
+                continue;
+            }
+        }
 
         let mut stored = None;
         if let Some(credential) = &ba.credential {
@@ -287,6 +331,26 @@ mod tests {
             Some(aas_core::model::ProfileType::Isolated)
         );
         assert_eq!(decoded.accounts[0].credential.as_deref(), Some("secret"));
+    }
+
+    #[test]
+    fn a_login_of_someone_else_under_the_same_name_is_told_apart() {
+        let record = |email: Option<&str>| {
+            let mut record = AccountRecord::new("codex", "work");
+            record.email = email.map(String::from);
+            record
+        };
+        let login = |id: &str| format!(r#"{{"tokens":{{"account_id":"{id}"}}}}"#);
+        let there = |email: Option<&str>, id: &str| BundleAccount {
+            record: record(email),
+            credential: Some(login(id)),
+        };
+        let mine = record(Some("me@home.example"));
+        let told = |other: &BundleAccount| another_login(&mine, &login("one"), other);
+        assert_eq!(told(&there(Some("Me@home.example"), "one")), None);
+        assert_eq!(told(&there(None, "one")), None);
+        assert!(told(&there(Some("you@home.example"), "one")).is_some());
+        assert!(told(&there(Some("me@home.example"), "two")).is_some());
     }
 
     #[test]

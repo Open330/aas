@@ -255,6 +255,9 @@ enum Command {
         /// shell's startup file. Needed once.
         #[arg(long, conflicts_with_all = ["clear", "list"])]
         setup: bool,
+        /// For the wrappers: may a shell that is already on an account run its CLI here?
+        #[arg(long, value_name = "PROVIDER", hide = true, exclusive = true)]
+        holds: Option<String>,
     },
     /// Let a hidden account be picked automatically again.
     Unhide {
@@ -432,7 +435,17 @@ async fn main() {
             clear,
             list,
             setup,
-        } => here::run(&store, &accounts, &shared, clear, list, setup),
+            holds,
+        } => match holds {
+            Some(provider) => {
+                if let Err(error) = here::check_shell(&store, &provider) {
+                    ui::error(error);
+                    std::process::exit(shim::NOT_HERE);
+                }
+                Ok(())
+            }
+            None => here::run(&store, &accounts, &shared, clear, list, setup),
+        },
         Command::Unhide { args } => cmd_set_hidden(&store, &args, false),
         Command::Refresh {
             provider,
@@ -1118,10 +1131,10 @@ fn cmd_import(src: &str) -> anyhow::Result<()> {
         }
     }
     if !report.conflicts.is_empty() {
-        ui::warn(format!(
-            "skipped (name already used): {}",
-            report.conflicts.join(", ")
-        ));
+        ui::warn("skipped, as the name is already used here:");
+        for conflict in &report.conflicts {
+            eprintln!("    {conflict}");
+        }
     }
     if !report.without_credential.is_empty() {
         ui::hint(format!(

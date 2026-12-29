@@ -16,6 +16,9 @@ use std::path::{Path, PathBuf};
 /// it needs one even if none is active.
 pub(crate) const ASKS_ENV: &str = "AAS_SHIM_ASKS";
 
+/// The exit code by which `aas here --holds` tells a shim not to start the CLI.
+pub(crate) const NOT_HERE: i32 = 73;
+
 /// Providers whose native CLI `aas exec` can launch.
 pub const SHIMMABLE: &[&str] = &["claude", "codex", "grok", "pi", "agy"];
 
@@ -234,6 +237,15 @@ fn shim_body(provider: &str, real: &Path, aas: &Path) -> String {
     ));
     s.push_str("  eval \"_aas_val=\\${$_aas_var:-}\"\n");
     s.push_str("  if [ -n \"$_aas_val\" ]; then\n");
+    s.push_str(
+        "    # Unless it is an account of aas that this folder does not use (`aas here`).\n",
+    );
+    s.push_str("    # Any other failure, as of an older aas, must not block the real CLI.\n");
+    s.push_str(&format!(
+        "    _aas_why=$({aas} here --holds {provider} 2>&1)\n"
+    ));
+    s.push_str(&format!("    if [ $? = {NOT_HERE} ]; then\n"));
+    s.push_str("      printf '%s\\n' \"$_aas_why\" >&2\n      exit 1\n    fi\n");
     s.push_str(&format!("    exec {real} \"$@\"\n"));
     s.push_str("  fi\n");
     s.push_str("done\n\n");

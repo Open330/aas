@@ -326,7 +326,7 @@ fn seed_codex_hook_trust(provider_key: &str, home: &Path) {
     );
 }
 
-fn claude_long_lived_token(raw: &str) -> Option<String> {
+pub(crate) fn claude_long_lived_token(raw: &str) -> Option<String> {
     let v: serde_json::Value = serde_json::from_str(raw).ok()?;
     if v.get("type").and_then(|t| t.as_str()) == Some("claude-code-oauth-token") {
         return v.get("token").and_then(|t| t.as_str()).map(String::from);

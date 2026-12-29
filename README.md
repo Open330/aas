@@ -214,7 +214,8 @@ lists it as `not limited here`. In nested folders the nearest one that names an 
 decides. Naming accounts again replaces those of the same provider. `aas here` shows what holds in this
 folder, `aas here --list` every folder, and `aas here --clear` removes the rule. The rules are in aas's own
 directory (`folders.json`), not in the project, and are not part of `aas export --all`. A session that is
-already running is not moved, and `aas export` and `aas proxy` only warn.
+already running is not moved. `aas export` and `aas proxy` only warn, but plain `claude` in a shell that is
+still on another account by `aas export` does not start in the folder.
 
 ## Agent skill and account fallback
 
@@ -326,7 +327,8 @@ with the account but never creates one.
 
 Vault passphrases are read from the terminal without echo. For non-interactive automation, set
 `AAS_VAULT_PASSPHRASE` only for the lifetime of the command. Imports merge by provider/account:
-existing matching accounts are updated, while a name already owned by another provider is skipped.
+existing matching accounts are updated. A name that another provider, or a login with another email or
+organization, already has here is skipped, and the command says so.
 The bundle contains AAS-managed account metadata and provider credentials, not browser cookies,
 agent conversation history, or machine-specific active-account markers.
 

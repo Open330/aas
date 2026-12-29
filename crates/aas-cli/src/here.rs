@@ -242,6 +242,21 @@ impl Place {
         )
     }
 
+    fn wrong_shell(&self, provider: &str, name: &str) -> anyhow::Error {
+        let mut vars = vec![crate::exec::agent_home_env(provider).unwrap_or_default()];
+        if provider == "claude" {
+            vars.push("CLAUDE_CODE_OAUTH_TOKEN");
+        }
+        anyhow::anyhow!(
+            "This shell is on {provider}/{name}, which is not one of the {provider} accounts for {}. \
+             Nothing was started.\n  \
+             Run one of them:        aas exec {provider}\n  \
+             Take the shell off it:  unset {}",
+            self.described(),
+            vars.join(" ")
+        )
+    }
+
     /// Say it where refusing would not help: the account is used by hand from there on.
     pub fn warn(&self, provider: &str, name: &str) {
         if self.is_limited() && !self.names(name) {
@@ -282,6 +297,48 @@ pub fn kept_folders(provider: &str, name: &str) -> Option<String> {
     let folders = rules.kept_for(None, provider, name);
     let shown: Vec<_> = folders.iter().map(|folder| shown(&folder.path)).collect();
     (!shown.is_empty()).then(|| shown.join(" and "))
+}
+
+/// The account that `aas export`, or a session of aas, has put this shell on.
+fn shell_account(store: &AccountStore, provider: &str) -> anyhow::Result<Option<String>> {
+    let home = crate::exec::agent_home_env(provider)
+        .and_then(|var| std::env::var(var).ok())
+        .map(|raw| aas_core::platform::expand_home(&raw))
+        .filter(|home| aas_core::platform::is_managed_home(home));
+    let token = std::env::var("CLAUDE_CODE_OAUTH_TOKEN")
+        .ok()
+        .filter(|token| provider == "claude" && !token.is_empty());
+    let accounts = store.list(Some(provider))?;
+    let of_token = token.and_then(|token| {
+        accounts.iter().find(|account| {
+            aas_core::secure_store::get_secret(provider, &account.name)
+                .and_then(|raw| crate::exec::claude_long_lived_token(&raw))
+                .is_some_and(|stored| stored == token)
+        })
+    });
+    let of_home = home.and_then(|home| {
+        accounts.iter().find(|account| {
+            same_folder(
+                &aas_core::naming::profile_home(provider, &account.name),
+                &home,
+            )
+        })
+    });
+    // Claude takes the token before what its home holds.
+    Ok(of_token.or(of_home).map(|account| account.name.clone()))
+}
+
+/// Stop the bare CLI if its shell is on an account that this folder does not use. The wrapper would
+/// otherwise leave the choice to the shell, which may have been made for another folder.
+pub fn check_shell(store: &AccountStore, provider: &str) -> anyhow::Result<()> {
+    let place = Place::now(store, provider)?;
+    if !place.is_limited() {
+        return Ok(());
+    }
+    match shell_account(store, provider)? {
+        Some(name) if !place.names(&name) => Err(place.wrong_shell(provider, &name)),
+        _ => Ok(()),
+    }
 }
 
 /// Follow a rename, so that the folder does not lose its account.
@@ -572,6 +629,11 @@ pub fn run(
         println!("{} uses only:", shown(&dir));
         let limited = print_rule(store, &rules, &dir)?;
         print_bare(&limited, false, false)?;
+        for provider in &limited {
+            if let Err(error) = check_shell(store, provider) {
+                ui::warn(error.to_string().replace(" Nothing was started.", ""));
+            }
+        }
         ui::hint("change: aas here <account>...   remove: aas here --clear   all folders: aas here --list");
         return Ok(());
     }
