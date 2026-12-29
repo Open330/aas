@@ -213,7 +213,7 @@ aas: claude/work: You've hit your session limit · resets 3pm
   question then ends in `[Y/n]`.
 - Without a terminal, or for `claude -p` and `codex exec`, nothing is asked: only the command is printed.
 - It works for what `aas exec` starts, and for plain `claude` and `codex` with aas's wrappers. Set those up
-  once with `aas shim install --setup`, which adds one line to your shell's startup file.
+  once with `aas setup`, which asks first and adds one line to your shell's startup file.
   An account that keeps its conversations to itself (`aas sharing`) is neither left nor offered this way.
 - aas finds this out from the conversation file the agent keeps on this computer. If two sessions of one folder
   cannot be told apart, it gives the command that lets you choose. That is so for every Codex conversation on
@@ -284,7 +284,11 @@ still on another account by `aas export` does not start in the folder.
 
 ## Whose account it is
 
-If some accounts are a company's or a client's, say so once:
+When you store a second Claude or Codex account in a terminal, aas asks two things once: whether plain `claude` and
+`codex` may start through aas, and, if the emails are of different domains, whether to keep the accounts apart by
+domain. Enter alone means no, and then nothing changes. `aas setup` asks again at any time.
+
+To say it yourself: if some accounts are a company's or a client's, say so once:
 
 ```bash
 aas owner work company          # and the same for each other account of it

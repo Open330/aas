@@ -1061,6 +1061,14 @@ async fn auto_pick(
             let aside = ranked.iter().filter_map(|c| match c.reason {
                 "hidden" => Some(format!("{} (hidden)", c.name)),
                 "kept_for_another_folder" => Some(format!("{} (kept for another folder)", c.name)),
+                "other_owner" if c.score.is_some_and(|score| score.remaining_pct > 10.0) => {
+                    let account = store.get(provider, &c.name).ok().flatten()?;
+                    Some(format!(
+                        "{} ({})",
+                        c.name,
+                        crate::here::whose(account.owner())
+                    ))
+                }
                 _ => None,
             });
             let aside: Vec<_> = aside.collect();

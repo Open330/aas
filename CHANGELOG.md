@@ -27,6 +27,11 @@ All notable user-facing changes are recorded here. The format follows
   several that start at the same moment. `--pick spread` does it for one start. Without either, the account is picked
   as before; the line of the pick says how many sessions are open on it, and names the command.
   Accounts called `sessions` or `spread` now run with `aas exec <name>` only.
+- `aas setup` asks two things: whether plain `claude` and `codex` may start through aas, and whether accounts of different
+  email domains are kept apart (`aas owner`). `aas load` and `aas login` ask the same once, in a terminal, when a
+  second account is stored. Enter alone changes nothing. An account called `setup` now runs with `aas exec setup` only.
+- `aas shim uninstall` names the folders that plain `claude` or `codex` then no longer keeps to.
+- When the account picked is nearly out, `aas exec <provider>` names another owner's account that has quota.
 - `aas shim install --setup` puts the wrappers first on `PATH` in new terminals, with one line in the shell's
   startup file. `aas switch` mentions it as long as plain `claude` or `codex` starts without aas.
 - `aas candidates` has the reasons `not_for_this_folder` and `kept_for_another_folder`, and `aas list` shows

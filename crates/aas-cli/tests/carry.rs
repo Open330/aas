@@ -333,6 +333,88 @@ fn the_question_says_whose_login_is_next() {
 }
 
 #[test]
+fn setup_asks_once_and_changes_nothing_without_a_yes() {
+    let f = Fixture::new();
+    f.run("project", &["email", "work", "me@company.example"]);
+    f.run("project", &["email", "tight", "you@Company.example"]);
+    f.run("project", &["email", "home", "me@home.example"]);
+    f.run("project", &["switch", "work"]);
+    let startup = f.dir.join("home/.zshrc");
+    let owners = || f.run("project", &["owner"]).1;
+    // Nobody to ask: the commands are named, also after a login, which says nothing.
+    let (code, said) = f.run("project", &["setup"]);
+    assert_eq!(code, Some(0), "{said}");
+    assert!(said.contains("aas shim install --setup"), "{said}");
+    assert!(said.contains("company.example  claude/"), "{said}");
+    let load = &["load", "claude", "work"];
+    let (code, said) = f.run("project", load);
+    assert_eq!(code, Some(0), "{said}");
+    assert!(!said.contains("Keep these apart"), "{said}");
+    // Enter alone changes nothing, and the next login does not ask again.
+    let (code, said) = f.answered(f.command("project", load), &["\n", "\n"]);
+    assert_eq!(code, Some(0), "{said}");
+    assert!(said.contains("Loaded claude/work"), "{said}");
+    assert!(!startup.exists());
+    assert!(owners().contains("No account has an owner"));
+    f.answered(f.command("project", load), &[]);
+    // Asked for, it asks again.
+    let (code, said) = f.answered(f.command("project", &["setup"]), &["y\n", "y\n"]);
+    assert_eq!(code, Some(0), "{said}");
+    assert!(std::fs::read_to_string(&startup).unwrap().contains("PATH"));
+    let of = owners();
+    let line = |owner: &str| {
+        of.lines()
+            .find(|line| line.starts_with(owner))
+            .unwrap()
+            .to_string()
+    };
+    let company = line("company.example");
+    assert!(
+        company.contains("claude/work") && company.contains("claude/tight"),
+        "{of}"
+    );
+    assert!(line("home.example").contains("claude/home"), "{of}");
+    // Everything is said, so there is nothing left to ask.
+    let (_, said) = f.answered(f.command("project", &["setup"]), &[]);
+    assert!(said.contains("need no setting up"), "{said}");
+    assert!(said.contains("work.codex is without an owner"), "{said}");
+}
+
+#[test]
+fn removing_the_wrapper_says_which_folders_plain_claude_no_longer_keeps_to() {
+    let f = Fixture::new();
+    f.run("project", &["shim", "install"]);
+    let (_, said) = f.run("project", &["shim", "uninstall", "codex"]);
+    assert!(!said.contains("no longer keeps"), "{said}");
+    f.run("client", &["here", "work", "--exec-only"]);
+    let (_, said) = f.run("project", &["shim", "uninstall"]);
+    let folder = "`claude` no longer keeps to the accounts of ~/client";
+    assert!(said.contains(folder), "{said}");
+}
+
+#[test]
+fn a_nearly_empty_account_is_not_picked_for_its_owner_without_a_word() {
+    let f = Fixture::new();
+    f.run("project", &["switch", "home"]);
+    f.run("project", &["owner", "home", "me"]);
+    let reading = |used: f64| {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64;
+        json!({"fetchedAtMs":now,"usage":{"plan":"pro","headline":"","notes":[],"meters":[
+            {"label":"5h","used_pct":used,"reset_ms":now + 7_200_000}]}})
+    };
+    let cache = json!({"version":1,"entries":{"claude/home":reading(96.0),
+        "claude/work":reading(20.0),"claude/tight":reading(99.0)}});
+    std::fs::write(f.dir.join("aas/usage-cache.json"), cache.to_string()).unwrap();
+    let (_, said) = f.run("project", &["exec", "claude"]);
+    assert!(said.contains("ran home"), "{said}");
+    let aside = "they run if named: work (without an owner)\n";
+    assert!(said.contains(aside), "{said}");
+}
+
+#[test]
 fn a_folder_goes_on_only_with_its_accounts() {
     let f = Fixture::new();
     f.run("client", &["here", "work", "home", "--exec-only"]);
@@ -425,7 +507,7 @@ fn nothing_is_offered_for_a_conversation_that_is_kept_or_not_certain() {
 #[test]
 fn plain_claude_goes_on_too_once_it_is_set_up() {
     let f = Fixture::new();
-    let hint = "aas shim install --setup";
+    let hint = "aas setup";
     let (_, said) = f.run("project", &["switch", "work"]);
     assert!(said.contains(hint), "{said}");
     let startup = f.dir.join("home/.zshrc");

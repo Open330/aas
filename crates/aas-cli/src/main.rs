@@ -10,6 +10,7 @@ mod login;
 mod names;
 mod render;
 mod sessions;
+mod setup;
 mod shim;
 #[cfg(all(test, unix))]
 #[path = "../../../tests/test_program.rs"]
@@ -267,6 +268,9 @@ enum Command {
         #[arg(value_parser = ["on", "off"])]
         state: Option<String>,
     },
+    /// Two questions: may plain `claude` and `codex` start through aas, and are the accounts to be kept
+    /// apart by whose they are. Nothing changes without a yes.
+    Setup,
     /// Remove a stored account.
     #[command(visible_alias = "rm")]
     Remove {
@@ -496,6 +500,7 @@ async fn main() {
         } => here::owner(&store, account.as_deref(), owner.as_deref(), clear),
         Command::Sessions { provider, json } => sessions::list(provider.as_deref(), json),
         Command::Spread { state } => sessions::set_spread(state.map(|state| state == "on")),
+        Command::Setup => setup::run(&store),
         Command::Remove { args, yes } => cmd_remove(&store, &args, yes),
         Command::Sharing { name, share } => cmd_sharing(&store, &name, &share),
         Command::Hide { args } => cmd_set_hidden(&store, &args, true),
@@ -1588,6 +1593,9 @@ async fn cmd_load(
         ui::warn("No configured agents found to load.");
         ui::hint("sign in to one with: aas login <provider> <name>");
     }
+    if loaded_any {
+        setup::after_a_login(store);
+    }
     Ok(())
 }
 
@@ -1704,6 +1712,9 @@ async fn cmd_login(
                     "{variable} is set in this shell and hides stored logins: unset it first"
                 ));
             }
+        }
+        if is_new {
+            setup::after_a_login(store);
         }
     }
     Ok(())

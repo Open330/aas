@@ -387,7 +387,7 @@ pub(crate) fn hint_set_up(provider: &str) {
     if !is_set_up(&file, &line, &[bin]) {
         ui::hint(format!(
             "plain `{bin}` starts without aas, so aas cannot go on with another account when this \
-             one runs out. To change that, once:  aas shim install --setup"
+             one runs out. To change that, once:  aas setup"
         ));
     }
 }
@@ -542,6 +542,12 @@ pub fn uninstall(providers: &[String]) -> anyhow::Result<()> {
         match std::fs::remove_file(&path) {
             Ok(()) => {
                 ui::success(format!("removed {bin}"));
+                if let Some(folders) = crate::here::limited_folders(&provider) {
+                    ui::warn(format!(
+                        "plain `{bin}` no longer keeps to the accounts of {folders}, only `aas exec {bin}` does. \
+                         To have it back:  aas shim install {provider} --setup"
+                    ));
+                }
                 removed += 1;
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}

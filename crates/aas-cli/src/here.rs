@@ -575,6 +575,17 @@ pub fn owner(
     Ok(())
 }
 
+/// The folders that name accounts of `provider`, which another account does not start in.
+pub fn limited_folders(provider: &str) -> Option<String> {
+    let rules = Rules::load().ok()?;
+    let of = rules.folders.iter().filter(|folder| {
+        let mut accounts = folder.accounts.iter();
+        accounts.any(|entry| entry.provider.eq_ignore_ascii_case(provider))
+    });
+    let folders: Vec<_> = of.map(|folder| shown(&folder.path)).collect();
+    (!folders.is_empty()).then(|| folders.join(", "))
+}
+
 /// The folders that keep an account for themselves, for `aas list`.
 pub fn kept_folders(provider: &str, name: &str) -> Option<String> {
     let rules = Rules::load().ok()?;
