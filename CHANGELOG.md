@@ -30,6 +30,7 @@ All notable user-facing changes are recorded here. The format follows
 - `aas setup` asks two things: whether plain `claude` and `codex` may start through aas, and whether accounts of different
   email domains are kept apart (`aas owner`). `aas load` and `aas login` ask the same once, in a terminal, when a
   second account is stored. Enter alone changes nothing. An account called `setup` now runs with `aas exec setup` only.
+- The README has the first steps only; the details moved to `docs/guide.md`.
 - `aas shim uninstall` names the folders that plain `claude` or `codex` then no longer keeps to.
 - When the account picked is nearly out, `aas exec <provider>` names another owner's account that has quota.
 - `aas shim install --setup` puts the wrappers first on `PATH` in new terminals, with one line in the shell's
