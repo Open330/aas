@@ -981,8 +981,11 @@ pub(crate) async fn asked_about(
     {
         return Ok(None);
     }
-    let next = next(store, from, if spent { 0.0 } else { 10.0 }).await;
-    let next = next.unwrap_or_default();
+    // The table is there already; it is not worth a long wait for the network.
+    let limit = std::time::Duration::from_secs(3);
+    let next = next(store, from, if spent { 0.0 } else { 10.0 });
+    let next = tokio::time::timeout(limit, next).await;
+    let next = next.unwrap_or(Ok(None)).unwrap_or_default();
     Ok(next
         .filter(|next| next.crosses && is_undecided(store, from, &next.account))
         .map(|next| (next.account, next.summary)))
