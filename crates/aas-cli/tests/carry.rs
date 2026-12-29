@@ -519,9 +519,12 @@ fn accounts_of_different_email_domains_are_apart_unless_told_otherwise() {
     assert!(!f.run("project", &["list"]).1.contains(told));
     let list = || f.answered(f.command("project", &["list"]), &[]).1;
     let first = list();
-    for part in [told, "company.example  claude/", "aas owner --together"] {
+    for part in [told, "aas owner --together"] {
         assert!(first.contains(part), "{first}");
     }
+    // Which ones, where it points to.
+    let groups = f.run("project", &["owner"]).1;
+    assert!(groups.contains("company.example  claude/"), "{groups}");
     assert!(!list().contains(told));
 }
 
@@ -710,14 +713,16 @@ fn whether_email_domains_matter_is_asked_once_when_it_costs_something() {
         "{said}"
     );
     // Enter alone decides nothing, a word that is no answer is asked about again.
-    let (_, said) = f.answered(start(), &["y\n", "\n"]);
+    let (_, said) = f.answered(start(), &["4\n", "\n"]);
     assert!(
         said.contains("[1/2/3]") && said.contains("ran home"),
         "{said}"
     );
+    // The question says it; the warning for those who cannot be asked does not come on top.
+    assert!(!said.contains("are not picked, but run by name"), "{said}");
     assert!(!said.contains("ran work") && !said_file.exists(), "{said}");
-    // Once.
-    let (_, said) = f.answered(start(), &["1\n", "\n"]);
+    // Once, also by the yes that such questions take elsewhere.
+    let (_, said) = f.answered(start(), &["y\n", "\n"]);
     assert!(
         said.contains("ran work") && !said.contains("ran home"),
         "{said}"

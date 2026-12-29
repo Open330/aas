@@ -115,8 +115,15 @@ pub fn choose(question: &str, answers: usize) -> std::io::Result<Option<usize>> 
         if std::io::stdin().read_line(&mut answer)? == 0 || answer.trim().is_empty() {
             return Ok(Some(0));
         }
-        if let Some(at) = numbers.iter().position(|n| n == answer.trim()) {
-            return Ok(Some(at + 1));
+        // A yes is the first answer, a no is Enter.
+        match answer.trim().to_lowercase().as_str() {
+            "y" | "yes" => return Ok(Some(1)),
+            "n" | "no" => return Ok(Some(0)),
+            answer => {
+                if let Some(at) = numbers.iter().position(|n| n == answer) {
+                    return Ok(Some(at + 1));
+                }
+            }
         }
     }
 }

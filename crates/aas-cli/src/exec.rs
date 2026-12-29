@@ -633,7 +633,7 @@ async fn resolve_exec_target(
             let place = place_of(store, &account.provider, anyway, rest)?;
             let spread = crate::sessions::spread() == Some(true);
             let picked =
-                pick_in_place(store, &account.provider, &[], &place, anyway, spread).await?;
+                pick_in_place(store, &account.provider, &[], &place, anyway, spread, None).await?;
             return Ok((picked.unwrap_or(account), rest.to_vec()));
         }
         place.check(&account.provider, &account.name)?;
@@ -662,8 +662,16 @@ async fn resolve_exec_target(
             .map(|args| args.fallback)
             .unwrap_or_default();
         let place = place_of(store, &provider, anyway, &rest)?;
-        if let Some(account) =
-            pick_in_place(store, &provider, &fallback, &place, anyway, spread).await?
+        if let Some(account) = pick_in_place(
+            store,
+            &provider,
+            &fallback,
+            &place,
+            anyway,
+            spread,
+            Some(&rest),
+        )
+        .await?
         {
             let other = of_another_owner(store, &place, &account, &rest).await?;
             return Ok((other.unwrap_or(account), rest));
@@ -837,8 +845,11 @@ async fn pick_in_place(
     place: &crate::here::Place,
     anyway: bool,
     spread: bool,
+    asked_with: Option<&[String]>,
 ) -> anyhow::Result<Option<aas_core::AccountRecord>> {
-    if let Some(account) = auto_pick(store, provider, exclude, place, anyway, spread).await? {
+    if let Some(account) =
+        auto_pick(store, provider, exclude, place, anyway, spread, asked_with).await?
+    {
         return Ok(Some(account));
     }
     let active = store.get_active(provider)?;
@@ -906,6 +917,7 @@ fn refuse_account_as_argument(
 }
 
 /// The best-paced usable account for `provider`, or `None` to fall back to the active account.
+/// `asked_with` are the arguments of a start that asks a person itself about a nearly empty account.
 async fn auto_pick(
     store: &AccountStore,
     provider: &str,
@@ -913,6 +925,7 @@ async fn auto_pick(
     place: &crate::here::Place,
     everywhere: bool,
     spread: bool,
+    asked_with: Option<&[String]>,
 ) -> anyhow::Result<Option<aas_core::AccountRecord>> {
     let mut accounts = store.list(Some(provider))?;
     let several = accounts.len() > 1;
@@ -1095,7 +1108,16 @@ async fn auto_pick(
                 _ => None,
             });
             let aside: Vec<_> = aside.collect();
-            if !aside.is_empty() {
+            let asks = match asked_with {
+                Some(rest) => {
+                    place.leaves_out_owners()
+                        && store.said_together().is_none()
+                        && !carry::is_next()
+                        && carry::can_ask_at_start(store, &account, rest)?
+                }
+                None => false,
+            };
+            if !aside.is_empty() && !asks {
                 eprintln!(
                     "aas: {} is nearly out. Others may have more and are not picked, but run by name: {}{}",
                     account.name,

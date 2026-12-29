@@ -60,7 +60,10 @@ pub fn say_apart_once(store: &AccountStore) {
     if groups.is_empty() {
         return;
     }
-    say_apart(&groups);
+    eprintln!(
+        "aas keeps accounts of different email domains apart: by a provider's name (aas exec claude) it picks only among \
+         those of your default one's, if you have one.\n  See which are together:  aas owner\n  Pick among all of them:  aas owner --together"
+    );
     // It is said again next time if this cannot be kept.
     let _ = remember(|asked| asked.apart = true);
 }
