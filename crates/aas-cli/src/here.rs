@@ -615,7 +615,10 @@ fn print_bare(limited: &[String], setup: bool) -> anyhow::Result<()> {
     let possible = there && !cfg!(windows);
     let mut added = crate::shim::is_set_up(&file, &line, &miss);
     if possible && !added && setup {
-        crate::shim::add_line(&file, &line)?;
+        if !crate::shim::add_line(&file, &line)? {
+            crate::shim::warn_not_first(&at);
+            return Ok(());
+        }
         added = true;
     }
     if possible && added {

@@ -198,8 +198,14 @@ pub async fn print_next(store: &AccountStore, ranked: &[Candidate]) -> anyhow::R
         let mut ready = Vec::new();
         for candidate in of.iter().filter(|c| c.eligible) {
             if let Some(account) = store.get(provider, &candidate.name)? {
-                if crate::exec::can_run(store, &account).await {
+                // The table is there already; it is not worth a long wait for the network.
+                let can_run = crate::exec::can_run(store, &account);
+                let limit = std::time::Duration::from_secs(3);
+                if tokio::time::timeout(limit, can_run).await == Ok(true) {
                     ready.push(*candidate);
+                    if !candidate.active {
+                        break;
+                    }
                 }
             }
         }

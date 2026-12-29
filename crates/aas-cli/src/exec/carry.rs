@@ -30,7 +30,8 @@ pub struct Watch {
     since_iso: String,
     /// What the agent was started with.
     forward: Vec<String>,
-    own: Option<String>,
+    /// The ids, or for Codex the file names, of the conversations that the agent itself has open.
+    own: Vec<String>,
 }
 
 /// A conversation that was written to while the agent ran.
@@ -61,20 +62,24 @@ impl Watch {
             since: SystemTime::now(),
             since_iso: now_iso(),
             forward: forward.to_vec(),
-            own: None,
+            own: Vec::new(),
         })
     }
 
     /// Follow which conversation the agent is in, as long as it runs: `/clear` and `/resume` change
-    /// it. Claude Code removes the file when it closes. Never returns.
+    /// it. Claude Code writes down which one it is and removes that when it closes; Codex keeps the
+    /// file of the conversation open. Never returns.
     pub async fn follow(&mut self, pid: Option<u32>) {
-        let Some(pid) = pid.filter(|_| self.provider == "claude") else {
+        let Some(pid) = pid else {
             return std::future::pending().await;
         };
+        if self.provider == "codex" {
+            return self.follow_open(pid).await;
+        }
         let file = self.home.join("sessions").join(format!("{pid}.json"));
         loop {
             if let Some(id) = self.session_of(&file) {
-                self.own = Some(id);
+                self.own = vec![id];
             }
             // Often at first, for a session that ends at once.
             let young = self
@@ -82,6 +87,22 @@ impl Watch {
                 .elapsed()
                 .is_ok_and(|age| age < Duration::from_secs(5));
             tokio::time::sleep(Duration::from_millis(if young { 200 } else { 2000 })).await;
+        }
+    }
+
+    async fn follow_open(&mut self, pid: u32) {
+        loop {
+            let open = tokio::task::spawn_blocking(move || open_rollouts(pid)).await;
+            if let Some(open) = open.ok().filter(|open| !open.is_empty()) {
+                self.own = open;
+            }
+            let age = self.since.elapsed().unwrap_or_default();
+            tokio::time::sleep(Duration::from_millis(match age.as_secs() {
+                0..5 => 500,
+                5..60 if self.own.is_empty() => 1000,
+                _ => 5000,
+            }))
+            .await;
         }
     }
 
@@ -128,7 +149,7 @@ impl Watch {
 
     fn claude_conversations(&self) -> Vec<(Conversation, PathBuf)> {
         let projects = self.home.join("projects");
-        if let Some(own) = &self.own {
+        if let Some(own) = self.own.first() {
             let folders = std::fs::read_dir(projects).into_iter().flatten().flatten();
             let mut files = folders.map(|folder| folder.path().join(format!("{own}.jsonl")));
             let file = files.find(|file| file.is_file());
@@ -193,32 +214,130 @@ impl Watch {
         auth["tokens"]["account_id"].as_str().map(str::to_string)
     }
 
-    /// A conversation of this folder that a person can go on with, not of a subagent. Codex says
-    /// which account began it, but not which process is in it.
+    /// A conversation that a person can go on with, not of a subagent. Which account began it rules
+    /// others out, but proves nothing: several logins can be of one ChatGPT workspace.
     fn codex_conversation(&self, file: &Path, account: Option<&str>) -> Option<Conversation> {
+        let name = file.file_name()?.to_str()?;
+        let open = self.own.iter().any(|own| own == name);
+        if !open && !self.own.is_empty() {
+            return None;
+        }
         let mut first = String::new();
         let file = std::fs::File::open(file).ok()?.take(TAIL);
         std::io::BufReader::new(file).read_line(&mut first).ok()?;
         let line: Value = serde_json::from_str(&first).ok()?;
         let meta = &line["payload"];
-        let here = Path::new(meta["cwd"].as_str()?) == self.folder;
-        if line["type"] != "session_meta" || !here || !meta["source"].is_string() {
+        if line["type"] != "session_meta" || !meta["source"].is_string() {
             return None;
         }
         let id = meta["id"].as_str()?.to_string();
-        let began = meta["timestamp"].as_str().unwrap_or_default();
-        let ours = if began >= self.since_iso.as_str() {
-            match (meta["creator_account_id"].as_str(), account) {
-                // Another account's session beside this one.
-                (Some(creator), Some(account)) if creator != account => return None,
-                (creator, account) => creator.is_some() && account.is_some(),
+        // One that this run was started to open, or that it had open.
+        let ours = open || self.forward.contains(&id);
+        if !ours {
+            let here = Path::new(meta["cwd"].as_str()?) == self.folder;
+            let began = meta["timestamp"].as_str().unwrap_or_default();
+            let creator = meta["creator_account_id"].as_str();
+            let of_another = began >= self.since_iso.as_str()
+                && matches!((creator, account), (Some(creator), Some(account)) if creator != account);
+            if !here || of_another {
+                return None;
             }
-        } else {
-            // An older one is ours if this run was started to open it.
-            self.forward.contains(&id)
-        };
+        }
         Some(Conversation { id, ours })
     }
+}
+
+/// The conversation files that a Codex process has open: this one, or if it is a launcher, what it
+/// started. Not those of an agent that a Codex with a conversation has started in turn.
+fn open_rollouts(pid: u32) -> Vec<String> {
+    let parents = parents();
+    let mut level = vec![pid];
+    for _ in 0..3 {
+        let mut open: Vec<String> = open_files(&level)
+            .iter()
+            .filter_map(|file| Path::new(file).file_name()?.to_str())
+            .filter(|name| name.starts_with("rollout-") && name.ends_with(".jsonl"))
+            .map(str::to_string)
+            .collect();
+        if !open.is_empty() {
+            open.sort();
+            open.dedup();
+            return open;
+        }
+        let children = parents.iter().filter(|(_, parent)| level.contains(parent));
+        level = children.map(|(child, _)| *child).collect();
+        if level.is_empty() {
+            break;
+        }
+    }
+    Vec::new()
+}
+
+/// Every process with its parent.
+#[cfg(target_os = "linux")]
+fn parents() -> Vec<(u32, u32)> {
+    let entries = std::fs::read_dir("/proc").into_iter().flatten().flatten();
+    entries
+        .filter_map(|entry| {
+            let pid = entry.file_name().to_str()?.parse().ok()?;
+            let stat = std::fs::read_to_string(entry.path().join("stat")).ok()?;
+            // `<pid> (<name>) <state> <parent> …`; the name may hold anything.
+            let parent = stat.rsplit_once(')')?.1.split_whitespace().nth(1)?;
+            Some((pid, parent.parse().ok()?))
+        })
+        .collect()
+}
+
+#[cfg(target_os = "linux")]
+fn open_files(pids: &[u32]) -> Vec<String> {
+    let folders = pids.iter().map(|pid| format!("/proc/{pid}/fd"));
+    folders
+        .filter_map(|folder| std::fs::read_dir(folder).ok())
+        .flat_map(|files| files.flatten())
+        .filter_map(|file| std::fs::read_link(file.path()).ok())
+        .map(|file| file.to_string_lossy().into_owned())
+        .collect()
+}
+
+#[cfg(target_os = "macos")]
+fn parents() -> Vec<(u32, u32)> {
+    let said = said_by("/bin/ps", &["-Axo", "pid=,ppid="]);
+    let pairs = said.lines().filter_map(|line| {
+        let mut words = line.split_whitespace().map(|word| word.parse().ok());
+        Some((words.next()??, words.next()??))
+    });
+    pairs.collect()
+}
+
+#[cfg(target_os = "macos")]
+fn open_files(pids: &[u32]) -> Vec<String> {
+    let pids: Vec<String> = pids.iter().map(u32::to_string).collect();
+    let said = said_by("/usr/sbin/lsof", &["-nPw", "-Fn", "-p", &pids.join(",")]);
+    let names = said.lines().filter_map(|line| line.strip_prefix('n'));
+    names.map(str::to_string).collect()
+}
+
+#[cfg(target_os = "macos")]
+fn said_by(program: &str, args: &[&str]) -> String {
+    let output = std::process::Command::new(program)
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .output();
+    output.map_or_else(
+        |_| String::new(),
+        |output| String::from_utf8_lossy(&output.stdout).into_owned(),
+    )
+}
+
+/// Not known elsewhere, so there only a conversation that was named is taken for this run's.
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn parents() -> Vec<(u32, u32)> {
+    Vec::new()
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn open_files(_: &[u32]) -> Vec<String> {
+    Vec::new()
 }
 
 fn tail(file: &Path) -> Option<String> {
@@ -409,14 +528,29 @@ fn again(provider: &str, id: &str, forward: &[String]) -> (Vec<String>, Vec<Stri
 /// Whether a person sits in front of what this starts: not for a run that prints an answer and ends,
 /// nor for another command of the agent, such as `mcp` or `logout`.
 fn opens_a_conversation(agent: &str, args: &[String]) -> bool {
-    let mut own = args.iter().take_while(|word| *word != "--");
-    let ends = |word: &str| match word {
-        "-h" | "--help" | "-V" | "--version" => true,
-        "-v" | "-p" | "--print" => agent == "claude",
-        "resume" | "fork" => false,
-        word => crate::names::agent_commands(agent).contains(&word),
-    };
-    !own.any(|word| ends(word))
+    let known = if agent == "claude" { &CLAUDE } else { &CODEX };
+    let mut words = args.iter().take_while(|word| *word != "--").peekable();
+    let mut first = true;
+    while let Some(word) = words.next() {
+        let word = word.as_str();
+        match word {
+            "-h" | "--help" | "-V" | "--version" => return false,
+            "-v" | "-p" | "--print" if agent == "claude" => return false,
+            _ => {}
+        }
+        // What belongs to an option is not a command, whatever it is called.
+        if known.valued.contains(&word) {
+            words.next();
+        } else if known.several.contains(&word) {
+            while words.next_if(|value| !value.starts_with('-')).is_some() {}
+        } else if !word.starts_with('-') && std::mem::take(&mut first) {
+            let another = crate::names::agent_commands(agent).contains(&word);
+            if another && !matches!(word, "resume" | "fork") {
+                return false;
+            }
+        }
+    }
+    true
 }
 
 /// Whether the account's conversations are the ones that others see as well.
@@ -624,6 +758,35 @@ fn forget_typed() {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_value_is_not_taken_for_a_command() {
+        let opens = |agent: &str, line: &str| {
+            let words: Vec<String> = line.split(' ').map(str::to_string).collect();
+            opens_a_conversation(agent, &words)
+        };
+        for line in [
+            "--profile review",
+            "-C mcp hello",
+            "resume --last",
+            "-p review",
+        ] {
+            assert!(opens("codex", line), "{line}");
+        }
+        for line in [
+            "--agent mcp",
+            "--allowedTools mcp Bash --verbose",
+            "fix mcp",
+        ] {
+            assert!(opens("claude", line), "{line}");
+        }
+        for line in ["-m x logout", "logout", "--version", "review"] {
+            assert!(!opens("codex", line), "{line}");
+        }
+        for line in ["--model opus mcp list", "hello -p", "--version"] {
+            assert!(!opens("claude", line), "{line}");
+        }
+    }
 
     const SINCE: &str = "2026-12-29T10:00:00.000Z";
 

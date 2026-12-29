@@ -458,6 +458,18 @@ fn a_kept_account_that_the_cli_is_signed_in_to_does_not_run_elsewhere() {
     // Nothing was switched to, so no account is active.
     let ran = text(&f.plain("claude", "home/mine"));
     assert!(ran.contains("ran ") && !ran.contains("ran native"), "{ran}");
+    // The CLI has renewed its login since, so the stored one is no longer the same.
+    let renewed = login.to_string().replace("native", "renewed");
+    std::fs::write(native.join(".credentials.json"), renewed).unwrap();
+    let ran = text(&f.plain("claude", "home/mine"));
+    assert!(
+        ran.contains("ran ") && !ran.contains("ran renewed"),
+        "{ran}"
+    );
+    // Signed out, the CLI may ask for a login of its own.
+    std::fs::remove_file(native.join(".credentials.json")).unwrap();
+    let ran = text(&f.plain("claude", "home/mine"));
+    assert!(ran.contains("ran nobody"), "{ran}");
     // Rules that cannot be read stop it, too.
     std::fs::write(f.dir.join("aas/folders.json"), "{").unwrap();
     let stopped = f.plain("claude", "home/client");
@@ -488,9 +500,13 @@ fn a_line_that_something_after_it_overrides_is_not_taken_for_set_up() {
     let after = std::fs::read_to_string(&startup).unwrap();
     assert!(after.starts_with(&text_now), "{after}");
     assert!(after.trim_end().ends_with("shims:$PATH\""), "{after}");
-    // It is the last line now, and still another one comes first.
-    let refused = new_terminal(&["here", "home", "--setup"]);
-    assert!(!refused.status.success(), "{refused:?}");
+    // It is the last line now: this terminal is older, or something else comes after it.
+    let warned = new_terminal(&["here", "home", "--setup"]);
+    assert!(warned.status.success(), "{warned:?}");
+    let said = text(&warned);
+    assert!(said.contains("such as another startup file"), "{said}");
+    assert!(!said.contains("in every new terminal"), "{said}");
+    assert_eq!(std::fs::read_to_string(&startup).unwrap(), after);
 }
 
 #[cfg(target_os = "macos")]

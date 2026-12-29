@@ -354,8 +354,9 @@ pub fn install(
         ui::success("shim directory already precedes the real CLIs on PATH.");
     } else if setup && !cfg!(windows) {
         let (file, line) = path_line();
-        if !is_set_up(&file, &line, &installed_shims(&dir)) {
-            add_line(&file, &line)?;
+        if !is_set_up(&file, &line, &installed_shims(&dir)) && !add_line(&file, &line)? {
+            warn_not_first(&file.display().to_string());
+            return Ok(());
         }
         ui::success(format!(
             "every new terminal starts them through aas ({} puts the shim directory first on PATH)",
@@ -480,20 +481,27 @@ fn on_path() -> bool {
     found
 }
 
-/// Append the line to the startup file, leaving what is there as it is. Not if it is the last one
-/// already and still another directory comes first.
-pub(crate) fn add_line(file: &Path, line: &str) -> anyhow::Result<()> {
+/// Append the line to the startup file, leaving what is there as it is. `false` if it is the last one
+/// already: then this terminal is older than the line, or something else overrides it.
+pub(crate) fn add_line(file: &Path, line: &str) -> anyhow::Result<bool> {
     let text = std::fs::read_to_string(file).unwrap_or_default();
     let last = text.lines().map(str::trim).rfind(|line| !line.is_empty());
-    anyhow::ensure!(
-        last != Some(line),
-        "{} already ends with the line that puts aas first on PATH, but another directory with the \
-         same CLI still comes before it. Find what adds that one after {0} was read, such as another \
-         startup file.",
-        file.display()
-    );
-    append(file, line)
-        .map_err(|error| anyhow::anyhow!("could not add the line to {}: {error}", file.display()))
+    if last == Some(line) {
+        return Ok(false);
+    }
+    append(file, line).map_err(|error| {
+        anyhow::anyhow!("could not add the line to {}: {error}", file.display())
+    })?;
+    Ok(true)
+}
+
+/// Said where the line is there and does not work in this terminal.
+pub(crate) fn warn_not_first(file: &str) {
+    ui::warn(format!(
+        "{file} ends with the line that puts aas first on PATH, but in this terminal another \
+         directory with the same CLI comes before it. Try a new terminal. If it is the same there, \
+         something read after {file}, such as another startup file, adds that directory."
+    ));
 }
 
 fn append(file: &Path, line: &str) -> std::io::Result<()> {

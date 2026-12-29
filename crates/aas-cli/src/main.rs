@@ -1018,10 +1018,20 @@ async fn cmd_active(store: &AccountStore, provider: &str) -> anyhow::Result<()> 
         } else if place.leaves_out_any() {
             // Nothing was switched to yet, so the bare CLI has the login it had: it may be one
             // that another folder keeps.
-            for account in accounts {
-                if place.leaves_out(&account.name).is_some()
-                    && exec::is_current_system_profile(&key, &account.name).await
-                {
+            let (kept, free): (Vec<_>, Vec<_>) = accounts
+                .into_iter()
+                .partition(|account| place.leaves_out(&account.name).is_some());
+            let mut is_free = false;
+            for account in &free {
+                is_free |= exec::is_current_system_profile(&key, &account.name).await;
+            }
+            for account in kept {
+                let may_be = if is_free {
+                    exec::is_current_system_profile(&key, &account.name).await
+                } else {
+                    exec::may_be_signed_in_as(store, &key, &account.name).await
+                };
+                if may_be {
                     active = Some(account.name);
                     break;
                 }
@@ -1814,7 +1824,9 @@ fn cmd_remove(store: &AccountStore, args: &[String], yes: bool) -> anyhow::Resul
         _ => anyhow::bail!("Usage: aas remove [provider] <name>"),
     };
     // Asked before the lock is taken: every start and renewal of the provider waits for that.
-    if !yes && store.get(&prov, &name)?.is_some() {
+    let login = || secure_store::get_secret(&prov, &name);
+    let asked = (!yes && store.get(&prov, &name)?.is_some()).then(login);
+    if asked.is_some() {
         confirm_removal(store, &prov, &name)?;
     }
     let provider_key = normalize_provider_key(&prov);
@@ -1841,6 +1853,11 @@ fn cmd_remove(store: &AccountStore, args: &[String], yes: bool) -> anyhow::Resul
         );
         return Ok(());
     };
+    // Stored or signed in to again since the question.
+    anyhow::ensure!(
+        yes || asked == Some(login()),
+        "Nothing was removed: the login of {prov}/{name} has changed in the meantime. Run it again."
+    );
     let home = aas_core::naming::profile_home(&prov, &name);
     if cfg!(windows) && home.is_dir() {
         // A session that was killed may have left a change to a shared file only here.

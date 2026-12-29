@@ -62,6 +62,8 @@ now=$(date -u +%Y-%m-%dT%H:%M:%S.999Z)
 { echo '{"type":"session_meta","payload":{"id":"abc","cwd":"'$(pwd)'","source":"cli","timestamp":"'${BEGAN:-$now}'","creator_account_id":"'${CREATOR:-a-work.codex}'"}}'
   echo '{"type":"event_msg","timestamp":"'$now'","payload":{"type":"task_complete","error":{"message":"Used up","codex_error_info":"usage_limit_exceeded"}}}'
 } > "$day/rollout-1.jsonl"
+# The file stays open as long as the conversation does.
+[ -n "$IDLE" ] || { exec 3>> "$day/rollout-1.jsonl"; sleep 1.2; }
 { echo '{"type":"session_meta","payload":{"id":"sub","cwd":"'$(pwd)'","source":{"subagent":"review"},"timestamp":"'$now'","creator_account_id":"a-work.codex"}}'
   echo '{"type":"event_msg","timestamp":"'$now'","payload":{"type":"task_complete","error":{"message":"Used up","codex_error_info":"usage_limit_exceeded"}}}'
 } > "$day/rollout-2.jsonl"
@@ -345,28 +347,38 @@ fn nothing_is_offered_for_a_conversation_that_is_kept_or_not_certain() {
         "{said}"
     );
 
-    let codex = |creator: &str, began: &str, args: &[&str]| {
+    // Codex has the file of its conversation open. An idle one beside another session has not.
+    let codex = |creator: &str, began: &str, idle: &str, args: &[&str]| {
         let mut command = f.command("project", &["exec", "work.codex"]);
-        command
-            .args(args)
-            .env("CREATOR", creator)
-            .env("BEGAN", began);
+        command.args(args).env("CREATOR", creator);
+        command.env("BEGAN", began).env("IDLE", idle);
         let output = command.output().unwrap();
         String::from_utf8([output.stdout, output.stderr].concat()).unwrap()
     };
-    let said = codex("a-home.codex", "", &[]);
+    let (own, old) = ("a-work.codex", "2026-01-01T00:00:00.000Z");
+    let goes_on = "aas exec home.codex -- resume abc";
+    let said = codex(own, "", "", &[]);
+    assert!(said.contains(goes_on), "{said}");
+    // Two logins of one workspace have the same account id.
+    let said = codex(own, "", "1", &[]);
     assert!(
-        !said.contains("aas exec home.codex") && !said.contains("cannot tell"),
+        said.contains("cannot tell whether it was this one") && !said.contains(goes_on),
         "{said}"
     );
-    let old = "2026-01-01T00:00:00.000Z";
-    let said = codex("a-home.codex", old, &[]);
+    let said = codex("a-home.codex", "", "1", &[]);
+    assert!(
+        !said.contains("home.codex --") && !said.contains("cannot tell"),
+        "{said}"
+    );
+    let said = codex("a-home.codex", old, "1", &[]);
     assert!(
         said.contains("cannot tell whether it was this one"),
         "{said}"
     );
-    let said = codex("a-home.codex", old, &["resume", "abc"]);
-    assert!(said.contains("aas exec home.codex -- resume abc"), "{said}");
+    for (idle, args) in [("", &["resume", "--last"][..]), ("1", &["resume", "abc"])] {
+        let said = codex("a-home.codex", old, idle, args);
+        assert!(said.contains(goes_on), "{said}");
+    }
 }
 
 #[test]
