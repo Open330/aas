@@ -581,6 +581,7 @@ async fn resolve_exec_target(
             return Ok((picked.unwrap_or(account), rest.to_vec()));
         }
         place.check(&account.provider, &account.name)?;
+        say_nearly_out(store, &account)?;
         return Ok((account, rest.to_vec()));
     }
     let Some(provider) = normalize_provider(name) else {
@@ -632,6 +633,32 @@ async fn resolve_exec_target(
         eprintln!("aas: → {provider}/{}  the active one{hidden}", account.name);
     }
     Ok((account, rest))
+}
+
+/// An account that nobody ranked may be nearly out. Said only from a reading that is there already:
+/// a start does not wait for one. What was used an hour ago is still used until the window resets.
+fn say_nearly_out(store: &AccountStore, account: &aas_core::AccountRecord) -> anyhow::Result<()> {
+    const HOUR_MS: i64 = 3_600_000;
+    let provider = &account.provider;
+    let now = crate::candidates::now_ms();
+    let entry = aas_core::usage_cache::get(&format!("{provider}/{}", account.name))
+        .filter(|entry| entry.is_fresh(now, HOUR_MS));
+    let Some((label, left)) = entry.and_then(|entry| {
+        let left = |m: &aas_core::usage::Meter| aas_core::pick::effective_remaining(m, now);
+        let meters = entry.usage.meters.iter();
+        let measured = meters.filter(|meter| meter.used_pct.is_finite());
+        let least = measured.min_by(|a, b| left(a).total_cmp(&left(b)))?;
+        Some((least.label.clone(), left(least)))
+    }) else {
+        return Ok(());
+    };
+    if left <= 10.0 && store.list(Some(provider))?.len() > 1 {
+        eprintln!(
+            "aas: {provider}/{} is nearly out: {label} {left:.0}% left. To let aas pick another: aas exec {provider}",
+            account.name
+        );
+    }
+    Ok(())
 }
 
 /// What `aas here` says about the current folder; nothing with `--anyway`.

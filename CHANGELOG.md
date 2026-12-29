@@ -28,6 +28,8 @@ All notable user-facing changes are recorded here. The format follows
 - `aas usage` ends with the account `aas exec <provider>` would start next and why, and says when the active
   one is nearly out, with the command that goes on with the last conversation on the next one. It shows what is left of each window beside what is used. The line of an automatic pick
   shows all windows of the account, not only the tightest.
+- `aas exec <account>`, and plain `claude` or `codex` through aas's wrappers, say so if the account was nearly out
+  at the last reading of its usage.
 - `aas switch` says so if the terminal stays on another account because of `aas export`.
 - `aas candidates` takes the provider without `--provider` too, and `usage`, `list`, `login` and `--fallback`
   suggest a command for a mistyped name or a wrong order, as the other commands do.

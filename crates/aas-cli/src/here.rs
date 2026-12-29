@@ -356,7 +356,19 @@ pub fn in_use(
     provider: &str,
     active: Option<&str>,
 ) -> anyhow::Result<Option<String>> {
+    // A rule that the bare CLI does not keep to is no answer to what it runs with.
+    let bare = bare_bins([provider]);
+    let missed = bare.iter().find(|bin| !crate::shim::follows(bin));
     let rule = Place::now(store, provider)?.instead_of(active);
+    let rule = rule.map(|rule| match missed {
+        Some(bin) => format!(
+            "{rule} by `aas exec`, but plain `{bin}` {}",
+            active.map_or("keeps its own login".to_string(), |active| format!(
+                "is on {active}"
+            ))
+        ),
+        None => rule,
+    });
     let shell = shell_account(store, provider)?
         .filter(|name| Some(name.as_str()) != active || rule.is_some())
         .map(|name| format!("this terminal is on {name}"));
@@ -609,9 +621,11 @@ fn print_bare(limited: &[String], setup: bool) -> anyhow::Result<()> {
             verb(&miss, "keeps", "keep")
         ));
         ui::warn(format!(
-            "this terminal does not yet: plain {} still {} the account it had. Open a new one, or run:\n    {line}",
-            quoted(&miss, ""),
-            verb(&miss, "uses", "use")
+            "not in this terminal yet, which started before. {}",
+            match std::env::var("SHELL").ok().filter(|_| at_startup(&file)) {
+                Some(shell) => format!("Start it afresh:  exec {}", shell_arg(&shell)),
+                None => format!("Open a new one, or run:  {line}"),
+            }
         ));
         return Ok(());
     }
@@ -628,6 +642,11 @@ fn print_bare(limited: &[String], setup: bool) -> anyhow::Result<()> {
         ));
     }
     Ok(())
+}
+
+/// Whether an interactive shell that is not a login shell reads the file as well.
+fn at_startup(file: &Path) -> bool {
+    file.file_name().is_some_and(|name| name != ".bash_profile")
 }
 
 /// Ask before a startup file is changed.

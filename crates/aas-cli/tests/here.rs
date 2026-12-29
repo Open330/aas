@@ -324,6 +324,7 @@ fn it_is_said_which_account_runs() {
     // The active account is not what runs in the folder, nor one that is kept for another.
     let said = f.ok("home/client", &["status"]);
     assert!(said.contains("only client"), "{said}");
+    assert!(said.contains("plain `claude` is on home"), "{said}");
     assert!(said.contains("no account: "), "{said}");
     assert!(!f.ok("home/mine", &["status"]).contains("Here"));
     f.ok("home", &["switch", "client"]);
@@ -408,5 +409,19 @@ fn what_would_be_lost_or_misunderstood_stops_first() {
             why.contains("Which account?") && why.contains("home.codex"),
             "{why}"
         );
+    }
+    // Known from the last reading; one of a window that has ended since says nothing.
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+    let cache = f.dir.join("aas/usage-cache.json");
+    for (reset, says) in [(now + 3_600_000, true), (now - 1_000, false)] {
+        let entry = json!({"fetchedAtMs":now - 60_000,"usage":{"headline":"","meters":[
+            {"label":"5h","used_pct":96.0,"reset_ms":reset}],"notes":[]}});
+        let file = json!({"version":1,"entries":{"claude/home":entry}});
+        std::fs::write(&cache, file.to_string()).unwrap();
+        let said = f.ok("home", &["exec", "home"]);
+        assert_eq!(said.contains("nearly out: 5h 4% left"), says, "{said}");
     }
 }
