@@ -227,10 +227,7 @@ pub fn print_next(store: &AccountStore, ranked: &[Candidate]) -> anyhow::Result<
         };
         let shared = |name: &str| -> anyhow::Result<bool> {
             let account = store.get(provider, name)?;
-            Ok(account.is_some_and(|account| {
-                let share = account.share.as_ref();
-                share.is_none_or(|parts| parts.iter().any(|part| part == "sessions"))
-            }))
+            Ok(account.is_some_and(|account| crate::exec::carry::shares_conversations(&account)))
         };
         let last = match provider {
             "claude" => Some("--continue"),

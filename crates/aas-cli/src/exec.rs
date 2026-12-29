@@ -17,6 +17,7 @@ use aas_proxy::{
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+pub(crate) mod carry;
 mod codex_daemon;
 
 /// Lets the proxy renew a credential the upstream rejected with 401 mid-session. `accounts` are in
@@ -575,7 +576,7 @@ async fn resolve_exec_target(
     if let Some(account) = store.get_by_name(name)? {
         let place = place_of(store, &account.provider, anyway)?;
         // The shim names the active account, which nobody chose for this folder.
-        let bare = std::env::var_os(SHIM_GUARD_ENV).is_some();
+        let bare = std::env::var_os(SHIM_GUARD_ENV).is_some() && !carry::is_next();
         if bare && (place.is_limited() || place.leaves_out(&account.name).is_some()) {
             let picked = pick_in_place(store, &account.provider, &[], &place, anyway).await?;
             return Ok((picked.unwrap_or(account), rest.to_vec()));
@@ -1208,9 +1209,23 @@ pub async fn cmd_exec(store: &AccountStore, name: &str, rest: &[String]) -> anyh
     cmd.env_clear().envs(&env).args(&forward);
     aas_providers::stop_if_asked().await;
     crate::warn_of_unreached_items();
+    let mut watch = None;
+    if !use_proxy {
+        let home = env.get(spec.home_env).map(PathBuf::from);
+        let home = home.or_else(|| platform::system_home_for(&profile_provider));
+        watch = home.and_then(|home| carry::Watch::start(&profile_provider, home));
+    }
     let code = match cmd.spawn() {
         Ok(mut child) => {
+            let pid = child.id();
+            let follow = async {
+                match &mut watch {
+                    Some(watch) => watch.follow(pid).await,
+                    None => std::future::pending().await,
+                }
+            };
             tokio::select! {
+                () = follow => unreachable!("it is followed until the agent closes"),
                 status = child.wait() => status.map(exit_status_code).unwrap_or(1),
                 _ = tokio::signal::ctrl_c() => {
                     match tokio::time::timeout(std::time::Duration::from_secs(3), child.wait()).await {
@@ -1243,6 +1258,16 @@ pub async fn cmd_exec(store: &AccountStore, name: &str, rest: &[String]) -> anyh
         keep_context |= share::has_unshared_changes(&agent_provider, home);
     }
     cleanup(proxy_handle, &cross_home, keep_context).await;
+    if let Some(watch) = &watch {
+        let mut options = Vec::new();
+        options.extend(exec_args.bypass.then_some("--bypass"));
+        options.extend(exec_args.debug.then_some("--debug"));
+        match carry::offer(watch, store, &acct, &options, &exec_args.forward_args).await {
+            Ok(Some((name, rest))) => return Box::pin(cmd_exec(store, &name, &rest)).await,
+            Ok(None) => {}
+            Err(error) => eprintln!("aas: could not look for another account: {error}"),
+        }
+    }
     // The agent had the terminal, so what the session renewed is reported only now; `main` does it
     // for the other case.
     if code != 0 {

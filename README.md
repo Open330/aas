@@ -20,6 +20,8 @@ brew install open330/tap/aas
   leaves your default login as it was.
 - **Instant switching:** each account's credential lives in its own `0600` file / OS keychain
   entry, and `aas switch` makes it the active login.
+- **Go on when an account runs out:** if a Claude Code or Codex session ends at its usage limit, aas offers
+  to open the same conversation on the next account that has quota.
 - **Each project on its own accounts:** `aas here client` in a project folder, and everything started
   there runs on the client's account, never on yours, while your other work never uses the client's.
 - **Usage at a glance:** `aas usage` fetches every account's quota in parallel through a shared
@@ -186,6 +188,28 @@ ssh -t desktop 'aas import ~/aas-vault.age'
 (`aas load codex`), rather than activating a stored one. It refuses to replace an account that
 belongs to a different email; run `aas email <name> <address>` first to hand the name over. For
 Claude and Grok it also refuses when it cannot tell whose credential it is loading.
+
+## When an account runs out
+
+If a Claude Code or Codex conversation ends at the account's usage limit, close the agent. aas then says which
+account comes next and asks whether to go on:
+
+```
+aas: claude/work: You've hit your session limit · resets 3pm
+     Next: claude/home  7d 58% left · resets 3d 23h · 5h 82% left · pace 1.02×
+     Go on with this conversation on home instead of work? It is then sent with that login. [y/N]
+```
+
+- `y` opens the same conversation there, with the model and permission options it was started with. Your default
+  login stays as it was. Otherwise aas prints the command for later: `aas exec home -- --resume <id>`.
+- In a folder kept to its accounts (below) only those are offered, and Enter alone means yes.
+- Without a terminal, or for `claude -p` and `codex exec`, nothing is asked: only the command is printed.
+- It works for what `aas exec` starts, and for plain `claude` and `codex` with aas's wrappers (`aas shim install`).
+  An account that keeps its conversations to itself (`aas sharing`) is neither left nor offered this way.
+- aas finds this out from the conversation file the agent keeps on this computer. If two sessions of one folder
+  cannot be told apart, it offers nothing.
+
+To go on in the middle of an answer, without closing the agent, start with `--fallback` (see below).
 
 ## Accounts of a folder
 

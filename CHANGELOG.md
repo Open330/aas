@@ -12,6 +12,9 @@ All notable user-facing changes are recorded here. The format follows
   `codex` do the same after `aas here --setup`, which adds one line to the shell's startup file. Until then no
   rule is made without a yes, `--setup`, or `--exec-only` for `aas exec` alone. An account given to a folder is
   not picked elsewhere, unless named with `--shared`. `aas here` shows the rule, `--list` every folder, `--clear` removes it.
+- When a Claude Code or Codex conversation started through aas ends at the usage limit, aas offers to open the
+  same conversation on the next account with quota, or without a terminal prints the command. Only accounts
+  that may run in the folder and share their conversations are offered.
 - `aas candidates` has the reasons `not_for_this_folder` and `kept_for_another_folder`, and `aas list` shows
   the folder an account is kept for.
 

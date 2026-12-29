@@ -1,0 +1,306 @@
+//! A conversation that a usage limit ended goes on with the next account. Every CLI, login and
+//! answer about usage is made up.
+#![cfg(all(unix, debug_assertions))]
+
+#[path = "../../../tests/test_program.rs"]
+mod test_program;
+
+use serde_json::json;
+use std::io::{Read, Write};
+use std::os::fd::{FromRawFd, OwnedFd};
+use std::os::unix::fs::PermissionsExt;
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+
+/// Writes its conversation where Claude Code does. The login `work` is out of quota, `tight` as
+/// well; others answer. `--resume` finds only what this home has.
+const CLAUDE: &str = r#"
+home="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
+login=$(sed -n 's/.*"accessToken":"\([^"]*\)".*/\1/p' "$home/.credentials.json")
+echo "ran $login with: $*"
+folder="$home/projects/$(pwd | sed 's/[^a-zA-Z0-9]/-/g')"
+mkdir -p "$folder"
+id=11111111-1111-4111-8111-111111111111
+case "$*" in *--resume*) [ -f "$folder/$id.jsonl" ] && echo "found it" || echo "no such conversation";; esac
+now=$(date -u +%Y-%m-%dT%H:%M:%S.999Z)
+case "$login" in
+work|tight) echo '{"type":"assistant","isApiErrorMessage":true,"error":"rate_limit","apiErrorStatus":429,"timestamp":"'$now'","message":{"content":[{"type":"text","text":"You have hit your session limit"}]}}' >> "$folder/$id.jsonl"; exit 3;;
+*) echo '{"type":"assistant","timestamp":"'$now'","message":{"content":[{"type":"text","text":"done"}]}}' >> "$folder/$id.jsonl";;
+esac
+"#;
+
+const CODEX: &str = r#"
+login=$(sed -n 's/.*"refresh_token":"\([^"]*\)".*/\1/p' "$CODEX_HOME/auth.json")
+echo "ran $login with: $*"
+day="$CODEX_HOME/sessions/2026/12/29"
+mkdir -p "$day"
+now=$(date -u +%Y-%m-%dT%H:%M:%S.999Z)
+[ "$login" = work.codex ] || exit 0
+{ echo '{"type":"session_meta","payload":{"id":"abc","cwd":"'$(pwd)'","source":"cli"}}'
+  echo '{"type":"event_msg","timestamp":"'$now'","payload":{"type":"task_complete","error":{"message":"Used up","codex_error_info":"usage_limit_exceeded"}}}'
+} > "$day/rollout-1.jsonl"
+{ echo '{"type":"session_meta","payload":{"id":"sub","cwd":"'$(pwd)'","source":{"subagent":"review"}}}'
+} > "$day/rollout-2.jsonl"
+"#;
+
+struct Fixture {
+    dir: PathBuf,
+    server: String,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let dir = std::env::temp_dir().join(format!("aas-carry-{}", uuid::Uuid::new_v4()));
+        for part in ["bin", "home/project", "home/client"] {
+            std::fs::create_dir_all(dir.join(part)).unwrap();
+        }
+        let f = Self {
+            dir: dir.canonicalize().unwrap(),
+            server: usage_server(),
+        };
+        f.program("security", "exit 44");
+        f.program("claude", CLAUDE);
+        f.program("codex", CODEX);
+        let jwt = "e30.eyJleHAiOjQwMDAwMDAwMDB9.sig";
+        let account = |provider: &str, name: &str| {
+            let credential = if provider == "claude" {
+                json!({"claudeAiOauth":{"accessToken":name,"refreshToken":format!("r-{name}"),
+                    "expiresAt":4_000_000_000_000i64}})
+            } else {
+                json!({"tokens":{"access_token":jwt,"id_token":jwt,"refresh_token":name}})
+            };
+            json!({"provider":provider,"name":name,"addedAt":"2026-01-01",
+                "profileType":"isolated","credential":credential.to_string()})
+        };
+        let bundle = json!({"version":1,"accounts":[
+            account("claude", "work"),
+            account("claude", "tight"),
+            account("claude", "home"),
+            account("codex", "work.codex"),
+            account("codex", "home.codex"),
+        ]});
+        std::fs::write(f.dir.join("bundle.json"), bundle.to_string()).unwrap();
+        f.run(
+            "project",
+            &["import", f.dir.join("bundle.json").to_str().unwrap()],
+        );
+        f
+    }
+
+    fn program(&self, name: &str, body: &str) {
+        let path = self.dir.join("bin").join(name);
+        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        crate::test_program::settle(&path);
+    }
+
+    fn command(&self, folder: &str, args: &[&str]) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_aas"));
+        command
+            .args(args)
+            .current_dir(self.dir.join("home").join(folder))
+            .env_clear()
+            .env(
+                "PATH",
+                format!("{}:/usr/bin:/bin", self.dir.join("bin").display()),
+            )
+            .env("HOME", self.dir.join("home"))
+            .env("SHELL", "/bin/zsh")
+            .env("NO_COLOR", "1")
+            .env("AAS_CONFIG_DIR", self.dir.join("aas"))
+            .env("AAS_NO_KEYCHAIN", "1")
+            .env("AAS_TEST_USAGE_BASE", &self.server)
+            .env("HTTPS_PROXY", "http://127.0.0.1:9")
+            .env("NO_PROXY", "127.0.0.1")
+            .stdin(Stdio::null());
+        command
+    }
+
+    fn run(&self, folder: &str, args: &[&str]) -> (Option<i32>, String) {
+        let output = self.command(folder, args).output().unwrap();
+        let said = [output.stdout, output.stderr].concat();
+        (
+            output.status.code(),
+            String::from_utf8_lossy(&said).into_owned(),
+        )
+    }
+
+    /// In a terminal, with one answer for each question.
+    fn answered(&self, mut command: Command, answers: &[&str]) -> (Option<i32>, String) {
+        let (mut ours, mut theirs) = (0, 0);
+        let none = std::ptr::null_mut();
+        // SAFETY: both numbers are written by the call and owned by this function from here on.
+        let (ours, theirs) = unsafe {
+            assert_eq!(
+                libc::openpty(&mut ours, &mut theirs, none, none.cast(), none.cast()),
+                0
+            );
+            (OwnedFd::from_raw_fd(ours), OwnedFd::from_raw_fd(theirs))
+        };
+        command
+            .stdin(theirs.try_clone().unwrap())
+            .stdout(theirs.try_clone().unwrap())
+            .stderr(theirs);
+        let mut child = command.spawn().unwrap();
+        // Holds the other end open, which would hide that the program closed.
+        drop(command);
+        let mut terminal = std::fs::File::from(ours);
+        let (mut said, mut asked, mut part) = (String::new(), 0, [0; 4096]);
+        // Linux reports an error when the last program has closed the terminal.
+        while let Ok(count @ 1..) = terminal.read(&mut part) {
+            said.push_str(&String::from_utf8_lossy(&part[..count]));
+            if said.matches("/N] ").count() + said.matches("/n] ").count() > asked {
+                let answer = answers.get(asked).expect(&said);
+                terminal.write_all(answer.as_bytes()).unwrap();
+                asked += 1;
+            }
+        }
+        let code = child.wait().unwrap().code();
+        assert_eq!(asked, answers.len(), "{said}");
+        (code, said)
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// By these readings `work` has the most left, then `tight`: both are behind what really happens.
+fn usage_server() -> String {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut stream = stream;
+            let mut request = Vec::new();
+            let mut part = [0; 2048];
+            while !request.windows(4).any(|end| end == b"\r\n\r\n") {
+                match stream.read(&mut part) {
+                    Ok(count @ 1..) => request.extend(&part[..count]),
+                    _ => break,
+                }
+            }
+            let request = String::from_utf8_lossy(&request).to_lowercase();
+            let used = match () {
+                () if request.contains("bearer work") => 2,
+                () if request.contains("bearer tight") => 5,
+                () => 30,
+            };
+            let body = if request.contains("bearer e30.") {
+                json!({"plan_type":"pro","rate_limit":{"allowed":true,"limit_reached":false,
+                    "primary_window":{"used_percent":used,"limit_window_seconds":18000,
+                    "reset_after_seconds":9000,"reset_at":4_000_000_000i64}}})
+            } else {
+                json!({"five_hour":{"utilization":used,"resets_at":"2096-01-01T00:00:00Z"},
+                    "seven_day":{"utilization":used,"resets_at":"2096-01-01T00:00:00Z"}})
+            }
+            .to_string();
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+    base
+}
+
+const ID: &str = "11111111-1111-4111-8111-111111111111";
+
+#[test]
+fn without_a_terminal_the_command_is_printed_and_works() {
+    let f = Fixture::new();
+    let (code, said) = f.run("project", &["exec", "work", "--model", "opus", "fix it"]);
+    assert_eq!(code, Some(3), "{said}");
+    assert!(
+        said.contains("claude/work: You have hit your session limit"),
+        "{said}"
+    );
+    let command = format!("aas exec tight -- --resume {ID} --model opus");
+    assert!(said.contains(&command), "{said}");
+    assert_eq!(said.matches("ran ").count(), 1, "{said}");
+    let words: Vec<&str> = command.split(' ').skip(1).collect();
+    let (_, said) = f.run("project", &words);
+    assert!(said.contains("found it"), "{said}");
+    // One that did not end at a limit says nothing.
+    let (code, said) = f.run("project", &["exec", "home"]);
+    assert_eq!(code, Some(0), "{said}");
+    assert!(!said.contains("To go on"), "{said}");
+
+    let (_, said) = f.run("project", &["exec", "work.codex", "--yolo"]);
+    assert!(
+        said.contains("aas exec home.codex -- resume abc --yolo"),
+        "{said}"
+    );
+}
+
+#[test]
+fn a_yes_goes_on_and_an_account_that_ran_out_is_not_offered_again() {
+    let f = Fixture::new();
+    let start = f.command("project", &["exec", "work", "-b"]);
+    let (code, said) = f.answered(start, &["y\n", "y\n"]);
+    assert_eq!(code, Some(0), "{said}");
+    assert!(said.contains("on tight instead of work?"), "{said}");
+    assert!(said.contains("on home instead of tight?"), "{said}");
+    let with = format!("with: --dangerously-skip-permissions --resume {ID}");
+    for login in ["tight", "home"] {
+        assert!(said.contains(&format!("ran {login} {with}")), "{said}");
+    }
+    assert_eq!(said.matches("found it").count(), 2, "{said}");
+    // Enter alone does not send the conversation to another account.
+    let start = f.command("project", &["exec", "work"]);
+    let (code, said) = f.answered(start, &["\n"]);
+    assert_eq!(code, Some(3), "{said}");
+    assert_eq!(said.matches("ran ").count(), 1, "{said}");
+    assert!(
+        said.contains("Later:  aas exec tight -- --resume"),
+        "{said}"
+    );
+}
+
+#[test]
+fn a_folder_goes_on_only_with_its_accounts() {
+    let f = Fixture::new();
+    f.run("client", &["here", "work", "home", "--exec-only"]);
+    let start = f.command("client", &["exec", "work"]);
+    let (_, said) = f.answered(start, &["\n"]);
+    assert!(
+        said.contains("Go on with this conversation on home? [Y/n]"),
+        "{said}"
+    );
+    assert!(said.contains("ran home"), "{said}");
+    // The wrapper of plain `claude` marks its start; the account chosen here still runs.
+    let mut start = f.command("client", &["exec", "work"]);
+    start.env("AAS_SHIM", "1");
+    let (_, said) = f.answered(start, &["\n"]);
+    let last = said.rfind("ran home").expect(&said);
+    assert!(last > said.find("[Y/n]").unwrap(), "{said}");
+
+    f.run("client", &["here", "work", "--exec-only"]);
+    let (_, said) = f.run("client", &["exec", "work"]);
+    assert!(said.contains("No other claude account for"), "{said}");
+    assert!(!said.contains("--resume"), "{said}");
+}
+
+#[test]
+fn nothing_is_offered_for_a_conversation_that_is_kept_or_not_certain() {
+    let f = Fixture::new();
+    f.run("project", &["sharing", "work", "--isolated"]);
+    let (_, said) = f.run("project", &["exec", "work"]);
+    assert!(said.contains("Its conversations are its own"), "{said}");
+    assert!(!said.contains("--resume"), "{said}");
+
+    let f = Fixture::new();
+    // Another session in the same folder ended meanwhile.
+    f.program(
+        "claude",
+        &CLAUDE.replace(
+            "exit 3;;",
+            "cp \"$folder/$id.jsonl\" \"$folder/2.jsonl\"; exit 3;;",
+        ),
+    );
+    let (_, said) = f.run("project", &["exec", "work"]);
+    assert!(!said.contains("--resume"), "{said}");
+}

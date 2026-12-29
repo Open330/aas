@@ -1,0 +1,490 @@
+//! When an account runs out, its conversation can go on with another one. Once the agent has
+//! closed, aas looks at whether the conversation ended at a usage limit and offers to open it with
+//! the next account, or without a terminal prints the command that does.
+
+use aas_core::naming::shell_arg;
+use aas_core::{model::now_iso, store::AccountStore, AccountRecord};
+use serde_json::Value;
+use std::io::{BufRead, IsTerminal, Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::{Duration, SystemTime};
+
+/// Accounts that ran out since this aas was started. A cached reading may still give them quota.
+static SPENT: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Whether an agent already ran, so that the account of this start was chosen by the person.
+pub fn is_next() -> bool {
+    SPENT.lock().is_ok_and(|spent| !spent.is_empty())
+}
+
+/// How much of the end of a conversation is read.
+const TAIL: u64 = 4 * 1024 * 1024;
+
+/// One run of an agent, from before it starts.
+pub struct Watch {
+    provider: String,
+    home: PathBuf,
+    folder: PathBuf,
+    since: SystemTime,
+    since_iso: String,
+    own: Option<String>,
+}
+
+/// A conversation that ended at a usage limit.
+struct Stopped {
+    id: String,
+    /// What the agent said.
+    why: String,
+}
+
+impl Watch {
+    /// `None` for an agent whose conversations aas cannot read.
+    pub fn start(provider: &str, home: PathBuf) -> Option<Self> {
+        if !matches!(provider, "claude" | "codex") {
+            return None;
+        }
+        Some(Self {
+            provider: provider.to_string(),
+            home,
+            folder: std::env::current_dir().ok()?,
+            since: SystemTime::now(),
+            since_iso: now_iso(),
+            own: None,
+        })
+    }
+
+    /// Follow which conversation the agent is in, as long as it runs: `/clear` and `/resume` change
+    /// it. Claude Code removes the file when it closes. Never returns.
+    pub async fn follow(&mut self, pid: Option<u32>) {
+        let Some(pid) = pid.filter(|_| self.provider == "claude") else {
+            return std::future::pending().await;
+        };
+        let file = self.home.join("sessions").join(format!("{pid}.json"));
+        loop {
+            if let Some(id) = self.session_of(&file) {
+                self.own = Some(id);
+            }
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        }
+    }
+
+    fn session_of(&self, file: &Path) -> Option<String> {
+        let entry: Value = serde_json::from_slice(&std::fs::read(file).ok()?).ok()?;
+        // Not one that an earlier process of the same number left behind.
+        let since = self.since.duration_since(SystemTime::UNIX_EPOCH).ok()?;
+        let started = entry["startedAt"].as_u64()?;
+        (u128::from(started) + 1000 >= since.as_millis())
+            .then(|| entry["sessionId"].as_str().map(str::to_string))?
+    }
+
+    /// The conversation of this run, if a usage limit ended it. Another one in the same folder at
+    /// the same time is not taken for it: if it is not certain which one is meant, there is none.
+    fn stopped(&self) -> Option<Stopped> {
+        let mut changed = match self.provider.as_str() {
+            "claude" => self.claude_conversations(),
+            _ => self.codex_conversations(),
+        };
+        if let Some(own) = &self.own {
+            changed.retain(|(id, _)| id == own);
+        }
+        let [(id, file)] = changed.as_slice() else {
+            return None;
+        };
+        let why = limit_at_the_end(&self.provider, &tail(file)?, &self.since_iso)?;
+        Some(Stopped {
+            id: id.clone(),
+            why,
+        })
+    }
+
+    fn changed_since(&self, file: &Path) -> bool {
+        let changed = file.metadata().and_then(|meta| meta.modified());
+        // Some file systems keep whole seconds.
+        changed.is_ok_and(|at| at + Duration::from_secs(1) >= self.since)
+    }
+
+    fn claude_conversations(&self) -> Vec<(String, PathBuf)> {
+        let folder = self.folder.to_string_lossy();
+        let name: String = folder
+            .encode_utf16()
+            .map(|unit| match u8::try_from(unit) {
+                Ok(byte) if byte.is_ascii_alphanumeric() => byte as char,
+                _ => '-',
+            })
+            .collect();
+        let files = std::fs::read_dir(self.home.join("projects").join(name));
+        files
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|file| file.extension().is_some_and(|ext| ext == "jsonl"))
+            .filter(|file| self.changed_since(file))
+            .filter_map(|file| Some((file.file_stem()?.to_str()?.to_string(), file)))
+            .collect()
+    }
+
+    fn codex_conversations(&self) -> Vec<(String, PathBuf)> {
+        // sessions/<year>/<month>/<day>/rollout-*.jsonl; a resumed one stays where it was.
+        let mut folders = vec![(self.home.join("sessions"), 0)];
+        let mut found = Vec::new();
+        while let Some((folder, depth)) = folders.pop() {
+            for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+                let path = entry.path();
+                if depth < 3 {
+                    if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                        folders.push((path, depth + 1));
+                    }
+                } else if path.extension().is_some_and(|ext| ext == "jsonl")
+                    && self.changed_since(&path)
+                {
+                    if let Some(id) = self.codex_id(&path) {
+                        found.push((id, path));
+                    }
+                }
+            }
+        }
+        found
+    }
+
+    /// The id of a conversation of this folder that a person can go on with, not of a subagent.
+    fn codex_id(&self, file: &Path) -> Option<String> {
+        let mut first = String::new();
+        let file = std::fs::File::open(file).ok()?.take(TAIL);
+        std::io::BufReader::new(file).read_line(&mut first).ok()?;
+        let line: Value = serde_json::from_str(&first).ok()?;
+        let meta = &line["payload"];
+        let here = Path::new(meta["cwd"].as_str()?) == self.folder;
+        (line["type"] == "session_meta" && here && meta["source"].is_string())
+            .then(|| meta["id"].as_str().map(str::to_string))?
+    }
+}
+
+fn tail(file: &Path) -> Option<String> {
+    let mut file = std::fs::File::open(file).ok()?;
+    let length = file.metadata().ok()?.len();
+    file.seek(SeekFrom::Start(length.saturating_sub(TAIL)))
+        .ok()?;
+    let mut bytes = Vec::new();
+    file.take(TAIL).read_to_end(&mut bytes).ok()?;
+    Some(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// What the agent said, if the last answer of the conversation is that the account is used up.
+/// Told by the fields the agents write, not by the words.
+fn limit_at_the_end(provider: &str, end: &str, since: &str) -> Option<String> {
+    let lines = end.lines().rev();
+    let last = lines
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .find(|line| match provider {
+            "claude" => line["type"] == "assistant" && line["isSidechain"] != true,
+            _ => line["type"] == "event_msg" && line["payload"]["type"] == "task_complete",
+        })?;
+    // A conversation that was only opened again keeps its old end.
+    if last["timestamp"].as_str()? < since {
+        return None;
+    }
+    let said = if provider == "claude" {
+        let limit = last["isApiErrorMessage"] == true
+            && last["error"] == "rate_limit"
+            && last["apiErrorStatus"]
+                .as_u64()
+                .is_none_or(|status| status == 429);
+        limit.then(|| last["message"]["content"][0]["text"].as_str())?
+    } else {
+        let error = &last["payload"]["error"];
+        (error["codex_error_info"] == "usage_limit_exceeded").then(|| error["message"].as_str())?
+    };
+    let said: String = said
+        .unwrap_or_default()
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .take(160)
+        .collect();
+    Some(match said.trim() {
+        "" => "it has reached its usage limit".to_string(),
+        said => said.to_string(),
+    })
+}
+
+/// The arguments that open a conversation again as it was started, and the options that are left
+/// out because only the agent knows whether they take a value.
+fn again(provider: &str, id: &str, forward: &[String]) -> (Vec<String>, Vec<String>) {
+    let (mut args, valued, plain, dropped): (_, &[&str], &[&str], &[&str]) = match provider {
+        "claude" => (
+            vec!["--resume".to_string(), id.to_string()],
+            &[
+                "--model",
+                "--permission-mode",
+                "--effort",
+                "--settings",
+                "--agent",
+                "--append-system-prompt",
+            ],
+            &[
+                "--dangerously-skip-permissions",
+                "--allow-dangerously-skip-permissions",
+                "--verbose",
+                "--ide",
+                "--chrome",
+            ],
+            &[
+                "-c",
+                "--continue",
+                "-r",
+                "--resume",
+                "--session-id",
+                "--fork-session",
+                "-n",
+                "--name",
+            ],
+        ),
+        _ => (
+            vec!["resume".to_string(), id.to_string()],
+            &[
+                "-m",
+                "--model",
+                "-p",
+                "--profile",
+                "-s",
+                "--sandbox",
+                "-a",
+                "--ask-for-approval",
+                "-c",
+                "--config",
+            ],
+            &[
+                "--yolo",
+                "--dangerously-bypass-approvals-and-sandbox",
+                "--full-auto",
+                "--search",
+                "--no-daemon",
+                "--no-alt-screen",
+            ],
+            &["--last", "--all"],
+        ),
+    };
+    let mut left_out = Vec::new();
+    let mut words = forward.iter();
+    while let Some(word) = words.next() {
+        if word == "--" {
+            break;
+        }
+        let option = word.split('=').next().unwrap_or(word);
+        if plain.contains(&word.as_str()) || (word != option && valued.contains(&option)) {
+            args.push(word.clone());
+        } else if valued.contains(&word.as_str()) {
+            if let Some(value) = words.next() {
+                args.extend([word.clone(), value.clone()]);
+            }
+        } else if word.starts_with('-') && !dropped.contains(&option) {
+            left_out.push(option.to_string());
+        }
+    }
+    (args, left_out)
+}
+
+/// A run that prints an answer and ends, as in a script.
+fn asks_nothing(provider: &str, forward: &[String]) -> bool {
+    let mut own = forward.iter().take_while(|word| *word != "--");
+    match provider {
+        "claude" => own.any(|word| word == "-p" || word == "--print"),
+        _ => own.any(|word| word == "exec" || word == "e" || word == "review"),
+    }
+}
+
+/// Whether the account's conversations are the ones that others see as well.
+pub(crate) fn shares_conversations(account: &AccountRecord) -> bool {
+    let share = account.share.as_ref();
+    share.is_none_or(|parts| parts.iter().any(|part| part == "sessions"))
+}
+
+/// The account that goes on: the best one with quota that may run in this folder and sees the
+/// conversation.
+async fn next(
+    store: &AccountStore,
+    from: &AccountRecord,
+) -> anyhow::Result<Option<(AccountRecord, String)>> {
+    let spent = SPENT.lock().map(|spent| spent.clone()).unwrap_or_default();
+    let ranked = tokio::time::timeout(
+        super::PICK_TIMEOUT,
+        crate::candidates::rank(
+            store,
+            Some(&from.provider),
+            &spent,
+            aas_providers::UsageCacheMode::PreferCache,
+            false,
+        ),
+    )
+    .await??;
+    for candidate in ranked.iter().filter(|candidate| candidate.eligible) {
+        let Some(account) = store.get(&candidate.provider, &candidate.name)? else {
+            continue;
+        };
+        if account.endpoint() == from.endpoint()
+            && shares_conversations(&account)
+            && super::can_run(store, &account).await
+        {
+            return Ok(Some((account, crate::exec::pick_summary(candidate, None))));
+        }
+    }
+    Ok(None)
+}
+
+/// After the agent closed: the account and arguments to start next, if the person says so.
+pub async fn offer(
+    watch: &Watch,
+    store: &AccountStore,
+    from: &AccountRecord,
+    options: &[&str],
+    forward: &[String],
+) -> anyhow::Result<Option<(String, Vec<String>)>> {
+    let Some(stopped) = watch.stopped() else {
+        return Ok(None);
+    };
+    let provider = &from.provider;
+    if let Ok(mut spent) = SPENT.lock() {
+        spent.push(from.name.clone());
+    }
+    if store.list(Some(provider))?.len() < 2 {
+        return Ok(None);
+    }
+    eprintln!("aas: {provider}/{}: {}", from.name, stopped.why);
+    if !shares_conversations(from) {
+        eprintln!(
+            "     Its conversations are its own, so no other account can go on with this one."
+        );
+        return Ok(None);
+    }
+    let place = crate::here::Place::now(store, provider)?;
+    let of = place.folder().map(|folder| format!(" for {folder}"));
+    let of = of.unwrap_or_default();
+    let Some((to, summary)) = next(store, from).await.unwrap_or_default() else {
+        eprintln!(
+            "     No other {provider} account{of} is known to have quota left (see: aas usage)."
+        );
+        return Ok(None);
+    };
+    let (args, left_out) = again(provider, &stopped.id, forward);
+    let mut rest: Vec<String> = options.iter().map(|option| option.to_string()).collect();
+    rest.push("--".to_string());
+    rest.extend(args);
+    let words: Vec<String> = rest.iter().map(|word| shell_arg(word)).collect();
+    let command = format!("aas exec {} {}", shell_arg(&to.name), words.join(" "));
+    if !left_out.is_empty() {
+        eprintln!("     Not carried over: {}", left_out.join(" "));
+    }
+    let can_ask = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
+    if !can_ask || asks_nothing(provider, forward) {
+        eprintln!("     Next{of}: {summary}");
+        eprintln!("     To go on with this conversation there:  {command}");
+        return Ok(None);
+    }
+    eprintln!("     Next{of}: {summary}");
+    // In a folder that is kept to its accounts the choice was made; elsewhere the next account may
+    // be of another employer or client, and the conversation goes to it.
+    let decided = place.is_limited();
+    let question = if decided {
+        format!("     Go on with this conversation on {}?", to.name)
+    } else {
+        format!(
+            "     Go on with this conversation on {} instead of {}? It is then sent with that login.",
+            to.name, from.name
+        )
+    };
+    // The agent had Ctrl-C for itself; here it means no.
+    let asked = tokio::task::spawn_blocking(move || {
+        forget_typed();
+        crate::ui::ask_or(&question, decided)
+    });
+    let yes = tokio::select! {
+        answer = asked => answer??,
+        _ = tokio::signal::ctrl_c() => {
+            eprintln!("\n     Later:  {command}");
+            std::process::exit(130);
+        }
+    };
+    if yes == Some(true) {
+        return Ok(Some((to.name, rest)));
+    }
+    eprintln!("     Later:  {command}");
+    Ok(None)
+}
+
+/// What was typed for the agent is not an answer.
+fn forget_typed() {
+    #[cfg(unix)]
+    // SAFETY: only drops what is unread of the terminal that is this process's input.
+    unsafe {
+        libc::tcflush(libc::STDIN_FILENO, libc::TCIFLUSH);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    const SINCE: &str = "2026-12-29T10:00:00.000Z";
+
+    fn claude(at: &str, error: Option<&str>) -> String {
+        let mut line = json!({"type":"assistant","isSidechain":false,"timestamp":at,
+            "message":{"content":[{"type":"text","text":"You've hit your weekly limit\u{1b}[2J"}]}});
+        if let Some(error) = error {
+            line["isApiErrorMessage"] = json!(true);
+            line["error"] = json!(error);
+            line["apiErrorStatus"] = json!(429);
+        }
+        line.to_string()
+    }
+
+    #[test]
+    fn a_limit_counts_only_as_the_last_answer_of_this_run() {
+        let ended = |lines: &[String]| limit_at_the_end("claude", &lines.join("\n"), SINCE);
+        let limit = claude("2026-12-29T10:05:00.000Z", Some("rate_limit"));
+        let answer = claude("2026-12-29T10:06:00.000Z", None);
+        let other = json!({"type":"last-prompt"}).to_string();
+        let said = ended(&[answer.clone(), limit.clone(), other]).unwrap();
+        assert!(said.starts_with("You've hit your weekly limit"), "{said}");
+        assert!(!said.contains('\u{1b}'), "{said}");
+        // Words alone say nothing, nor does another error.
+        assert!(ended(&[limit.clone(), answer]).is_none());
+        assert!(ended(&[claude("2026-12-29T10:05:00.000Z", Some("server_error"))]).is_none());
+        assert!(ended(&[claude("2026-12-28T10:05:00.000Z", Some("rate_limit"))]).is_none());
+        // Cut off in the middle of a line, as at the start of what is read.
+        assert!(ended(&[limit[40..].to_string(), limit]).is_some());
+        assert!(ended(&[]).is_none());
+    }
+
+    #[test]
+    fn a_limit_of_codex_is_told_by_its_code() {
+        let ended = |error: Value| {
+            let line = json!({"type":"event_msg","timestamp":"2026-12-29T10:05:00.000Z",
+                "payload":{"type":"task_complete","error":error}});
+            limit_at_the_end("codex", &line.to_string(), SINCE)
+        };
+        let limit = json!({"message":"Used up","codex_error_info":"usage_limit_exceeded"});
+        assert_eq!(ended(limit).as_deref(), Some("Used up"));
+        let other = json!({"message":"usage limit","codex_error_info":"server_overloaded"});
+        assert!(ended(other).is_none());
+        assert!(ended(Value::Null).is_none());
+    }
+
+    #[test]
+    fn a_conversation_opens_again_with_the_options_it_was_started_with() {
+        let words = |line: &str| -> Vec<String> { line.split(' ').map(str::to_string).collect() };
+        let (args, left_out) = again(
+            "claude",
+            "id",
+            &words("--model opus --resume old --mcp-config x.json --effort=high -- --model no"),
+        );
+        assert_eq!(args, words("--resume id --model opus --effort=high"));
+        assert_eq!(left_out, ["--mcp-config"]);
+        let (args, left_out) = again("codex", "id", &words("resume --last --yolo -m gpt fix it"));
+        assert_eq!(args, words("resume id --yolo -m gpt"));
+        assert!(left_out.is_empty());
+        assert!(asks_nothing("claude", &words("-p hello")));
+        assert!(!asks_nothing("claude", &words("-- -p")));
+    }
+}

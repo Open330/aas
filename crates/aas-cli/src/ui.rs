@@ -79,14 +79,23 @@ pub fn dim(s: &str) -> String {
 
 /// A question whose answer is no unless it is yes; `None` if there is nobody to ask.
 pub fn ask(question: &str) -> std::io::Result<Option<bool>> {
+    ask_or(question, false)
+}
+
+/// The same; Enter alone gives `default`.
+pub fn ask_or(question: &str, default: bool) -> std::io::Result<Option<bool>> {
     use std::io::{IsTerminal, Write};
     if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
         return Ok(None);
     }
-    print!("{question} [y/N] ");
+    print!("{question} {} ", if default { "[Y/n]" } else { "[y/N]" });
     std::io::stdout().flush()?;
     let mut answer = String::new();
-    std::io::stdin().read_line(&mut answer)?;
+    // A terminal that closed did not agree.
+    let default = std::io::stdin().read_line(&mut answer)? > 0 && default;
     let answer = answer.trim().to_lowercase();
-    Ok(Some(matches!(answer.as_str(), "y" | "yes")))
+    Ok(Some(match answer.as_str() {
+        "" => default,
+        answer => matches!(answer, "y" | "yes"),
+    }))
 }
