@@ -81,14 +81,13 @@ pub struct ProxyHandle {
 }
 
 impl ProxyHandle {
-    /// The position of the account that gave the last answer: 0 for `target_credential`, then the
-    /// fallbacks in order. `None` if nothing was answered.
+    /// The position of the last account in the order that gave an answer: 0 for `target_credential`,
+    /// then the fallbacks. `None` if nothing was answered.
     pub fn answered(&self) -> Option<usize> {
-        let answered = self.state.answered.load(Ordering::SeqCst);
-        (answered != NOBODY).then_some(answered)
+        self.state.answered.load(Ordering::SeqCst).checked_sub(1)
     }
 
-    /// How many accounts, in order, the upstream said are out of quota; with no fallback always 0.
+    /// How many accounts, in order, the upstream turned away with a 429; with no fallback always 0.
     pub fn spent(&self) -> usize {
         self.state.credential_index.load(Ordering::SeqCst)
     }
@@ -103,9 +102,6 @@ impl ProxyHandle {
     }
 }
 
-/// No account has answered yet.
-const NOBODY: usize = usize::MAX;
-
 struct ProxyState {
     agent: Option<Arc<dyn AgentAdapter>>,
     backend: Option<Arc<dyn BackendAdapter>>,
@@ -116,7 +112,7 @@ struct ProxyState {
     /// Replaced in place when [`CredentialRefresher`] renews one, so later requests use it too.
     credentials: std::sync::RwLock<Vec<String>>,
     credential_index: AtomicUsize,
-    /// See [`ProxyHandle::answered`].
+    /// See [`ProxyHandle::answered`]; one more than the position, 0 for none.
     answered: AtomicUsize,
     refresher: Option<CredentialRefresher>,
     /// The renewal in flight for each account. OAuth refresh tokens are often single-use, so
@@ -262,7 +258,7 @@ pub async fn start_proxy(options: ProxyStartOptions) -> anyhow::Result<ProxyHand
         backend_provider,
         credentials: std::sync::RwLock::new(credentials),
         credential_index: AtomicUsize::new(0),
-        answered: AtomicUsize::new(NOBODY),
+        answered: AtomicUsize::new(0),
         refresher: options.credential_refresher.clone(),
         renewals: std::sync::Mutex::new(std::collections::HashMap::new()),
         failover,
@@ -515,7 +511,7 @@ async fn handle(State(st): State<Arc<ProxyState>>, req: Request) -> Response {
                 }
                 Ok(res) => {
                     if res.status().is_success() {
-                        st.answered.store(index, Ordering::SeqCst);
+                        st.answered.fetch_max(index + 1, Ordering::SeqCst);
                     }
                     return relay_upstream(res, request_slot);
                 }
@@ -542,7 +538,7 @@ async fn handle(State(st): State<Arc<ProxyState>>, req: Request) -> Response {
             }
             Ok(outcome) => {
                 if matches!(outcome, UpstreamOutcome::Stream(_)) {
-                    st.answered.store(index, Ordering::SeqCst);
+                    st.answered.fetch_max(index + 1, Ordering::SeqCst);
                 }
                 break outcome;
             }

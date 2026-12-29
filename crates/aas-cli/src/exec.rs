@@ -1601,20 +1601,15 @@ pub async fn cmd_exec(store: &AccountStore, name: &str, rest: &[String]) -> anyh
         share::link_shared_state(&agent_provider, home, true, categories);
         keep_context |= share::has_unshared_changes(&agent_provider, home);
     }
-    if let Some(proxy) = &proxy_handle {
-        let names: Vec<_> = { exec_args.fallback.iter() }.map(String::as_str).collect();
-        let ran = ran_on(
-            &acct.provider,
-            &acct.name,
-            &names,
-            proxy.answered(),
-            proxy.spent(),
-        );
-        if let Some(ran) = ran {
-            eprintln!("aas: {ran}");
-        }
-    }
+    let ran = proxy_handle.as_ref().and_then(|proxy| {
+        let fallback: Vec<_> = { exec_args.fallback.iter() }.map(String::as_str).collect();
+        let (answered, spent) = (proxy.answered(), proxy.spent());
+        ran_on(&acct.provider, &acct.name, &fallback, answered, spent)
+    });
     cleanup(proxy_handle, &cross_home, keep_context).await;
+    if let Some(ran) = ran {
+        eprintln!("aas: {ran}");
+    }
     if let Some(watch) = &watch {
         let mut options = Vec::new();
         options.extend(exec_args.bypass.then_some("--bypass"));
@@ -1665,12 +1660,18 @@ fn ran_on(
     let all: Vec<&str> = std::iter::once(first)
         .chain(fallback.iter().copied())
         .collect();
+    // A 429 is all that is known: a usage limit, or too many requests at once.
     let out = all[..spent.min(all.len())].join(", ");
-    match answered.and_then(|at| all.get(at)) {
-        _ if spent >= all.len() => Some(format!("no account is left: {out} ran out of quota")),
-        Some(name) if spent > 0 => Some(format!("ended on {provider}/{name}; out of quota: {out}")),
-        Some(name) => Some(format!("ran on {provider}/{name} only")),
-        None => None,
+    let Some(now) = all.get(spent) else {
+        return Some(format!("no account is left; at a limit: {out}"));
+    };
+    match answered {
+        Some(0) if spent == 0 => Some(format!("ran on {provider}/{now} only")),
+        Some(at) if at >= spent => Some(format!("ended on {provider}/{now}; at a limit: {out}")),
+        _ if spent > 0 => Some(format!(
+            "at a limit: {out}; {provider}/{now} gave no answer"
+        )),
+        _ => None,
     }
 }
 
@@ -1768,12 +1769,21 @@ mod tests {
         assert_eq!(said(Some(0), 0).unwrap(), "ran on claude/work only");
         assert_eq!(
             said(Some(1), 1).unwrap(),
-            "ended on claude/home; out of quota: work"
+            "ended on claude/home; at a limit: work"
         );
         // One that answered before it ran out is not what is left.
         assert_eq!(
             said(Some(2), 3).unwrap(),
-            "no account is left: work, home, spare ran out of quota"
+            "no account is left; at a limit: work, home, spare"
+        );
+        // It answered before its limit, and the next one failed.
+        assert_eq!(
+            said(Some(0), 1).unwrap(),
+            "at a limit: work; claude/home gave no answer"
+        );
+        assert_eq!(
+            said(None, 1).unwrap(),
+            "at a limit: work; claude/home gave no answer"
         );
         assert_eq!(said(None, 0), None);
         assert_eq!(ran_on("claude", "work", &[], Some(0), 0), None);

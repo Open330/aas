@@ -120,7 +120,7 @@ only after your `y`. When that would start you on a nearly empty account, aas as
 cannot be asked: until you have run `aas owner --together` or `--by-email`, it starts nothing if the other account has more than a tenth left, and
 prints the command to run instead. Addresses of public services such as gmail.com, and accounts without a known email, count as one group. Say it yourself with `aas owner work acme`, or
 let aas pick among all: `aas owner --together`. This is about which account runs: all of them share conversations, skills, agents, hooks and
-settings, so that one can go on where another stopped. For one that shares nothing: `aas sharing client --isolated`, or, if it came from `aas load`, a new `aas login claude client --isolated`.
+settings, so that one can go on where another stopped. For one that shares nothing: `aas sharing client --isolated`, or, if it came from `aas load`, a login under a new name: `aas login claude client2 --isolated`.
 
 **When an account runs out,** close the agent. aas says which account is next and whose it is, and asks:
 
