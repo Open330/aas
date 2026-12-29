@@ -522,11 +522,33 @@ pub(crate) async fn may_be_signed_in_as(store: &AccountStore, provider: &str, na
     let Some((live, adapter)) = live.zip(get_adapter(provider)) else {
         return false;
     };
-    if adapter.is_signed_out(&live) {
+    if adapter.is_signed_out(&live) || (provider == "claude" && claude_noted_another(store, name)) {
         return false;
     }
     let run = tokio::time::timeout(PICK_TIMEOUT, system_run(store, provider, name));
     !matches!(run.await, Ok(SystemRun::OwnHome))
+}
+
+/// Whether Claude Code itself wrote down that it is signed in to another account than this one. That
+/// also tells once its token has expired, when Anthropic can no longer be asked.
+fn claude_noted_another(store: &AccountStore, name: &str) -> bool {
+    use aas_core::model::{claude_config_organization, profile_organization};
+    let scoped = std::env::var_os("CLAUDE_CONFIG_DIR").filter(|dir| !dir.is_empty());
+    let folder = scoped.map_or_else(platform::home_dir, PathBuf::from);
+    let config = std::fs::read_to_string(folder.join(".claude.json"));
+    let Some((email, organization)) = config.ok().and_then(|c| claude_config_organization(&c))
+    else {
+        return false;
+    };
+    let own = profile_organization(name).or_else(|| {
+        let account = store.get("claude", name).ok()??;
+        let organization = account.known_organization()?.to_string();
+        Some((account.email, organization))
+    });
+    own.is_some_and(|(own_email, own_organization)| {
+        own_organization != organization
+            || matches!((own_email, email), (Some(own), Some(email)) if !own.eq_ignore_ascii_case(&email))
+    })
 }
 
 pub(crate) fn same_credential(provider: &str, stored: &str, live: &str) -> bool {

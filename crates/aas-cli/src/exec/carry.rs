@@ -100,6 +100,7 @@ impl Watch {
             tokio::time::sleep(Duration::from_millis(match age.as_secs() {
                 0..5 => 500,
                 5..60 if self.own.is_empty() => 1000,
+                _ if self.own.is_empty() => 2000,
                 _ => 5000,
             }))
             .await;

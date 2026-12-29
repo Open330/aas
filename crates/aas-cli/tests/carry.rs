@@ -63,7 +63,7 @@ now=$(date -u +%Y-%m-%dT%H:%M:%S.999Z)
   echo '{"type":"event_msg","timestamp":"'$now'","payload":{"type":"task_complete","error":{"message":"Used up","codex_error_info":"usage_limit_exceeded"}}}'
 } > "$day/rollout-1.jsonl"
 # The file stays open as long as the conversation does.
-[ -n "$IDLE" ] || { exec 3>> "$day/rollout-1.jsonl"; sleep 1.2; }
+[ -n "$IDLE" ] || { exec 3>> "$day/rollout-1.jsonl"; sleep 4; }
 { echo '{"type":"session_meta","payload":{"id":"sub","cwd":"'$(pwd)'","source":{"subagent":"review"},"timestamp":"'$now'","creator_account_id":"a-work.codex"}}'
   echo '{"type":"event_msg","timestamp":"'$now'","payload":{"type":"task_complete","error":{"message":"Used up","codex_error_info":"usage_limit_exceeded"}}}'
 } > "$day/rollout-2.jsonl"

@@ -479,6 +479,34 @@ fn a_kept_account_that_the_cli_is_signed_in_to_does_not_run_elsewhere() {
 }
 
 #[test]
+fn the_login_the_cli_has_is_kept_if_it_is_not_the_one_of_the_folder() {
+    let f = Fixture::new();
+    let home = f.dir.join("home");
+    // Expired overnight: only what Claude Code noted says whose it is.
+    let login =
+        json!({"claudeAiOauth":{"accessToken":"mine","refreshToken":"r-mine","expiresAt":1}});
+    std::fs::create_dir_all(home.join(".claude")).unwrap();
+    std::fs::write(home.join(".claude/.credentials.json"), login.to_string()).unwrap();
+    let noted = |folder: PathBuf, email: &str, organization: &str| {
+        std::fs::create_dir_all(&folder).unwrap();
+        let config = json!({"oauthAccount":{"emailAddress":email,"organizationUuid":organization}});
+        std::fs::write(folder.join(".claude.json"), config.to_string()).unwrap();
+    };
+    f.ok("home/client", &["here", "client", "--setup"]);
+    f.ok("home/client", &["exec", "client"]);
+    let profile = f.dir.join("aas/profiles/claude-client");
+    assert!(profile.is_dir());
+    noted(profile, "me@client.example", "client-org");
+    noted(home.clone(), "me@home.example", "home-org");
+    let ran = text(&f.plain("claude", "home/mine"));
+    assert!(ran.contains("ran mine"), "{ran}");
+    // The folder's own account does not run here, though it can no longer be asked for either.
+    noted(home, "me@client.example", "client-org");
+    let ran = text(&f.plain("claude", "home/mine"));
+    assert!(ran.contains("ran ") && !ran.contains("ran mine"), "{ran}");
+}
+
+#[test]
 fn a_line_that_something_after_it_overrides_is_not_taken_for_set_up() {
     let f = Fixture::new();
     let startup = f.dir.join("home/.zshrc");

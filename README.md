@@ -212,8 +212,8 @@ aas: claude/work: You've hit your session limit · resets 3pm
   once with `aas shim install --setup`, which adds one line to your shell's startup file.
   An account that keeps its conversations to itself (`aas sharing`) is neither left nor offered this way.
 - aas finds this out from the conversation file the agent keeps on this computer. If two sessions of one folder
-  cannot be told apart, it gives the command that lets you choose. On Windows that is so for every Codex
-  conversation, unless you started it with `resume <id>`.
+  cannot be told apart, it gives the command that lets you choose. That is so for every Codex conversation on
+  Windows, and wherever Codex runs through its background daemon, unless you started it with `resume <id>`.
 
 To go on in the middle of an answer, without closing the agent, start with `--fallback` (see below).
 
