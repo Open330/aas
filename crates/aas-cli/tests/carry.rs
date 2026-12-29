@@ -1077,7 +1077,7 @@ fn with_nothing_left_of_an_owner_another_one_is_named_before_the_start() {
     assert_eq!(code, Some(1), "{said}");
     assert!(!said.contains("ran "), "{said}");
     assert!(
-        said.contains("aas exec home -- -p hello   (without an owner"),
+        said.contains("aas exec home -p hello   (without an owner"),
         "{said}"
     );
     assert!(!said.contains("--together"), "{said}");
@@ -1085,6 +1085,33 @@ fn with_nothing_left_of_an_owner_another_one_is_named_before_the_start() {
     assert!(said.contains("ran work"), "{said}");
     assert!(
         said.contains("To run another: aas exec <account>"),
+        "{said}"
+    );
+    // With aas's own options too: without `-i` the other login would see the shared conversations.
+    let (_, said) = f.run("project", &["exec", "claude", "codex", "-i", "exec", "a b"]);
+    assert!(
+        said.contains("aas exec home codex -i exec 'a b'   ("),
+        "{said}"
+    );
+    let (_, said) = f.run("project", &["exec", "claude", "-b", "--", "-p", "hi"]);
+    assert!(said.contains("aas exec home -b -- -p hi   ("), "{said}");
+    assert!(
+        said.contains("aas exec claude --anyway -b -- -p hi"),
+        "{said}"
+    );
+    let long = "word ".repeat(40);
+    let (_, said) = f.run("project", &["exec", "claude", "-p", &long]);
+    assert!(
+        said.contains("aas exec home <the same arguments>   ("),
+        "{said}"
+    );
+    // A wrong option is reported instead.
+    let (_, said) = f.run(
+        "project",
+        &["exec", "claude", "codex", "-s", "-i", "exec", "hi"],
+    );
+    assert!(
+        !said.contains("Nothing was started") && !said.contains("ran "),
         "{said}"
     );
     // What uses no quota starts, and so does a run that names its next account.

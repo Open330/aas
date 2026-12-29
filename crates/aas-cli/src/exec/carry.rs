@@ -591,18 +591,22 @@ fn command<'a>(agent: &str, args: &'a [String]) -> Command<'a> {
 /// The agent that `aas exec <provider> <rest>` runs, and its arguments: the first word may name
 /// another one than the account's own.
 fn agent_of(provider: &str, rest: &[String]) -> (String, Vec<String>) {
+    let (agent, args) = split_agent(provider, rest);
+    // A wrong option of aas is reported by the start.
+    let args = read(provider, &agent, args).unwrap_or_else(|_| args.to_vec());
+    (agent, args)
+}
+
+/// The agent's arguments as the start itself reads them: aas's own options are none of them.
+fn read(provider: &str, agent: &str, args: &[String]) -> anyhow::Result<Vec<String>> {
+    Ok(super::parse_exec_args(args, agent != provider, None)?.forward_args)
+}
+
+fn split_agent<'a>(provider: &str, rest: &'a [String]) -> (String, &'a [String]) {
     let other = rest
         .first()
         .and_then(|word| aas_core::naming::normalize_provider(word));
     let args = &rest[usize::from(other.is_some())..];
-    // Read as the start itself reads them: aas's own options are none of the agent's. A wrong one
-    // is reported there.
-    let args = super::parse_exec_args(
-        args,
-        other.as_deref().is_some_and(|other| other != provider),
-        None,
-    )
-    .map_or_else(|_| args.to_vec(), |parsed| parsed.forward_args);
     (other.unwrap_or_else(|| provider.to_string()), args)
 }
 
@@ -918,7 +922,10 @@ pub async fn refuse_spent(
     always: &str,
     rest: &[String],
 ) -> anyhow::Result<()> {
-    let (agent, args) = agent_of(&from.provider, rest);
+    let (agent, args) = split_agent(&from.provider, rest);
+    let Ok(args) = read(&from.provider, &agent, args) else {
+        return Ok(());
+    };
     if names_a_fallback(rest) || !uses_quota(&agent, &args) {
         return Ok(());
     }
@@ -928,21 +935,17 @@ pub async fn refuse_spent(
     if !next.crosses {
         return Ok(());
     }
-    // What was asked for, unless it is too long to read.
-    let mut same = String::new();
-    if agent != from.provider {
-        same = format!(" {agent}");
-    }
-    if !args.is_empty() {
-        let args: Vec<_> = args.iter().map(|arg| shell_arg(arg)).collect();
-        let args = args.join(" ");
-        let long = args.chars().count() > 100 || args.contains('\n');
-        same.push_str(&if long {
-            " -- ...".to_string()
-        } else {
-            format!(" -- {args}")
-        });
-    }
+    // As it was typed, with aas's own options. What is too long to read is left out so that the shell
+    // stops at it.
+    let typed: String = rest
+        .iter()
+        .map(|word| format!(" {}", shell_arg(word)))
+        .collect();
+    let same = if typed.chars().count() > 100 || typed.contains('\n') {
+        " <the same arguments>".to_string()
+    } else {
+        typed
+    };
     anyhow::bail!(
         "{0}/{1} has nothing left of its {window}, nor has any other {0} account {2}. Nothing was started.\n  \
          Run the next one:      aas exec {3}{same}   ({4}; {5})\n  \
