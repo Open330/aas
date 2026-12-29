@@ -533,6 +533,11 @@ fn without_a_default_account_emails_leave_nobody_out() {
         &["exec", "claude", "--fallback", "home", "--", "-pc", "more"],
         &["exec", "claude", "--", "-r1111"],
         &["exec", "claude", "codex", "--", "resume", "--last"],
+        &["exec", "claude", "codex", "-s", "resume", "--last"],
+        &[
+            "exec", "claude", "codex", "exec", "--json", "resume", "--last",
+        ],
+        &["exec", "claude", "codex", "--", "e", "resume", "--last"],
     ] {
         let (code, said) = f.run("project", go_on);
         assert_eq!(code, Some(1), "{said}");
@@ -1071,7 +1076,10 @@ fn with_nothing_left_of_an_owner_another_one_is_named_before_the_start() {
     let (code, said) = f.run("project", &["exec", "claude", "-p", "hello"]);
     assert_eq!(code, Some(1), "{said}");
     assert!(!said.contains("ran "), "{said}");
-    assert!(said.contains("aas exec home   (without an owner"), "{said}");
+    assert!(
+        said.contains("aas exec home -- -p hello   (without an owner"),
+        "{said}"
+    );
     assert!(!said.contains("--together"), "{said}");
     let (_, said) = f.run("project", &["exec", "work", "-p", "hello"]);
     assert!(said.contains("ran work"), "{said}");

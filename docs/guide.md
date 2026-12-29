@@ -236,7 +236,8 @@ whether plain `claude` and `codex` may start through aas. `aas setup` does both 
   among all of them: `aas exec claude --anyway`. An account that you name runs, unless the folder is
   kept to other accounts.
 - If none of them has more than a tenth of its quota left, aas asks before it starts whether to use another owner's
-  account. Without a terminal it starts nothing if the account has nothing left at all, and names the one that has;
+  account. Where it cannot ask (no terminal, `claude -p`, `codex exec`) it starts nothing if the account has nothing
+  left at all, and names the one that has;
   with `--fallback`, or for a command such as `mcp list` that uses no quota, it starts as always.
 - An agent that is told to go on with a conversation (`aas exec claude -- --continue`) opens it on the account that is
   picked for your default one. aas cannot tell which account it was held on; name that one if it was another owner's.

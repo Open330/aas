@@ -732,15 +732,11 @@ async fn say_nearly_out(
     let mut others = store.list(Some(provider))?;
     others.retain(|other| other.name != account.name);
     if left <= 10.0 && !others.is_empty() {
-        // By the provider's name only an account of the default one's owner is picked, or any while
-        // there is no default.
-        let default = store.get_active(provider)?;
-        let of_default = default.is_none_or(|name| {
-            let default = others.iter().find(|other| other.name == name);
-            default.is_none_or(|default| default.has_owner_of(account))
-        });
-        let same = others.iter().any(|o| !o.hidden && o.has_owner_of(account));
-        let instead = if of_default && same {
+        // By the provider's name perhaps none of these is picked here.
+        let place = place_of(store, provider, false, &[])?;
+        let picked = |a: &aas_core::AccountRecord| place.leaves_out(&a.name).is_none();
+        let another = others.iter().any(|other| !other.hidden && picked(other));
+        let instead = if picked(account) && another {
             format!("To let aas pick another: aas exec {provider}")
         } else {
             "To run another: aas exec <account> (see: aas usage)".to_string()

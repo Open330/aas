@@ -594,19 +594,15 @@ fn agent_of(provider: &str, rest: &[String]) -> (String, Vec<String>) {
     let other = rest
         .first()
         .and_then(|word| aas_core::naming::normalize_provider(word));
-    // Before `--` stand aas's own options as well, whose values are no command of the agent.
-    let mut words = rest[usize::from(other.is_some())..].iter();
-    let mut args = Vec::new();
-    while let Some(word) = words.next() {
-        match word.as_str() {
-            "--" => break,
-            "--pick" | "--fallback" | "--share" | "--isolate" => {
-                words.next();
-            }
-            _ => args.push(word.clone()),
-        }
-    }
-    args.extend(words.cloned());
+    let args = &rest[usize::from(other.is_some())..];
+    // Read as the start itself reads them: aas's own options are none of the agent's. A wrong one
+    // is reported there.
+    let args = super::parse_exec_args(
+        args,
+        other.as_deref().is_some_and(|other| other != provider),
+        None,
+    )
+    .map_or_else(|_| args.to_vec(), |parsed| parsed.forward_args);
     (other.unwrap_or_else(|| provider.to_string()), args)
 }
 
@@ -614,10 +610,9 @@ fn agent_of(provider: &str, rest: &[String]) -> (String, Vec<String>) {
 pub(crate) fn resumes(provider: &str, rest: &[String]) -> bool {
     let (agent, args) = agent_of(provider, rest);
     if agent == "codex" {
-        return matches!(command(&agent, &args), Command::Named("resume" | "fork"))
-            || args
-                .windows(2)
-                .any(|two| two[0] == "exec" && two[1] == "resume");
+        // Also after `exec` and its options. A prompt of just this word is taken for it too, which
+        // at worst asks for an account's name.
+        return args.iter().any(|word| word == "resume" || word == "fork");
     }
     args.iter().take_while(|word| *word != "--").any(|word| {
         // `-pc` is `-p -c`, and `-r<id>` names the conversation.
@@ -933,11 +928,26 @@ pub async fn refuse_spent(
     if !next.crosses {
         return Ok(());
     }
+    // What was asked for, unless it is too long to read.
+    let mut same = String::new();
+    if agent != from.provider {
+        same = format!(" {agent}");
+    }
+    if !args.is_empty() {
+        let args: Vec<_> = args.iter().map(|arg| shell_arg(arg)).collect();
+        let args = args.join(" ");
+        let long = args.chars().count() > 100 || args.contains('\n');
+        same.push_str(&if long {
+            " -- ...".to_string()
+        } else {
+            format!(" -- {args}")
+        });
+    }
     anyhow::bail!(
         "{0}/{1} has nothing left of its {window}, nor has any other {0} account {2}. Nothing was started.\n  \
-         Run the next one:      aas exec {3}   ({4}; {5})\n  \
-         Try this one anyway:   aas exec {6}\n  \
-         Pick among them all:   aas exec {0} --anyway{always}",
+         Run the next one:      aas exec {3}{same}   ({4}; {5})\n  \
+         Try this one anyway:   aas exec {6}{same}\n  \
+         Pick among them all:   aas exec {0} --anyway{same}{always}",
         from.provider,
         from.name,
         whose(from.owner()),
