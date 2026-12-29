@@ -630,7 +630,7 @@ async fn resolve_exec_target(
         // The shim names the active account, which nobody chose for this folder.
         let bare = std::env::var_os(SHIM_GUARD_ENV).is_some() && !carry::is_next();
         if bare && (place.is_limited() || place.leaves_out(&account.name).is_some()) {
-            let place = place_of(store, &account.provider, anyway)?;
+            let place = place_of(store, &account.provider, anyway, rest)?;
             let spread = crate::sessions::spread() == Some(true);
             let picked =
                 pick_in_place(store, &account.provider, &[], &place, anyway, spread).await?;
@@ -661,7 +661,7 @@ async fn resolve_exec_target(
         let fallback = parse_exec_args(&rest, false, None)
             .map(|args| args.fallback)
             .unwrap_or_default();
-        let place = place_of(store, &provider, anyway)?;
+        let place = place_of(store, &provider, anyway, &rest)?;
         if let Some(account) =
             pick_in_place(store, &provider, &fallback, &place, anyway, spread).await?
         {
@@ -703,7 +703,7 @@ async fn resolve_exec_target(
         eprintln!("aas: → {provider}/{}  the active one{hidden}", account.name);
     }
     if automatic && !anyway {
-        let place = place_of(store, &provider, anyway)?;
+        let place = place_of(store, &provider, anyway, &rest)?;
         if let Some(other) = of_another_owner(store, &place, &account, &rest).await? {
             return Ok((other, rest));
         }
@@ -725,13 +725,22 @@ async fn say_nearly_out(
         return Ok(None);
     };
     if left <= 0.0 && !carry::is_next() {
-        if let Some(other) = carry::offer_at_start(store, account, &label, rest).await? {
+        if let Some(other) = carry::offer_at_start(store, account, (&label, left), rest).await? {
             return Ok(Some(other));
         }
     }
-    if left <= 10.0 && store.list(Some(provider))?.len() > 1 {
+    let mut others = store.list(Some(provider))?;
+    others.retain(|other| other.name != account.name);
+    if left <= 10.0 && !others.is_empty() {
+        // By the provider's name only an account of the same owner can be picked instead.
+        let instead = if others.iter().any(|o| !o.hidden && o.has_owner_of(account)) {
+            format!("To let aas pick another: aas exec {provider}")
+        } else {
+            "aas picks no other by itself; to run one: aas exec <account> (see: aas usage)"
+                .to_string()
+        };
         eprintln!(
-            "aas: {provider}/{} is nearly out: {label} {left:.0}% left. To let aas pick another: aas exec {provider}",
+            "aas: {provider}/{} is nearly out: {label} {left:.0}% left. {instead}",
             account.name
         );
     }
@@ -751,8 +760,8 @@ fn least_left(account: &aas_core::AccountRecord) -> Option<(String, f64)> {
     Some((least.label.clone(), left(least)))
 }
 
-/// `account` was picked although it has nothing left, as the others are someone else's: a person is
-/// asked before it starts, and otherwise told which one has quota.
+/// `account` was picked although it has hardly anything left, as the others are someone else's: a
+/// person is asked before it starts. With nobody to ask, one that has nothing at all is not started.
 async fn of_another_owner(
     store: &AccountStore,
     place: &crate::here::Place,
@@ -763,11 +772,13 @@ async fn of_another_owner(
         return Ok(None);
     }
     match least_left(account) {
-        Some((label, left)) if left <= 0.0 => {
+        Some((label, left)) if left <= 10.0 => {
             if carry::can_ask_at_start(store, account, rest)? {
-                return carry::offer_at_start(store, account, &label, rest).await;
+                return carry::offer_at_start(store, account, (&label, left), rest).await;
             }
-            carry::say_others(store, account).await;
+            if left <= 0.0 {
+                carry::refuse_spent(store, account, &label, place.ends_with()).await?;
+            }
             Ok(None)
         }
         _ => Ok(None),
@@ -791,11 +802,17 @@ fn place_of(
     store: &AccountStore,
     provider: &str,
     anyway: bool,
+    rest: &[String],
 ) -> anyhow::Result<crate::here::Place> {
     if anyway {
         return Ok(crate::here::Place::default());
     }
-    crate::here::Place::now(store, provider)
+    let scope = if carry::resumes(provider, rest) {
+        crate::here::Scope::Resume
+    } else {
+        crate::here::Scope::Here
+    };
+    crate::here::Place::scoped(store, provider, scope)
 }
 
 /// Take `--anyway` out of what precedes `--`.
@@ -1078,8 +1095,10 @@ async fn auto_pick(
             let aside: Vec<_> = aside.collect();
             if !aside.is_empty() {
                 eprintln!(
-                    "aas: it is nearly out. Not picked, but they run if named: {}",
-                    aside.join(", ")
+                    "aas: {} is nearly out. Others may have more and are not picked, but run by name: {}{}",
+                    account.name,
+                    aside.join(", "),
+                    place.ends_with().replacen("; ", ". Pick among all, ", 1)
                 );
             }
         }
@@ -1268,7 +1287,7 @@ pub async fn cmd_exec(store: &AccountStore, name: &str, rest: &[String]) -> anyh
                 "Fallback accounts must use the same provider and endpoint as the primary"
             );
         }
-        place_of(store, &candidate.provider, anyway)?
+        place_of(store, &candidate.provider, anyway, &[])?
             .check(&candidate.provider, &candidate.name)?;
         if !seen.insert(candidate.name.clone()) {
             anyhow::bail!("Duplicate fallback account: {name}");

@@ -175,6 +175,8 @@ pub enum Scope<'a> {
     /// For a new start: those of the owner of the account in use. Where a folder names its accounts,
     /// the choice was made there.
     Here,
+    /// For a new start of the agent on a conversation that is there already, whose account is not known.
+    Resume,
     /// To go on with a conversation of this account.
     From(&'a AccountRecord),
     AnyOwner,
@@ -243,9 +245,9 @@ fn of_others(
     let mut unclear = false;
     let owner = match scope {
         Scope::AnyOwner => return Ok((None, Vec::new(), false)),
-        Scope::Here if limited => return Ok((None, Vec::new(), false)),
+        Scope::Here | Scope::Resume if limited => return Ok((None, Vec::new(), false)),
         Scope::From(account) => account.owner(),
-        Scope::Here => {
+        Scope::Here | Scope::Resume => {
             let active = store.get_active(provider)?;
             // Nothing was switched to yet: then it is the login that the CLI has.
             let current = || {
@@ -269,12 +271,14 @@ fn of_others(
                     .windows(2)
                     .all(|two| aas_core::model::same_owner(two[0], two[1]))
             };
-            if only_by_email && (in_use.is_empty() || !same(&in_use)) {
+            let new = matches!(scope, Scope::Here);
+            if new && only_by_email && (in_use.is_empty() || !same(&in_use)) {
                 return Ok((None, Vec::new(), false));
             }
             if in_use.is_empty() {
                 // The login is of no stored account, or there is none.
                 let all: Vec<_> = accounts.iter().map(AccountRecord::owner).collect();
+                unclear = !new && !same(&all);
                 all[0].filter(|_| same(&all))
             } else {
                 unclear = !same(&in_use);
@@ -294,10 +298,6 @@ fn of_others(
 }
 
 impl Place {
-    pub fn now(store: &AccountStore, provider: &str) -> anyhow::Result<Self> {
-        Self::scoped(store, provider, Scope::Here)
-    }
-
     pub fn scoped(store: &AccountStore, provider: &str, scope: Scope) -> anyhow::Result<Self> {
         let mut place = Self::by_folder(store, provider)?;
         (place.owner, place.others, place.unclear) =
@@ -554,7 +554,7 @@ pub fn owner(
                  another's by itself."
             );
             ui::hint("say it yourself:           aas owner <account> <company or client>");
-            ui::hint("let emails say nothing:    aas owner --together");
+            ui::hint("pick among all of them:    aas owner --together");
         }
         return Ok(());
     };
@@ -627,10 +627,10 @@ pub fn set_together(store: &AccountStore, together: bool) -> anyhow::Result<()> 
         ui::success("Accounts of different email domains are kept apart");
         return owner(store, None, None, false);
     }
-    ui::success("Emails say nothing about whose an account is");
+    ui::success("aas no longer keeps accounts of different email domains apart");
     let said = store.list(None)?.iter().any(|a| a.owner().is_some());
     println!(
-        "  aas picks among all accounts{}. Back: aas owner --by-email",
+        "  It picks among all{}. Back: aas owner --by-email",
         if said { " that you gave no owner" } else { "" }
     );
     Ok(())

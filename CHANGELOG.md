@@ -25,7 +25,8 @@ All notable user-facing changes are recorded here. The format follows
   another has more quota, and at the usage limit a conversation goes to another domain only after a `y`. Nothing
   changes if all your emails are of one domain or of public mail services such as gmail.com, if no account is the
   default one, or for an account that you name. An account with a public or an unknown email has no owner. aas says
-  so once in a terminal. To pick among all as before: `aas owner --together`; back: `aas owner --by-email`.
+  so once in a terminal. If the account picked is nearly out and another domain's is not, aas asks before it starts;
+  without a terminal it starts nothing on an account with nothing left, and names the other. To pick among all as before: `aas owner --together`; back: `aas owner --by-email`.
   An account called `owner` now runs with `aas exec owner` only.
 - `aas usage` ends with the open sessions that aas started, by account and folder; `aas sessions` lists each, also as
   `--json`. `aas switch` names those that are open on the account before, and `aas candidates --json` has `openSessions`.

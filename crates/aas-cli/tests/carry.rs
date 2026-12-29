@@ -526,6 +526,17 @@ fn without_a_default_account_emails_leave_nobody_out() {
     let _ = std::fs::remove_file(f.dir.join("aas/.active.json"));
     let (_, said) = f.run("project", &["exec", "claude"]);
     assert!(said.contains("ran work"), "{said}");
+    // A conversation is there already, and may be of the other company.
+    for go_on in ["--continue", "--resume"] {
+        let (code, said) = f.run("project", &["exec", "claude", "--", go_on]);
+        assert_eq!(code, Some(1), "{said}");
+        assert!(
+            !said.contains("ran ") && said.contains("aas exec <account>"),
+            "{said}"
+        );
+    }
+    let (_, said) = f.run("project", &["exec", "codex", "--", "resume", "--last"]);
+    assert!(said.contains("ran "), "one domain: {said}");
 }
 
 /// At the limit the other company's account is offered only where this one has none, and nothing
@@ -610,8 +621,25 @@ fn a_nearly_empty_account_is_not_picked_for_its_owner_without_a_word() {
     std::fs::write(f.dir.join("aas/usage-cache.json"), cache.to_string()).unwrap();
     let (_, said) = f.run("project", &["exec", "claude"]);
     assert!(said.contains("ran home"), "{said}");
-    let aside = "they run if named: work (without an owner)\n";
+    let aside = "not picked, but run by name: work (without an owner)\n";
     assert!(said.contains(aside), "{said}");
+    // A person is asked first; Enter alone stays with the owner.
+    let start = || f.command("project", &["exec", "claude"]);
+    let (_, said) = f.answered(start(), &["\n"]);
+    assert!(said.contains("has only 4% left of its 5h"), "{said}");
+    assert!(
+        said.contains("Start on work without an owner instead of home? [y/N]"),
+        "{said}"
+    );
+    assert!(
+        said.contains("ran home") && !said.contains("ran work"),
+        "{said}"
+    );
+    let (_, said) = f.answered(start(), &["y\n", "\n"]);
+    assert!(
+        said.contains("ran work") && !said.contains("ran home"),
+        "{said}"
+    );
 }
 
 #[test]
@@ -757,7 +785,10 @@ fn an_account_with_nothing_left_is_not_started_without_asking() {
         said.contains("claude/work has nothing left of its 5h"),
         "{said}"
     );
-    assert!(said.contains("Start on home instead? [y/N]"), "{said}");
+    assert!(
+        said.contains("Start on home instead of work? [y/N]"),
+        "{said}"
+    );
     assert!(said.contains("ran home with: --model opus"), "{said}");
     assert!(!said.contains("ran work"), "{said}");
     assert!(!said.contains("without being asked"), "{said}");
@@ -1007,7 +1038,7 @@ fn with_nothing_left_of_an_owner_another_one_is_named_before_the_start() {
     f.run("project", &["owner", "work", "company"]);
     f.run("project", &["hide", "tight"]);
     let start = |args: &[&str]| f.command("project", args);
-    let question = "Start on home without an owner instead? [y/N]";
+    let question = "Start on home without an owner instead of work? [y/N]";
     let (_, said) = f.answered(start(&["exec", "claude"]), &["y\n"]);
     assert!(said.contains(question), "{said}");
     assert!(
@@ -1019,10 +1050,21 @@ fn with_nothing_left_of_an_owner_another_one_is_named_before_the_start() {
         said.contains("ran work") && !said.contains("ran home"),
         "{said}"
     );
-    // Nobody to ask: it is said before the run, which stays with the owner.
-    let (_, said) = f.run("project", &["exec", "claude", "-p", "hello"]);
+    // Nobody to ask: nothing starts, and the one that has quota is named.
+    let (code, said) = f.run("project", &["exec", "claude", "-p", "hello"]);
+    assert_eq!(code, Some(1), "{said}");
+    assert!(!said.contains("ran "), "{said}");
+    assert!(said.contains("aas exec home   (without an owner"), "{said}");
+    assert!(!said.contains("--together"), "{said}");
+    let (_, said) = f.run("project", &["exec", "work", "-p", "hello"]);
     assert!(said.contains("ran work"), "{said}");
-    assert!(said.contains("To use it:  aas exec home"), "{said}");
+    assert!(said.contains("aas picks no other by itself"), "{said}");
+    // The table names it as well.
+    let (_, said) = f.run("project", &["usage"]);
+    assert!(
+        said.contains("only by name:  aas exec home  →  claude/home"),
+        "{said}"
+    );
     // The same where several of the owner have nothing left.
     f.run("project", &["owner", "tight", "company"]);
     let (_, said) = f.answered(start(&["exec", "claude"]), &["y\n"]);
@@ -1030,7 +1072,7 @@ fn with_nothing_left_of_an_owner_another_one_is_named_before_the_start() {
     // Not for all of them.
     let (_, said) = f.run("project", &["exec", "claude", "--anyway"]);
     assert!(
-        said.contains("ran home") && !said.contains("To use it"),
+        said.contains("ran home") && !said.contains("only by name"),
         "{said}"
     );
 }

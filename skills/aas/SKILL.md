@@ -29,8 +29,8 @@ open; they use up the same quota. To start several agents at once, use `aas exec
 for each, which shares them out over the accounts. Do not change the user's own setting (`aas spread`).
 Repeat `--exclude <name>` to exclude accounts already attempted.
 Reasons `not_for_this_folder` and `kept_for_another_folder` come from the user's
-folder rules (`aas here`), `other_owner` from what the user said about whose the
-accounts are (`aas owner`), `owner_unclear` if aas cannot tell which of them is
+folder rules (`aas here`), `other_owner` from whose the accounts are, by what the
+user said (`aas owner`) or else by the domains of their emails, `owner_unclear` if aas cannot tell which of them is
 in use: never use such an account, nor `--anyway`, unless the
 user asks for it. Run aas in the project folder, so that its rule applies.
 An entry with reason `hidden` was set aside by the user: never pick it as an

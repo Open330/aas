@@ -278,8 +278,8 @@ enum Command {
         #[arg(value_parser = ["on", "off"])]
         state: Option<String>,
     },
-    /// Two questions: may plain `claude` and `codex` start through aas, and are the accounts to be kept
-    /// apart by whose they are. Nothing changes without a yes.
+    /// Ask whether plain `claude` and `codex` may start through aas, and show which accounts are kept
+    /// apart. Nothing changes without a yes.
     Setup,
     /// Remove a stored account.
     #[command(visible_alias = "rm")]

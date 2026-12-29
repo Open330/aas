@@ -93,7 +93,7 @@ cargo install --path crates/aas-cli --locked   # -> ~/.cargo/bin/aas
 ```bash
 aas load                      # keep the logins your CLIs use now
 aas login claude work         # add another account; a browser opens
-aas setup                     # two questions, once: see below
+aas setup                     # one question, once: see below
 aas usage                     # what every account has left, and which one is next
 ```
 
@@ -114,7 +114,7 @@ limit too, and keep to the accounts of a folder. Enter alone means no, and nothi
 you store a second account.
 
 **Company and private accounts stay apart.** If your logins have different email domains, aas picks only among those of
-your default account's domain, and sends no conversation to another without your `y`. Addresses of public services such
+your default account's domain, and at a usage limit sends a conversation to another only after your `y`. Addresses of public services such
 as gmail.com, and accounts without a known email, count as one group. Say it yourself with `aas owner work acme`, or
 let aas pick among all: `aas owner --together`.
 

@@ -71,8 +71,8 @@ fn say_apart(groups: &[(Option<&str>, Vec<&AccountRecord>)]) {
         eprintln!("  {}  {}", owner.unwrap_or("others"), ids(of));
     }
     eprintln!(
-        "  By a provider's name (aas exec claude) it picks only among those of your default account, and it sends \
-         a conversation to the others only after your y.\n  \
+        "  By a provider's name (aas exec claude) it picks only among those of your default account's domain. At a \
+         usage limit a conversation goes to the others only after your y.\n  \
          Whose one is, if not its domain's:  aas owner <account> <whose>\n  \
          Pick among all of them instead:      aas owner --together"
     );
@@ -171,6 +171,22 @@ fn ask(store: &AccountStore, again: bool, stored: &[String]) -> anyhow::Result<(
         if again {
             say_apart(&groups);
             remember(|asked| asked.apart = true)?;
+        } else if asked().apart {
+            // It was told with the accounts of then.
+            let new = accounts.iter().filter(|a| a.said_owner().is_none());
+            for account in new.filter(|a| stored.contains(&format!("{}/{}", a.provider, a.name))) {
+                let id = format!("{}/{}", account.provider, account.name);
+                match account.owner() {
+                    Some(domain) => ui::hint(format!(
+                        "{id} is of {domain}, by its email: aas does not go to it from accounts of others by itself"
+                    )),
+                    None => ui::hint(format!(
+                        "{id} is of no company, by its email, so it does not stand in for a company's accounts. If it \
+                         should:  aas owner {} <whose>",
+                        shell_arg(&account.name)
+                    )),
+                }
+            }
         } else {
             say_apart_once(store);
         }

@@ -211,9 +211,9 @@ aas never goes from one owner's account to another's by itself. As long as you s
 | Your accounts | What aas does |
 |---|---|
 | All emails of one domain | Picks among all of them |
-| Emails of different domains, as company.example and home.example | Each domain is an owner of its own |
+| Emails of different domains, of whichever provider, as company.example and home.example | Each domain is an owner of its own |
 | Public mail services, as gmail.com, outlook.com or naver.com | No owner; all of these belong together |
-| No known email, as with API keys and long-lived tokens | No owner; they belong with the ones above, not with a company's |
+| No known email, as with API keys and long-lived tokens | No owner; they belong with the ones above. Next to accounts of several domains they do not stand in for a company's |
 
 If that is not right for an account, say whose it is:
 
@@ -226,7 +226,7 @@ Or note the email that a token does not tell: `aas email <account> <address>`.
 
 `aas owner --together` lets emails say nothing, so that aas picks among all accounts that you gave no owner;
 `aas owner --by-email` keeps them apart again. Without a default account (`aas switch`, or the login the CLI has now)
-aas picks among all as well; but if you gave an owner to any and it cannot tell whose the current login is, it starts
+aas picks among all as well, except to go on with a conversation; but if you gave an owner to any and it cannot tell whose the current login is, it starts
 nothing and asks you to name an account.
 
 When you store a second Claude or Codex account in a terminal, aas says once which accounts it keeps apart, and asks
@@ -235,8 +235,10 @@ whether plain `claude` and `codex` may start through aas. `aas setup` does both 
 - `aas exec claude` picks among the accounts of the same owner as your default account (`aas switch`). To pick
   among all of them: `aas exec claude --anyway`. An account that you name runs, unless the folder is
   kept to other accounts.
-- If none of them has quota left, aas asks before it starts whether to use another owner's account, or without
-  a terminal names the one that has some.
+- If none of them has more than a tenth of its quota left, aas asks before it starts whether to use another owner's
+  account. Without a terminal it starts nothing if the account has nothing left at all, and names the one that has.
+- An agent that is told to go on with a conversation (`aas exec claude -- --continue`) opens it on the account that is
+  picked for your default one. aas cannot tell which account it was held on; name that one if it was another owner's.
 - At the usage limit the next account of the same owner is offered. If there is none with quota left, aas names
   the best other one and whose it is, and moves the conversation only after a `y`; Enter alone means no.
 - In a folder kept to its accounts the folder decides which are picked. `aas here acme` names all accounts that
@@ -345,7 +347,7 @@ request is blocked. Start with `--fallback` to handle that case at the proxy lay
 | `here [account…]` `--shared <account>`, `--setup`, `--clear`, `--list` | Show or set the accounts that this folder and everything below it may use ([Accounts of a folder](#accounts-of-a-folder)). |
 | `owner [account] [owner]` `--clear`, `--together`, `--by-email` | Say whose an account is, so that aas does not go from one owner's to another's by itself ([Whose account it is](#whose-account-it-is)). |
 | `sessions [provider]` `--json` | List the open sessions that aas started: account, folder, how long, and the process id ([Several sessions at once](#several-sessions-at-once)). |
-| `setup` | Ask whether plain `claude` and `codex` may start through aas, and whether accounts of different email domains are kept apart ([Whose account it is](#whose-account-it-is)). |
+| `setup` | Ask whether plain `claude` and `codex` may start through aas, and show which accounts are kept apart ([Whose account it is](#whose-account-it-is)). |
 | `spread [on\|off]` | Share new sessions out over the accounts by quota and open sessions, or say whether that is on. Off unless you turn it on. |
 | `sharing <name>` *share flags* | Show or change which state (sessions/skills/agents/hooks/settings) an isolated profile shares from the provider's home. |
 | `rename <from> <to>` | Rename an account, moving its profile home + markers. Codex rollout index paths follow the move; close its sessions and daemon first. |

@@ -557,6 +557,20 @@ fn opens_a_conversation(agent: &str, args: &[String]) -> bool {
     true
 }
 
+/// Whether the agent is asked to open a conversation that is there already.
+pub(crate) fn resumes(agent: &str, args: &[String]) -> bool {
+    if agent == "codex" {
+        return args.iter().any(|word| word == "resume" || word == "fork");
+    }
+    args.iter().any(|word| {
+        matches!(
+            word.as_str(),
+            "-c" | "--continue" | "-r" | "--resume" | "--from-pr" | "--session"
+        ) || word.starts_with("--resume=")
+            || word.starts_with("--session=")
+    })
+}
+
 /// Whether the account's conversations are the ones that others see as well.
 pub(crate) fn shares_conversations(account: &AccountRecord) -> bool {
     let share = account.share.as_ref();
@@ -838,42 +852,72 @@ pub fn can_ask_at_start(
         && store.list(Some(provider))?.len() > 1)
 }
 
-/// Which account has quota left where none of the same owner has, for a run that asks nothing.
-pub async fn say_others(store: &AccountStore, from: &AccountRecord) {
-    if let Ok(Some(next)) = next(store, from).await {
-        if next.crosses {
-            say_crossing(&next, from);
-            eprintln!(
-                "     To use it:  aas exec {}",
-                shell_arg(&next.account.name)
-            );
-        }
-    }
-}
-
-/// Before the agent starts on an account that has nothing left: the next one, if the person takes
-/// it. Nothing is said if there is nobody to ask or no other account.
-pub async fn offer_at_start(
+/// Do not start on an account that has nothing left where another owner's has, and nobody can be
+/// asked: the agent would only fail.
+pub async fn refuse_spent(
     store: &AccountStore,
     from: &AccountRecord,
     window: &str,
+    always: &str,
+) -> anyhow::Result<()> {
+    let Ok(Some(next)) = next(store, from).await else {
+        return Ok(());
+    };
+    if !next.crosses {
+        return Ok(());
+    }
+    anyhow::bail!(
+        "{0}/{1} has nothing left of its {window}, nor has any other {0} account {2}. Nothing was started.\n  \
+         Run the next one:      aas exec {3}   ({4}; {5})\n  \
+         Try this one anyway:   aas exec {6}\n  \
+         Pick among them all:   aas exec {0} --anyway{always}",
+        from.provider,
+        from.name,
+        whose(from.owner()),
+        shell_arg(&next.account.name),
+        whose(next.account.owner()),
+        next.summary,
+        shell_arg(&from.name)
+    )
+}
+
+/// Before the agent starts on an account that has nothing left, or hardly anything where the others
+/// are of another owner: the next one, if the person takes it. Nothing is said if there is nobody to ask or no other account.
+pub async fn offer_at_start(
+    store: &AccountStore,
+    from: &AccountRecord,
+    (window, left): (&str, f64),
     rest: &[String],
 ) -> anyhow::Result<Option<AccountRecord>> {
     if !can_ask_at_start(store, from, rest)? {
         return Ok(None);
     }
     let provider = &from.provider;
-    if let Ok(mut spent) = SPENT.lock() {
-        spent.push(from.name.clone());
+    if left <= 0.0 {
+        if let Ok(mut spent) = SPENT.lock() {
+            spent.push(from.name.clone());
+        }
     }
     let Some(next) = next(store, from).await.unwrap_or_default() else {
         return Ok(None);
     };
     let place = crate::here::Place::by_folder(store, provider)?;
-    eprintln!(
-        "aas: {provider}/{} has nothing left of its {window}",
-        from.name
-    );
+    if left > 0.0 {
+        // It was the best of its owner, so only another owner's with more is worth a question.
+        let more = super::least_left(&next.account).is_none_or(|(_, more)| more > 10.0);
+        if !next.crosses || !more {
+            return Ok(None);
+        }
+        eprintln!(
+            "aas: {provider}/{} has only {left:.0}% left of its {window}",
+            from.name
+        );
+    } else {
+        eprintln!(
+            "aas: {provider}/{} has nothing left of its {window}",
+            from.name
+        );
+    }
     say_crossing(&next, from);
     let to = next.account;
     eprintln!("     Next: {}", next.summary);
@@ -885,7 +929,7 @@ pub async fn offer_at_start(
     } else {
         String::new()
     };
-    let question = format!("     Start on {}{of} instead?", to.name);
+    let question = format!("     Start on {}{of} instead of {}?", to.name, from.name);
     if !yes(question, !next.crosses && enter_is_yes(&place, from)).await? {
         return Ok(None);
     }
