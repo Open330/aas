@@ -520,15 +520,29 @@ pub fn owner(
         }
         return Ok(());
     };
-    if let Some(second) = owner.filter(|_| matches!(store.get_by_name(word), Ok(None))) {
-        anyhow::ensure!(
-            store.get_by_name(second)?.is_none(),
-            "The account comes first: aas owner {} {}",
-            shell_arg(second),
-            shell_arg(word)
-        );
-    }
-    let account = accounts(store, &[word.to_string()], "aas owner")?.remove(0);
+    let account = match accounts(store, &[word.to_string()], "aas owner") {
+        Ok(mut found) => found.remove(0),
+        Err(error) => {
+            // The other way round: the first one is an owner that is known already.
+            let all = store.list(None)?;
+            let is_owner = all
+                .iter()
+                .any(|a| a.owner().is_some() && aas_core::model::same_owner(a.owner(), Some(word)));
+            return Err(match owner {
+                Some(second) if store.get_by_name(second)?.is_some() => {
+                    let swapped = format!("aas owner {} {}", shell_arg(second), shell_arg(word));
+                    if is_owner {
+                        anyhow::anyhow!("The account comes first: {swapped}")
+                    } else {
+                        anyhow::anyhow!(
+                            "{error}\n  The account comes first, then whose it is:  {swapped}"
+                        )
+                    }
+                }
+                _ => error,
+            });
+        }
+    };
     let id = format!("{}/{}", account.provider, account.name);
     if clear {
         store.set_owner(&account.provider, &account.name, None)?;

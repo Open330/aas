@@ -219,13 +219,13 @@ pub async fn print_next(store: &AccountStore, ranked: &[Candidate]) -> anyhow::R
                 "  {start:15}   starts nothing: aas cannot tell whose account the CLI is signed in to. Choose the \
                  default:  aas switch <account>"
             )),
+            // Others may have plenty, and are only not picked.
+            None if of.iter().any(|c| c.reason == "other_owner") => lines.push(format!(
+                "  {start:15}   none of the accounts it picks from is known to have quota left; another owner's runs \
+                 if you name it"
+            )),
             None => lines.push(format!(
-                "  {start:15}   no account is known to have quota left{}",
-                if of.iter().any(|c| c.reason == "other_owner") {
-                    " (other owners' are not counted)"
-                } else {
-                    ""
-                }
+                "  {start:15}   no account is known to have quota left"
             )),
         }
         let now = now_ms();

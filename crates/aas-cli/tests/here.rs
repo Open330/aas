@@ -719,4 +719,9 @@ fn an_owner_before_its_account_is_told_the_order() {
     let f = Fixture::new();
     let said = f.refused("home", &["owner", "acme", "client"]);
     assert!(said.contains("aas owner client acme"), "{said}");
+    // An owner may be called as an account is.
+    f.ok("home", &["owner", "claude/client", "home"]);
+    assert_eq!(f.ok("home", &["owner", "client"]).trim(), "home");
+    let said = f.refused("home", &["owner", "clinet", "home"]);
+    assert!(said.contains("not found: clinet"), "{said}");
 }
