@@ -30,6 +30,19 @@ work|tight) echo '{"type":"assistant","isApiErrorMessage":true,"error":"rate_lim
 esac
 "#;
 
+/// One file for each Keychain item.
+const SECURITY: &str = r#"
+dir=$(dirname "$0")/items; mkdir -p "$dir"
+if [ "$1" = -q ]; then
+  read -r line
+  service=$(printf '%s' "$line" | sed 's/^add-generic-password -s "\([^"]*\)".*/\1/')
+  printf '%s' "$line" | sed 's/.* -X //' | xxd -r -p > "$dir/$service"
+  exit
+fi
+[ "$1" = find-generic-password ] && [ -e "$dir/$3" ] && exec cat "$dir/$3"
+exit 44
+"#;
+
 /// Another conversation of the folder, closed just before.
 const BEFORE: &str = r#"{"type":"assistant","timestamp":"2026-01-01T00:00:00.000Z"}"#;
 
@@ -60,9 +73,9 @@ impl Fixture {
         }
         let f = Self {
             dir: dir.canonicalize().unwrap(),
-            server: usage_server(),
+            server: usage_server(dir.join("spent")),
         };
-        f.program("security", "exit 44");
+        f.program("security", SECURITY);
         f.program("claude", CLAUDE);
         f.program("codex", CODEX);
         let jwt = "e30.eyJleHAiOjQwMDAwMDAwMDB9.sig";
@@ -111,6 +124,8 @@ impl Fixture {
             .env("HOME", self.dir.join("home"))
             .env("SHELL", "/bin/zsh")
             .env("BEFORE", BEFORE)
+            // The wrappers do not count for a program in the temporary directory.
+            .env("TMPDIR", "/nowhere")
             .env("NO_COLOR", "1")
             .env("AAS_CONFIG_DIR", self.dir.join("aas"))
             .env("AAS_NO_KEYCHAIN", "1")
@@ -173,7 +188,7 @@ impl Drop for Fixture {
 }
 
 /// By these readings `work` has the most left, then `tight`: both are behind what really happens.
-fn usage_server() -> String {
+fn usage_server(spent: PathBuf) -> String {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     std::thread::spawn(move || {
@@ -189,6 +204,7 @@ fn usage_server() -> String {
             }
             let request = String::from_utf8_lossy(&request).to_lowercase();
             let used = match () {
+                () if request.contains("bearer work") && spent.exists() => 100,
                 () if request.contains("bearer work") => 2,
                 () if request.contains("bearer tight") => 5,
                 () => 30,
@@ -307,5 +323,72 @@ fn nothing_is_offered_for_a_conversation_that_is_kept_or_not_certain() {
         ),
     );
     let (_, said) = f.run("project", &["exec", "work"]);
-    assert!(!said.contains("--resume"), "{said}");
+    assert!(said.contains("cannot tell which was this one"), "{said}");
+    assert!(!said.contains(ID), "{said}");
+}
+
+#[test]
+fn plain_claude_goes_on_too_once_it_is_set_up() {
+    let f = Fixture::new();
+    let hint = "aas shim install --setup";
+    let (_, said) = f.run("project", &["switch", "work"]);
+    assert!(said.contains(hint), "{said}");
+    let startup = f.dir.join("home/.zshrc");
+    std::fs::write(&startup, "alias a=b").unwrap();
+    for _ in 0..2 {
+        let (code, said) = f.run("project", &["shim", "install", "--setup"]);
+        assert_eq!(code, Some(0), "{said}");
+    }
+    let shims = f.dir.join("aas/shims");
+    let text = std::fs::read_to_string(&startup).unwrap();
+    let line = format!("export PATH=\"{}:$PATH\"", shims.display());
+    assert!(text.starts_with("alias a=b\n"), "{text}");
+    assert_eq!(text.lines().filter(|l| *l == line).count(), 1, "{text}");
+    let (_, said) = f.run("project", &["switch", "work"]);
+    assert!(!said.contains(hint), "{said}");
+
+    let claude = shims.join("claude");
+    crate::test_program::settle(&claude);
+    let aas = f.command("project", &[]);
+    let mut plain = Command::new(&claude);
+    plain
+        .current_dir(aas.get_current_dir().unwrap())
+        .env_clear();
+    for (name, value) in aas.get_envs() {
+        plain.env(name, value.unwrap());
+    }
+    let path = format!("{}:{}/bin:/usr/bin:/bin", shims.display(), f.dir.display());
+    plain.env("PATH", path);
+    let (code, said) = f.answered(plain, &["n\n"]);
+    assert_eq!(code, Some(3), "{said}");
+    assert!(said.contains("ran work"), "{said}");
+    assert!(said.contains("on tight instead of work?"), "{said}");
+
+    let (code, said) = f.run("project", &["remove", "claude", "nosuch", "--yes"]);
+    assert_eq!(code, Some(1), "{said}");
+}
+
+#[test]
+fn an_account_with_nothing_left_is_not_started_without_asking() {
+    let f = Fixture::new();
+    std::fs::write(f.dir.join("spent"), "").unwrap();
+    f.run("project", &["usage"]);
+    let start = || f.command("project", &["exec", "work", "--model", "opus"]);
+    f.run("project", &["hide", "tight"]);
+    let (_, said) = f.answered(start(), &["y\n"]);
+    assert!(
+        said.contains("claude/work has nothing left of its 5h"),
+        "{said}"
+    );
+    assert!(said.contains("Start on home instead? [y/N]"), "{said}");
+    assert!(said.contains("ran home with: --model opus"), "{said}");
+    assert!(!said.contains("ran work"), "{said}");
+    // The person may know better, and is asked again when it does end there.
+    let (_, said) = f.answered(start(), &["\n", "y\n"]);
+    assert!(said.contains("ran work with: --model opus"), "{said}");
+    assert!(said.contains("ran home with: --resume"), "{said}");
+    // Nobody to ask: it starts as it was told to.
+    let (_, said) = f.run("project", &["exec", "work"]);
+    assert!(said.contains("ran work"), "{said}");
+    assert!(!said.contains("Start on"), "{said}");
 }

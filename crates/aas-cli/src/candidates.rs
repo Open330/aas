@@ -240,8 +240,8 @@ pub fn print_next(store: &AccountStore, ranked: &[Candidate]) -> anyhow::Result<
         {
             if shared(&active.name)? && shared(&next.name)? {
                 lines.push(format!(
-                    "  {:15}   go on with your last conversation in this folder:  aas exec {provider} -- {last}",
-                    ""
+                    "  {:15}   go on with your last conversation in this folder, then on {}:  aas exec {provider} -- {last}",
+                    "", next.name
                 ));
             }
         }

@@ -14,7 +14,10 @@ All notable user-facing changes are recorded here. The format follows
   not picked elsewhere, unless named with `--shared`. `aas here` shows the rule, `--list` every folder, `--clear` removes it.
 - When a Claude Code or Codex conversation started through aas ends at the usage limit, aas offers to open the
   same conversation on the next account with quota, or without a terminal prints the command. Only accounts
-  that may run in the folder and share their conversations are offered.
+  that may run in the folder and share their conversations are offered. If it is known at the start that the
+  account has nothing left, aas asks then whether to use the next one.
+- `aas shim install --setup` puts the wrappers first on `PATH` in new terminals, with one line in the shell's
+  startup file. `aas switch` mentions it as long as plain `claude` or `codex` starts without aas.
 - `aas candidates` has the reasons `not_for_this_folder` and `kept_for_another_folder`, and `aas list` shows
   the folder an account is kept for.
 
@@ -36,6 +39,7 @@ All notable user-facing changes are recorded here. The format follows
 - `aas switch` says so if the terminal stays on another account because of `aas export`.
 - `aas candidates` takes the provider without `--provider` too, and `usage`, `list`, `login` and `--fallback`
   suggest a command for a mistyped name or a wrong order, as the other commands do.
+- `aas remove <provider> <name>` fails if there is no such account, instead of a warning only.
 - `aas remove` asks first, and where nobody can answer, as in a script, it now needs `--yes`.
 - `aas switch` says which account was active before, and how to go back.
 - `aas login <provider>` without a name stops if other accounts of the provider are stored, instead of adding

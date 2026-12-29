@@ -202,12 +202,15 @@ aas: claude/work: You've hit your session limit · resets 3pm
 
 - `y` opens the same conversation there, with the model and permission options it was started with. Your default
   login stays as it was. Otherwise aas prints the command for later: `aas exec home -- --resume <id>`.
+- If aas already knows that nothing is left when you start (`aas usage` or an earlier session showed it), it asks
+  before the start whether to use the next account instead.
 - In a folder kept to its accounts (below) only those are offered, and Enter alone means yes.
 - Without a terminal, or for `claude -p` and `codex exec`, nothing is asked: only the command is printed.
-- It works for what `aas exec` starts, and for plain `claude` and `codex` with aas's wrappers (`aas shim install`).
+- It works for what `aas exec` starts, and for plain `claude` and `codex` with aas's wrappers. Set those up
+  once with `aas shim install --setup`, which adds one line to your shell's startup file.
   An account that keeps its conversations to itself (`aas sharing`) is neither left nor offered this way.
 - aas finds this out from the conversation file the agent keeps on this computer. If two sessions of one folder
-  cannot be told apart, it offers nothing.
+  cannot be told apart, it gives the command that lets you choose.
 
 To go on in the middle of an answer, without closing the agent, start with `--fallback` (see below).
 

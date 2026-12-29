@@ -33,7 +33,8 @@ pub struct Watch {
 
 /// A conversation that ended at a usage limit.
 struct Stopped {
-    id: String,
+    /// Unknown if others of this folder were written to at the same time.
+    id: Option<String>,
     /// What the agent said.
     why: String,
 }
@@ -65,7 +66,12 @@ impl Watch {
             if let Some(id) = self.session_of(&file) {
                 self.own = Some(id);
             }
-            tokio::time::sleep(Duration::from_secs(2)).await;
+            // Often at first, for a session that ends at once.
+            let young = self
+                .since
+                .elapsed()
+                .is_ok_and(|age| age < Duration::from_secs(5));
+            tokio::time::sleep(Duration::from_millis(if young { 200 } else { 2000 })).await;
         }
     }
 
@@ -79,7 +85,7 @@ impl Watch {
     }
 
     /// The conversation of this run, if a usage limit ended it. Another one in the same folder at
-    /// the same time is not taken for it: if it is not certain which one is meant, there is none.
+    /// the same time is not taken for it.
     fn stopped(&self) -> Option<Stopped> {
         let mut changed = match self.provider.as_str() {
             "claude" => self.claude_conversations(),
@@ -89,15 +95,22 @@ impl Watch {
             changed.retain(|(id, _)| id == own);
         }
         // The file may have been written in the second before this run; what it says is exact.
-        let mut during = changed.into_iter().filter_map(|(id, file)| {
-            let end = tail(&file)?;
-            said_since(&end, &self.since_iso).then_some((id, end))
-        });
-        let (Some((id, end)), None) = (during.next(), during.next()) else {
-            return None;
-        };
-        let why = limit_at_the_end(&self.provider, &end, &self.since_iso)?;
-        Some(Stopped { id, why })
+        let during: Vec<_> = changed
+            .into_iter()
+            .filter_map(|(id, file)| {
+                let end = tail(&file)?;
+                let why = || limit_at_the_end(&self.provider, &end, &self.since_iso);
+                said_since(&end, &self.since_iso).then(|| (id, why()))
+            })
+            .collect();
+        let certain = during.len() == 1;
+        let (id, why) = during
+            .into_iter()
+            .find_map(|(id, why)| why.map(|why| (id, why)))?;
+        Some(Stopped {
+            id: certain.then_some(id),
+            why,
+        })
     }
 
     fn changed_since(&self, file: &Path) -> bool {
@@ -354,6 +367,22 @@ pub async fn offer(
         return Ok(None);
     };
     let provider = &from.provider;
+    if stopped.id.is_none() {
+        // It may be the other one that ran out, so nothing is concluded about this account.
+        let open = if provider == "claude" {
+            "--resume"
+        } else {
+            "resume"
+        };
+        eprintln!(
+            "aas: a conversation of this folder ended at a usage limit, but several ran at the same \
+             time and aas cannot tell which was this one.\n     To choose it from a list and go on \
+             with another account:  aas exec {provider} -- {open}"
+        );
+        return Ok(None);
+    }
+    // What was measured before is no longer true.
+    aas_core::usage_cache::clear(&format!("{provider}/{}", from.name));
     if let Ok(mut spent) = SPENT.lock() {
         spent.push(from.name.clone());
     }
@@ -376,7 +405,8 @@ pub async fn offer(
         );
         return Ok(None);
     };
-    let (args, left_out) = again(provider, &stopped.id, forward);
+    let id = stopped.id.unwrap_or_default();
+    let (args, left_out) = again(provider, &id, forward);
     let mut rest: Vec<String> = options.iter().map(|option| option.to_string()).collect();
     rest.push("--".to_string());
     rest.extend(args);
@@ -403,23 +433,62 @@ pub async fn offer(
             to.name, from.name
         )
     };
-    // The agent had Ctrl-C for itself; here it means no.
-    let asked = tokio::task::spawn_blocking(move || {
-        forget_typed();
-        crate::ui::ask_or(&question, decided)
-    });
-    let yes = tokio::select! {
-        answer = asked => answer??,
-        _ = tokio::signal::ctrl_c() => {
-            eprintln!("\n     Later:  {command}");
-            std::process::exit(130);
-        }
-    };
-    if yes == Some(true) {
+    if yes(question, decided).await? {
         return Ok(Some((to.name, rest)));
     }
     eprintln!("     Later:  {command}");
     Ok(None)
+}
+
+/// Ask in the terminal. The agent had Ctrl-C for itself; here it stops aas.
+async fn yes(question: String, default: bool) -> anyhow::Result<bool> {
+    let asked = tokio::task::spawn_blocking(move || {
+        forget_typed();
+        crate::ui::ask_or(&question, default)
+    });
+    tokio::select! {
+        answer = asked => Ok(answer?? == Some(true)),
+        _ = tokio::signal::ctrl_c() => {
+            eprintln!();
+            std::process::exit(130);
+        }
+    }
+}
+
+/// Before the agent starts on an account that has nothing left: the next one, if the person takes
+/// it. Nothing is said if there is nobody to ask or no other account.
+pub async fn offer_at_start(
+    store: &AccountStore,
+    from: &AccountRecord,
+    window: &str,
+    rest: &[String],
+) -> anyhow::Result<Option<AccountRecord>> {
+    let provider = &from.provider;
+    let can_ask = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
+    let fallback = |word: &String| word == "--fallback" || word.starts_with("--fallback=");
+    if !can_ask
+        || asks_nothing(provider, rest)
+        || rest.iter().take_while(|word| *word != "--").any(fallback)
+        // What it was asked to open would not be there.
+        || !shares_conversations(from)
+        || store.list(Some(provider))?.len() < 2
+    {
+        return Ok(None);
+    }
+    if let Ok(mut spent) = SPENT.lock() {
+        spent.push(from.name.clone());
+    }
+    let Some((to, summary)) = next(store, from).await.unwrap_or_default() else {
+        return Ok(None);
+    };
+    let place = crate::here::Place::now(store, provider)?;
+    eprintln!(
+        "aas: {provider}/{} has nothing left of its {window}",
+        from.name
+    );
+    eprintln!("     Next: {summary}");
+    let question = format!("     Start on {} instead?", to.name);
+    Ok(yes(question, place.is_limited()).await?.then_some(to))
 }
 
 /// What was typed for the agent is not an answer.

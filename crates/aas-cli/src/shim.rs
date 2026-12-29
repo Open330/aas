@@ -31,6 +31,10 @@ pub enum ShimAction {
         /// Pin a specific executable instead of the first on PATH (requires one provider).
         #[arg(long, value_name = "PATH")]
         bin: Option<PathBuf>,
+        /// Also put the shims first on PATH in new terminals: adds one line to the shell's startup
+        /// file.
+        #[arg(long)]
+        setup: bool,
     },
     /// Remove installed shims (default: all).
     Uninstall {
@@ -300,7 +304,11 @@ fn set_executable(path: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-pub fn install(providers: &[String], bin_override: Option<&Path>) -> anyhow::Result<()> {
+pub fn install(
+    providers: &[String],
+    bin_override: Option<&Path>,
+    setup: bool,
+) -> anyhow::Result<()> {
     anyhow::ensure!(
         bin_override.is_none() || providers.len() == 1,
         "--bin requires exactly one provider"
@@ -338,11 +346,45 @@ pub fn install(providers: &[String], bin_override: Option<&Path>) -> anyhow::Res
     ui::hint(format!("shim dir: {}", dir.display()));
     if path_has_precedence(&dir) {
         ui::success("shim directory already precedes the real CLIs on PATH.");
+    } else if setup && !cfg!(windows) {
+        let (file, line) = path_line();
+        if !has_line(&file, &line) {
+            add_line(&file, &line).map_err(|error| {
+                anyhow::anyhow!("could not add the line to {}: {error}", file.display())
+            })?;
+        }
+        ui::success(format!(
+            "every new terminal starts them through aas ({} puts the shim directory first on PATH)",
+            file.display()
+        ));
+        ui::warn(format!(
+            "not in this terminal yet. Open a new one, or run:  {line}"
+        ));
     } else {
         ui::warn("the shim directory is not ahead of the real CLIs on PATH yet — add:");
         println!("  export PATH=\"{}:$PATH\"", dir.display());
+        if !cfg!(windows) {
+            ui::hint("or let aas add it to your shell's startup file:  aas shim install --setup");
+        }
     }
     Ok(())
+}
+
+/// Say what plain `claude` misses when it does not start through aas.
+pub(crate) fn hint_set_up(provider: &str) {
+    if cfg!(windows) || !matches!(provider, "claude" | "codex") {
+        return;
+    }
+    let (file, line) = path_line();
+    let Some(bin) = agent_bin(provider).filter(|bin| !follows(bin)) else {
+        return;
+    };
+    if !has_line(&file, &line) {
+        ui::hint(format!(
+            "plain `{bin}` starts without aas, so aas cannot go on with another account when this \
+             one runs out. To change that, once:  aas shim install --setup"
+        ));
+    }
 }
 
 /// Put the wrapper for `provider` in place, or bring it up to date, keeping the CLI it runs.
@@ -601,10 +643,11 @@ mod tests {
 
     #[test]
     fn explicit_selection_requires_one_provider() {
-        assert!(install(&[], Some(Path::new("/bin/codex"))).is_err());
+        assert!(install(&[], Some(Path::new("/bin/codex")), false).is_err());
         assert!(install(
             &["codex".into(), "claude".into()],
-            Some(Path::new("/bin/codex"))
+            Some(Path::new("/bin/codex")),
+            false
         )
         .is_err());
     }

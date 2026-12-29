@@ -497,9 +497,11 @@ async fn main() {
             no_prune,
         } => update::run(&providers, dry_run, no_prune).await,
         Command::Shim { action } => match action {
-            shim::ShimAction::Install { providers, bin } => {
-                shim::install(&providers, bin.as_deref())
-            }
+            shim::ShimAction::Install {
+                providers,
+                bin,
+                setup,
+            } => shim::install(&providers, bin.as_deref(), setup),
             shim::ShimAction::Uninstall { providers } => shim::uninstall(&providers),
             shim::ShimAction::Status => shim::status(),
         },
@@ -1688,6 +1690,9 @@ async fn cmd_switch(store: &AccountStore, a: &str, b: Option<&str>) -> anyhow::R
         ));
     }
     here::warn_shell(store, adapter.id(), &name)?;
+    if store.list(Some(adapter.id()))?.len() > 1 {
+        shim::hint_set_up(adapter.id());
+    }
     if let Some(folders) = here::kept_folders(&prov, &name) {
         ui::hint(format!(
             "it is kept for {folders}, so elsewhere another account is started unless you name it"
@@ -1791,18 +1796,23 @@ fn cmd_remove(store: &AccountStore, args: &[String], yes: bool) -> anyhow::Resul
         aas_core::keyed_lock::acquire("credential-lifecycle", &provider_key).map_err(|error| {
             anyhow::anyhow!("could not acquire {provider_key} lifecycle lock: {error}")
         })?;
+    let mut cleaned = false;
     match secure_store::cleanup_quarantines(&prov, &name) {
-        Ok(count) if count > 0 => ui::success(format!(
-            "Cleaned {count} deferred profile tombstone(s) for {prov}/{name}"
-        )),
+        Ok(count) if count > 0 => {
+            cleaned = true;
+            ui::success(format!(
+                "Cleaned {count} deferred profile tombstone(s) for {prov}/{name}"
+            ));
+        }
         Ok(_) => {}
         Err(error) => ui::warn(format!("Deferred cleanup is still blocked: {error}")),
     }
     let Some(acct) = store.get(&prov, &name)? else {
-        ui::warn(format!("Not found: {prov}/{name}"));
-        if let [typed, name] = args {
-            ui::hint(names::not_found(store, "aas remove", Some(typed), name).to_string());
-        }
+        // Asked again to clean up what an earlier removal had to leave.
+        anyhow::ensure!(
+            cleaned,
+            names::not_found(store, "aas remove", args.first().map(String::as_str), &name)
+        );
         return Ok(());
     };
     if !yes {

@@ -731,10 +731,10 @@ pub fn run(
                     all.push(entry.provider.clone());
                 }
             }
-            anyhow::ensure!(
-                !all.is_empty(),
-                "No folder has accounts of its own yet. In a project folder: aas here <account> --setup"
-            );
+            if all.is_empty() {
+                // Useful without a rule too: plain `claude` then goes on when an account runs out.
+                return crate::shim::install(&[], None, true);
+            }
             all.iter()
                 .for_each(|provider| crate::shim::ensure(provider));
             return print_bare(&all, true);

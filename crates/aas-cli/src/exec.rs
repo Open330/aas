@@ -582,8 +582,8 @@ async fn resolve_exec_target(
             return Ok((picked.unwrap_or(account), rest.to_vec()));
         }
         place.check(&account.provider, &account.name)?;
-        say_nearly_out(store, &account)?;
-        return Ok((account, rest.to_vec()));
+        let other = say_nearly_out(store, &account, rest).await?;
+        return Ok((other.unwrap_or(account), rest.to_vec()));
     }
     let Some(provider) = normalize_provider(name) else {
         if store.resolve_run_target(name)?.is_none() {
@@ -638,7 +638,13 @@ async fn resolve_exec_target(
 
 /// An account that nobody ranked may be nearly out. Said only from a reading that is there already:
 /// a start does not wait for one. What was used an hour ago is still used until the window resets.
-fn say_nearly_out(store: &AccountStore, account: &aas_core::AccountRecord) -> anyhow::Result<()> {
+/// If nothing at all is left, a person is asked whether to start on the next account, which is
+/// returned then.
+async fn say_nearly_out(
+    store: &AccountStore,
+    account: &aas_core::AccountRecord,
+    rest: &[String],
+) -> anyhow::Result<Option<aas_core::AccountRecord>> {
     const HOUR_MS: i64 = 3_600_000;
     let provider = &account.provider;
     let now = crate::candidates::now_ms();
@@ -651,15 +657,20 @@ fn say_nearly_out(store: &AccountStore, account: &aas_core::AccountRecord) -> an
         let least = measured.min_by(|a, b| left(a).total_cmp(&left(b)))?;
         Some((least.label.clone(), left(least)))
     }) else {
-        return Ok(());
+        return Ok(None);
     };
+    if left <= 0.0 && !carry::is_next() {
+        if let Some(other) = carry::offer_at_start(store, account, &label, rest).await? {
+            return Ok(Some(other));
+        }
+    }
     if left <= 10.0 && store.list(Some(provider))?.len() > 1 {
         eprintln!(
             "aas: {provider}/{} is nearly out: {label} {left:.0}% left. To let aas pick another: aas exec {provider}",
             account.name
         );
     }
-    Ok(())
+    Ok(None)
 }
 
 /// What `aas here` says about the current folder; nothing with `--anyway`.
