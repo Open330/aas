@@ -697,10 +697,10 @@ fn a_nearly_empty_account_is_not_picked_for_its_owner_without_a_word() {
     assert!(said.contains("Start on work without an owner"), "{said}");
 }
 
-/// Until the person has said whether email domains matter, the first nearly empty account asks, and
-/// the answer is kept.
+/// Until the person has said whether email domains matter, a nearly empty account asks one question
+/// of yes or no.
 #[test]
-fn whether_email_domains_matter_is_asked_once_when_it_costs_something() {
+fn a_nearly_empty_account_asks_until_the_person_said_whether_email_domains_matter() {
     let f = Fixture::new();
     f.run("project", &["email", "work", "me@company.example"]);
     f.run("project", &["email", "home", "me@home.example"]);
@@ -736,39 +736,39 @@ fn whether_email_domains_matter_is_asked_once_when_it_costs_something() {
         said.contains("of company.example") && said.contains("aas owner --by-email"),
         "{said}"
     );
-    // Enter alone decides nothing, a word that is no answer is asked about again.
-    let (_, said) = f.answered(start(), &["4\n", "\n"]);
-    assert!(
-        said.contains("[1/2/3]") && said.contains("ran home"),
-        "{said}"
-    );
-    // The question says it; the warning for those who cannot be asked does not come on top.
-    assert!(!said.contains("are not picked, but run by name"), "{said}");
-    assert!(!said.contains("ran work") && !said_file.exists(), "{said}");
-    // A yes from habit sends nothing to another owner: it is asked about again.
-    let (_, said) = f.answered(start(), &["y\n", "n\n", "\n"]);
-    assert!(said.contains("type a number"), "{said}");
-    assert!(
-        said.contains("ran home") && !said.contains("ran work"),
-        "{said}"
-    );
-    // Once.
-    let (_, said) = f.answered(start(), &["1\n", "\n"]);
+    // Enter alone and a no decide nothing for later, and name what does.
+    for answer in ["\n", "n\n"] {
+        left(4.0);
+        let (_, said) = f.answered(start(), &[answer]);
+        assert!(
+            said.contains("Start on work of company.example instead of home? [y/N]"),
+            "{said}"
+        );
+        assert!(
+            said.contains("ran home") && !said.contains("ran work"),
+            "{said}"
+        );
+        assert!(said.contains("aas owner --by-email"), "{said}");
+        // The question says it; the warning for those who cannot be asked does not come on top.
+        assert!(!said.contains("are not picked, but run by name"), "{said}");
+        assert!(!said_file.exists(), "{said}");
+    }
+    // A yes is for this once.
+    let (_, said) = f.answered(start(), &["y\n", "\n"]);
     assert!(
         said.contains("ran work") && !said.contains("ran home"),
         "{said}"
     );
-    assert!(!said_file.exists(), "{said}");
-    // Apart: not asked again while there is something left, and a crossing needs a yes after that.
-    let (_, said) = f.answered(start(), &["3\n"]);
     assert!(
-        said.contains("ran home") && !said.contains("ran work"),
+        said.contains("aas owner --together") && !said_file.exists(),
         "{said}"
     );
+    // Apart: not asked again while there is something left, and a crossing needs a yes after that.
+    f.run("project", &["owner", "--by-email"]);
     left(4.0);
     let (_, said) = f.answered(start(), &[]);
     assert!(
-        said.contains("ran home") && !said.contains("[1/2/3]"),
+        said.contains("ran home") && !said.contains("[y/N]"),
         "{said}"
     );
     let (_, said) = f.run("project", &["usage", "claude"]);
@@ -780,13 +780,7 @@ fn whether_email_domains_matter_is_asked_once_when_it_costs_something() {
         "{said}"
     );
     // Together: the one with more quota from now on, without a question.
-    std::fs::remove_file(&said_file).unwrap();
-    left(4.0);
-    let (_, said) = f.answered(start(), &["2\n", "\n"]);
-    assert!(
-        said.contains("ran work") && said.contains("aas owner --by-email"),
-        "{said}"
-    );
+    f.run("project", &["owner", "--together"]);
     left(4.0);
     let (_, said) = f.run("project", &["exec", "claude"]);
     assert!(said.contains("ran work"), "{said}");
@@ -837,11 +831,11 @@ fn a_script_waits_for_the_word_about_email_domains() {
     for part in [
         "claude/home has only 4% left of its 5h",
         "Nothing was started",
-        ", of company.example\n",
+        ", of company.example:\n",
         "aas exec work -p hello\n",
         "aas exec home -p hello\n",
-        "aas owner --together\n",
-        "aas owner --by-email",
+        "aas owner --together (",
+        "aas owner --by-email (",
     ] {
         assert!(said.contains(part), "{part}: {said}");
     }
@@ -963,7 +957,6 @@ fn the_question_about_email_domains_is_announced_only_where_it_comes() {
         std::fs::write(f.dir.join("aas/usage-cache.json"), cache.to_string()).unwrap();
     };
     let start = |more: &[&str]| f.command("project", &[&["exec", "claude"], more].concat());
-    let said_file = f.dir.join("aas/together.json");
     let aside = "are not picked, but run by name";
     let asks = "whether to start on this one instead";
 
@@ -996,7 +989,7 @@ fn the_question_about_email_domains_is_announced_only_where_it_comes() {
     left(4.0, 80.0);
     let (_, said) = f.answered(start(&["--", "--continue"]), &["\n"]);
     assert!(
-        said.contains("With 1 or 2 the conversation you go on with goes to work too"),
+        said.contains("With a yes the conversation you go on with goes to work too"),
         "{said}"
     );
     left(4.0, 80.0);
@@ -1004,7 +997,7 @@ fn the_question_about_email_domains_is_announced_only_where_it_comes() {
     assert!(!said.contains("goes to work too"), "{said}");
     assert!(said.contains("use up home first"), "{said}");
 
-    // Nothing left: both are shown, and the third answer does not promise to use it up.
+    // Nothing left: both are shown, and a no does not promise to use it up.
     left(0.0, 80.0);
     let (_, said) = f.run("project", &["usage", "claude"]);
     assert!(
@@ -1015,19 +1008,21 @@ fn the_question_about_email_domains_is_announced_only_where_it_comes() {
     );
     let (code, said) = f.run("project", &["exec", "claude"]);
     assert!(code != Some(0) && !said.contains("ran "), "{said}");
-    let (_, said) = f.answered(start(&[]), &["3\n"]);
+    let (_, said) = f.answered(start(&[]), &["n\n"]);
     assert!(
-        said.contains("start on home all the same") && !said.contains("use up home"),
+        said.contains("has nothing left of its 5h") && !said.contains("use up home"),
         "{said}"
     );
     assert!(said.contains("ran home"), "{said}");
-    std::fs::remove_file(&said_file).unwrap();
 
-    // One that has an owner by the person's word stays apart, and the answer does not claim it.
+    // One that has an owner by the person's word stays apart.
     f.run("project", &["owner", "tight", "client"]);
     left(4.0, 80.0);
     let (_, said) = f.answered(start(&[]), &["\n"]);
-    assert!(said.contains("all accounts that I gave no owner"), "{said}");
+    assert!(
+        said.contains("Start on work of company.example instead of home?"),
+        "{said}"
+    );
     let (_, said) = f.answered(f.command("project", &["setup"]), &["n\n", "\n"]);
     assert!(said.contains("those I gave an owner stay apart"), "{said}");
 
@@ -1486,7 +1481,7 @@ fn with_nothing_left_of_an_owner_another_one_is_named_before_the_start() {
     assert_eq!(code, Some(1), "{said}");
     assert!(!said.contains("ran "), "{said}");
     assert!(
-        said.contains("aas exec home -p hello\n") && said.contains(", without an owner\n"),
+        said.contains("aas exec home -p hello\n") && said.contains(", without an owner:\n"),
         "{said}"
     );
     assert!(!said.contains("--together"), "{said}");

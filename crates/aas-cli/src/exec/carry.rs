@@ -1004,11 +1004,12 @@ pub async fn refuse_spent(
         typed
     };
     anyhow::bail!(
-        "{0}/{1} has {2} left of its {window}, and no other {0} account {3} is known to have {9}. Nothing was started.\n  \
-         The next one:          {5}, {4}\n  \
-         Run that one:          aas exec {6}{same}\n  \
-         Run this one anyway:   aas exec {7}{same}\n  \
-         {8}",
+        "{0}/{1} has {2} left of its {window}. Nothing was started.\n  \
+         Run {3}, {4}:\n    \
+         aas exec {5}{same}\n  \
+         Or on {1} all the same:\n    \
+         aas exec {6}{same}\n  \
+         {7}",
         from.provider,
         from.name,
         if spent {
@@ -1016,29 +1017,26 @@ pub async fn refuse_spent(
         } else {
             format!("only {left:.0}%")
         },
-        whose(from.owner()),
-        whose(next.account.owner()),
         next.summary,
+        whose(next.account.owner()),
         shell_arg(&next.account.name),
         shell_arg(&from.name),
         if undecided {
             format!(
-                "Or say once how to pick, and scripts start by themselves:\n    \
-                 any account for any work:       aas owner --together\n    \
-                 apart, {} is used up first:  aas owner --by-email",
+                "To let scripts start by themselves:  aas owner --together (on the one with most quota)\n    \
+                 or  aas owner --by-email (on {} until it is used up)",
                 from.name
             )
         } else {
             format!(
-                "Pick among them all:   aas exec {} --anyway{same}{always}",
+                "Pick among them all:\n    aas exec {} --anyway{same}{always}",
                 from.provider
             )
-        },
-        if spent { "any" } else { "more than 10%" }
+        }
     )
 }
 
-/// The account that `which` would name beside this one at a start in a terminal, found as
+/// The account that `offer_at_start` would name beside this one at a start in a terminal, found as
 /// `offer_at_start` does; `spent` if this one has nothing left at all. The last says whether it asks:
 /// not for one that keeps its conversations to itself, which without a terminal does not start either.
 pub(crate) async fn asked_about(
@@ -1105,7 +1103,7 @@ pub async fn offer_at_start(
     }
     let undecided = next.crosses && is_undecided(store, from, &next.account) && !place.is_limited();
     if undecided {
-        // Its answers say what the others are and how they are picked.
+        // The question says what the other is.
         *aside = None;
     }
     say_aside(aside);
@@ -1121,9 +1119,9 @@ pub async fn offer_at_start(
         );
     }
     if undecided {
-        return which(store, from, next, left, rest).await;
-    }
-    if left > 0.0 {
+        // Short, as it comes before every start until the person has said how to pick.
+        eprintln!("     More left: {}", next.summary);
+    } else if left > 0.0 {
         eprintln!(
             "     No other {provider} account {} is known to have more than 10% left. {} is {}.",
             whose(from.owner()),
@@ -1134,8 +1132,15 @@ pub async fn offer_at_start(
         say_crossing(&next, from);
     }
     let to = next.account;
-    eprintln!("     Next: {}", next.summary);
-    if !(place.is_limited() && place.names(&from.name)) {
+    if !undecided {
+        eprintln!("     Next: {}", next.summary);
+    } else if resumes(provider, rest) {
+        eprintln!(
+            "     With a yes the conversation you go on with goes to {} too.",
+            to.name
+        );
+    }
+    if !undecided && !(place.is_limited() && place.names(&from.name)) {
         say_logins(store, &to, from);
     }
     let of = if next.crosses {
@@ -1144,7 +1149,16 @@ pub async fn offer_at_start(
         String::new()
     };
     let question = format!("     Start on {}{of} instead of {}?", to.name, from.name);
-    if !yes(question, !next.crosses && enter_is_yes(&place, from)).await? {
+    let agreed = yes(question, !next.crosses && enter_is_yes(&place, from)).await?;
+    if undecided && agreed {
+        eprintln!("     To always start on the one with most quota, without this question:  aas owner --together");
+    } else if undecided && left > 0.0 {
+        eprintln!(
+            "     To use up {} first, without this question:  aas owner --by-email",
+            from.name
+        );
+    }
+    if !agreed {
         return Ok(None);
     }
     // The default one is asked about at every start; the other becomes it only if the person says so.
@@ -1167,66 +1181,6 @@ fn by_domain_only(from: &AccountRecord, to: &AccountRecord) -> bool {
 /// The same, and the person has not said whether that is right.
 pub(crate) fn is_undecided(store: &AccountStore, from: &AccountRecord, to: &AccountRecord) -> bool {
     by_domain_only(from, to) && store.said_together().is_none()
-}
-
-/// The first time that keeping email domains apart costs something, the person says once whether it
-/// is right for these accounts, instead of being asked at every start. Enter decides nothing.
-async fn which(
-    store: &AccountStore,
-    from: &AccountRecord,
-    next: Next,
-    left: f64,
-    rest: &[String],
-) -> anyhow::Result<Option<AccountRecord>> {
-    let to = next.account;
-    eprintln!("     More left: {}", next.summary);
-    eprintln!(
-        "     {} is {}, {} is {}. Whose they are is yours to say:",
-        from.name,
-        whose(from.owner()),
-        to.name,
-        whose(to.owner())
-    );
-    eprintln!("       1  start on {}, this once", to.name);
-    let all = store.list(None)?;
-    let any = if all.iter().any(|a| a.said_owner().is_some()) {
-        "all accounts that I gave no owner"
-    } else {
-        "all my accounts"
-    };
-    eprintln!("       2  {any} are for any work: always pick the one with most quota");
-    if left > 0.0 {
-        eprintln!(
-            "       3  keep email domains apart: use up {} first, ask when nothing is left",
-            from.name
-        );
-    } else {
-        eprintln!(
-            "       3  keep email domains apart: start on {} all the same, and ask y/n whenever nothing is left",
-            from.name
-        );
-    }
-    if resumes(&from.provider, rest) {
-        eprintln!(
-            "     With 1 or 2 the conversation you go on with goes to {} too.",
-            to.name
-        );
-    }
-    let question = format!("     Enter alone starts on {}.", from.name);
-    match answer_to(move || crate::ui::choose(&question, 3, None)).await? {
-        Some(1) => Ok(Some(to)),
-        Some(2) => {
-            store.set_together(true)?;
-            eprintln!("     Kept for every provider. Back: aas owner --by-email");
-            Ok(Some(to))
-        }
-        Some(3) => {
-            store.set_together(false)?;
-            eprintln!("     Kept for every provider. Back: aas owner --together");
-            Ok(None)
-        }
-        _ => Ok(None),
-    }
 }
 
 /// In a folder that is kept to its accounts the choice was made, unless this run is outside its rule

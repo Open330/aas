@@ -5,6 +5,12 @@ All notable user-facing changes are recorded here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- When the account picked is nearly out and one of another email domain is not, `aas exec <provider>` asks `y/N` instead of
+  a question with three answers. A `y` is for that start; the command that settles it for good is named below.
+- Without a terminal the message for such a start is shorter and begins with the command to run.
+
 ## [0.3.2] - 2026-12-30
 
 ### Changed
