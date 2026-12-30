@@ -1196,7 +1196,7 @@ async fn settle(
     );
     if resumes(&from.provider, rest) {
         eprintln!(
-            "     With a yes the conversation you go on with goes to {} too.",
+            "     With y or a the conversation you go on with goes to {} too.",
             to.name
         );
     }

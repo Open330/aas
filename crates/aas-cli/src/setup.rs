@@ -198,9 +198,43 @@ fn ids(accounts: &[&AccountRecord]) -> String {
     ids.collect::<Vec<_>>().join(", ")
 }
 
+/// An account whose email is of another domain than all the others: what they have in common all the
+/// same, and where nobody can be asked, that aas keeps them apart.
+fn say_further_domain(store: &AccountStore, stored: &[String]) {
+    let accounts = store.list(None).unwrap_or_default();
+    let id = |a: &AccountRecord| format!("{}/{}", a.provider, a.name);
+    let (new, others): (Vec<_>, Vec<_>) = accounts.iter().partition(|a| stored.contains(&id(a)));
+    // Several that are stored at once are of one domain most of the time.
+    let mut told: Vec<&AccountRecord> = Vec::new();
+    for new in new {
+        let Some(domain) = new.owner().filter(|_| new.said_owner().is_none()) else {
+            continue;
+        };
+        let mut same = others.iter().chain(&told);
+        if others.is_empty() || same.any(|o| o.has_owner_of(new)) {
+            continue;
+        }
+        told.push(new);
+        let id = id(new);
+        let asks = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
+        if !asks && store.said_together().is_none() {
+            ui::hint(format!(
+                "{id} is of {domain}, the others are not: aas does not mix them by itself. To say whether it may:  aas setup"
+            ));
+        }
+        if new.share.is_none() && crate::can_show_sharing(&new.provider, new.profile_type) {
+            ui::hint(format!(
+                "it shares conversations, skills and settings with the others. To share nothing:  aas sharing {} --isolated",
+                shell_arg(&new.name)
+            ));
+        }
+    }
+}
+
 /// After an account was stored: ask what was not asked before, once there is a second account to go
 /// on with. A failure here does not undo the login.
 pub fn after_a_login(store: &AccountStore, stored: &[String]) {
+    say_further_domain(store, stored);
     if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
         return;
     }
@@ -266,6 +300,8 @@ fn ask(store: &AccountStore, again: bool, stored: &[String]) -> anyhow::Result<(
         for account in accounts.iter().filter(|a| a.said_owner().is_none()) {
             domains.extend(account.owner().map(str::to_ascii_lowercase));
         }
+        domains.sort();
+        domains.dedup();
         let one_more = domains.iter().any(|domain| !known.contains(domain));
         if can_ask && (again || (undecided && one_more)) {
             ask_apart(store, &groups)?;

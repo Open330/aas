@@ -873,6 +873,18 @@ pub fn warn_shell(store: &AccountStore, provider: &str, name: &str) -> anyhow::R
     Ok(())
 }
 
+/// After a switch: a folder that is kept to other accounts does not follow it.
+pub fn warn_folder(store: &AccountStore, provider: &str, name: &str) -> anyhow::Result<()> {
+    let place = Place::by_folder(store, provider)?;
+    if place.is_limited() && !place.names(name) {
+        ui::warn(format!(
+            "here `aas exec {provider}` still goes by the folder: {}. What runs here:  aas status",
+            place.described()
+        ));
+    }
+    Ok(())
+}
+
 /// A run with `--anyway` says which rule it leaves aside.
 pub fn say_anyway(store: &AccountStore, target: &str) -> anyhow::Result<()> {
     let provider = match store.get_by_name(target)? {

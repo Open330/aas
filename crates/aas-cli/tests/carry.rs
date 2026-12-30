@@ -424,7 +424,7 @@ fn setup_asks_once_and_changes_nothing_without_a_yes() {
     f.run("project", &["switch", "work"]);
     let startup = f.dir.join("home/.zshrc");
     let apart = "keeps accounts of different email domains apart";
-    // Nobody to ask: the commands are named, also after a login, which says nothing.
+    // Nobody to ask: the commands are named, also after a login of an account of another domain.
     let (code, said) = f.run("project", &["setup"]);
     assert_eq!(code, Some(0), "{said}");
     assert!(said.contains("aas shim install --setup"), "{said}");
@@ -434,6 +434,7 @@ fn setup_asks_once_and_changes_nothing_without_a_yes() {
     let (code, said) = f.run("project", load);
     assert_eq!(code, Some(0), "{said}");
     assert!(!said.contains(apart), "{said}");
+    assert!(!said.contains("aas does not mix them"), "{said}");
     // Enter alone changes nothing, and the next login does not ask or tell again.
     let (code, said) = f.answered(f.command("project", load), &["\n", "\n"]);
     assert_eq!(code, Some(0), "{said}");
@@ -463,6 +464,17 @@ fn setup_asks_once_and_changes_nothing_without_a_yes() {
         said.contains("Imported 1") && !said.contains(question),
         "{said}"
     );
+    // Without a terminal it is only said, with what they share all the same.
+    let path = f.dir.join("client.json");
+    let bundle = json!({"version":1,"accounts":[account("client", "me@client.example")]});
+    std::fs::write(&path, bundle.to_string()).unwrap();
+    let (code, said) = f.run("project", &["import", path.to_str().unwrap()]);
+    for part in [
+        "claude/client is of client.example, the others are not",
+        "aas sharing client --isolated",
+    ] {
+        assert!(code == Some(0) && said.contains(part), "{said}");
+    }
     // Left open again, the same accounts are no new reason, nor is one that is the only of its domain.
     let said = import("client", "me@client.example", &["\n"]);
     assert!(said.contains(question), "{said}");
@@ -1073,7 +1085,7 @@ fn the_question_about_email_domains_is_announced_only_where_it_comes() {
     left(4.0, 80.0);
     let (_, said) = f.answered(start(&["--", "--continue"]), &["\n"]);
     assert!(
-        said.contains("With a yes the conversation you go on with goes to work too"),
+        said.contains("With y or a the conversation you go on with goes to work too"),
         "{said}"
     );
     left(4.0, 80.0);

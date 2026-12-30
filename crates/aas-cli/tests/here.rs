@@ -547,6 +547,17 @@ fn candidates_and_the_list_say_what_a_folder_keeps() {
 }
 
 #[test]
+fn a_switch_says_that_the_folder_does_not_follow_it() {
+    let f = Fixture::new();
+    f.ok("home/client", &["here", "client", "--exec-only"]);
+    let told = "still goes by the folder: ~/client (client)";
+    let said = f.ok("home/client", &["switch", "home"]);
+    assert!(said.contains(told), "{said}");
+    assert!(!f.ok("home/client", &["switch", "client"]).contains(told));
+    assert!(!f.ok("home/mine", &["switch", "home"]).contains(told));
+}
+
+#[test]
 fn it_is_said_which_account_runs() {
     let f = Fixture::new();
     f.ok("home/client", &["here", "client", "--exec-only"]);

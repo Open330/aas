@@ -1857,6 +1857,7 @@ async fn cmd_switch(store: &AccountStore, a: &str, b: Option<&str>) -> anyhow::R
         }
     }
     here::warn_shell(store, adapter.id(), &name)?;
+    here::warn_folder(store, adapter.id(), &name)?;
     if store.list(Some(adapter.id()))?.len() > 1 {
         shim::hint_set_up(adapter.id());
     }
