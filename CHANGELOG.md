@@ -14,9 +14,10 @@ All notable user-facing changes are recorded here. The format follows
   not decided it, and also after `aas import`. The question at a start names
   the agents and folders that `a` also counts for. So fewer scripts stop later for want of an answer.
 - `aas login` says which email the sign-in is of, if the provider reports it.
-- When an account of a further email domain is stored, aas says what it shares with the others and how to share nothing;
-  without a terminal also that aas keeps it apart, and the command to decide that.
-- `aas switch` says so if the current folder is kept to other accounts, which `aas exec` goes on picking there.
+- As long as email domains are kept apart, storing an account of a further one says what it shares with the other accounts
+  of the provider and how to share nothing. If you have not decided it and there is no terminal to ask in, it also names
+  the command to do so.
+- `aas switch` says so if the current folder is for other accounts, which `aas exec` goes on picking there.
 - Without a terminal the message for such a start is shorter and begins with the command to run.
 - A run with `--fallback` says at its end which account it ended on.
 - `aas setup` takes only `1` or `2` where it asks which accounts may be picked, no `y` from habit.

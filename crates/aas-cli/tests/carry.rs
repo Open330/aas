@@ -466,15 +466,21 @@ fn setup_asks_once_and_changes_nothing_without_a_yes() {
     );
     // Without a terminal it is only said, with what they share all the same.
     let path = f.dir.join("client.json");
-    let bundle = json!({"version":1,"accounts":[account("client", "me@client.example")]});
+    let mut other = account("solo", "me@client.example");
+    other["provider"] = json!("grok");
+    let bundle = json!({"version":1,"accounts":[account("client", "me@client.example"),
+        account("client2", "you@client.example"), other]});
     std::fs::write(&path, bundle.to_string()).unwrap();
     let (code, said) = f.run("project", &["import", path.to_str().unwrap()]);
     for part in [
-        "claude/client is of client.example, the others are not",
+        "of client.example, which no other account is: claude/client, claude/client2, grok/solo.",
         "aas sharing client --isolated",
+        "aas sharing client2 --isolated",
     ] {
         assert!(code == Some(0) && said.contains(part), "{said}");
     }
+    // There is no other Grok account to share with.
+    assert!(!said.contains("aas sharing solo"), "{said}");
     // Left open again, the same accounts are no new reason, nor is one that is the only of its domain.
     let said = import("client", "me@client.example", &["\n"]);
     assert!(said.contains(question), "{said}");

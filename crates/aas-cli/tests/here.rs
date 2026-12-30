@@ -555,6 +555,18 @@ fn a_switch_says_that_the_folder_does_not_follow_it() {
     assert!(said.contains(told), "{said}");
     assert!(!f.ok("home/client", &["switch", "client"]).contains(told));
     assert!(!f.ok("home/mine", &["switch", "home"]).contains(told));
+    // A folder that names no account of the provider is for its owner's all the same.
+    f.ok("home", &["email", "client.codex", "me@client.example"]);
+    f.ok("home", &["email", "home.codex", "me@home.example"]);
+    f.ok("home", &["email", "client", "me@client.example"]);
+    let said = f.ok("home/client", &["switch", "home.codex"]);
+    assert!(
+        said.contains("not home.codex, which is of home.example"),
+        "{said}"
+    );
+    // The switch is done, whatever the rules are.
+    std::fs::write(f.dir.join("aas/folders.json"), "{").unwrap();
+    f.ok("home/client", &["switch", "client.codex"]);
 }
 
 #[test]

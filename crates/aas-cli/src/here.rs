@@ -873,16 +873,25 @@ pub fn warn_shell(store: &AccountStore, provider: &str, name: &str) -> anyhow::R
     Ok(())
 }
 
-/// After a switch: a folder that is kept to other accounts does not follow it.
-pub fn warn_folder(store: &AccountStore, provider: &str, name: &str) -> anyhow::Result<()> {
-    let place = Place::by_folder(store, provider)?;
-    if place.is_limited() && !place.names(name) {
+/// After a switch: a folder that is for other accounts does not follow it. The switch is done, so
+/// rules that cannot be read do not make it fail.
+pub fn warn_folder(store: &AccountStore, provider: &str, name: &str) {
+    let Ok(place) = Place::by_folder(store, provider) else {
+        return;
+    };
+    let rule = if place.is_limited() {
+        (!place.names(name)).then(|| place.described())
+    } else if place.is_kept(name) {
+        // `kept_folders` says that.
+        None
+    } else {
+        place.instead_of(Some(name))
+    };
+    if let Some(rule) = rule {
         ui::warn(format!(
-            "here `aas exec {provider}` still goes by the folder: {}. What runs here:  aas status",
-            place.described()
+            "here `aas exec {provider}` still goes by the folder: {rule}. What runs here:  aas status"
         ));
     }
-    Ok(())
 }
 
 /// A run with `--anyway` says which rule it leaves aside.

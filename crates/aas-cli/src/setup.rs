@@ -198,35 +198,42 @@ fn ids(accounts: &[&AccountRecord]) -> String {
     ids.collect::<Vec<_>>().join(", ")
 }
 
-/// An account whose email is of another domain than all the others: what they have in common all the
-/// same, and where nobody can be asked, that aas keeps them apart.
+/// Accounts whose email is of a domain that none of the others has: what they share all the same,
+/// and where nobody can be asked, that aas keeps them apart.
 fn say_further_domain(store: &AccountStore, stored: &[String]) {
     let accounts = store.list(None).unwrap_or_default();
-    let id = |a: &AccountRecord| format!("{}/{}", a.provider, a.name);
-    let (new, others): (Vec<_>, Vec<_>) = accounts.iter().partition(|a| stored.contains(&id(a)));
-    // Several that are stored at once are of one domain most of the time.
+    let is_new = |a: &&AccountRecord| stored.contains(&format!("{}/{}", a.provider, a.name));
+    let (new, others): (Vec<_>, Vec<_>) = accounts.iter().partition(is_new);
+    let asks = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
     let mut told: Vec<&AccountRecord> = Vec::new();
-    for new in new {
-        let Some(domain) = new.owner().filter(|_| new.said_owner().is_none()) else {
+    for first in &new {
+        let Some(domain) = first.owner().filter(|_| first.said_owner().is_none()) else {
             continue;
         };
-        let mut same = others.iter().chain(&told);
-        if others.is_empty() || same.any(|o| o.has_owner_of(new)) {
+        let known = others.iter().chain(&told).any(|o| o.has_owner_of(first));
+        if others.is_empty() || known {
             continue;
         }
-        told.push(new);
-        let id = id(new);
-        let asks = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
+        told.push(first);
+        let of: Vec<_> = new.iter().filter(|a| a.has_owner_of(first)).collect();
         if !asks && store.said_together().is_none() {
+            let of: Vec<_> = of.iter().map(|a| **a).collect();
             ui::hint(format!(
-                "{id} is of {domain}, the others are not: aas does not mix them by itself. To say whether it may:  aas setup"
+                "of {domain}, which no other account is: {}. aas does not mix them by itself. To say whether it may:  aas setup",
+                ids(&of)
             ));
         }
-        if new.share.is_none() && crate::can_show_sharing(&new.provider, new.profile_type) {
-            ui::hint(format!(
-                "it shares conversations, skills and settings with the others. To share nothing:  aas sharing {} --isolated",
-                shell_arg(&new.name)
-            ));
+        for account in of {
+            let provider = &account.provider;
+            if account.share.is_none()
+                && crate::can_show_sharing(provider, account.profile_type)
+                && others.iter().any(|o| o.provider == *provider)
+            {
+                ui::hint(format!(
+                    "{provider}/{0} shares conversations, skills and settings with your other {provider} accounts. To share nothing:  aas sharing {0} --isolated",
+                    shell_arg(&account.name)
+                ));
+            }
         }
     }
 }
