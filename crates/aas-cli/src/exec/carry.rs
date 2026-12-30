@@ -144,6 +144,13 @@ impl Watch {
         })
     }
 
+    /// Whether a run that only gives an answer, as in a script, ended at a limit instead.
+    pub fn has_no_answer(&self, forward: &[String]) -> bool {
+        !opens_a_conversation(&self.provider, forward)
+            && uses_quota(&self.provider, forward)
+            && self.stopped().is_some_and(|stopped| stopped.id.is_some())
+    }
+
     fn changed_since(&self, file: &Path) -> bool {
         let changed = file.metadata().and_then(|meta| meta.modified());
         // Some file systems keep whole seconds.

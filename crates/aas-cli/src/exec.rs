@@ -1559,7 +1559,7 @@ pub async fn cmd_exec(store: &AccountStore, name: &str, rest: &[String]) -> anyh
         &agent_provider,
         uses_default_login,
     );
-    let code = match cmd.spawn() {
+    let mut code = match cmd.spawn() {
         Ok(mut child) => {
             let pid = child.id();
             let follow = async {
@@ -1620,6 +1620,11 @@ pub async fn cmd_exec(store: &AccountStore, name: &str, rest: &[String]) -> anyh
             Ok(Some((name, rest))) => return Box::pin(cmd_exec(store, &name, &rest)).await,
             Ok(None) => {}
             Err(error) => eprintln!("aas: could not look for another account: {error}"),
+        }
+        // The next step of a script must not take the message of the limit for an answer.
+        if code == 0 && watch.has_no_answer(&exec_args.forward_args) {
+            eprintln!("aas: ends with 1, as this run stopped at the limit");
+            code = 1;
         }
     }
     // The agent had the terminal, so what the session renewed is reported only now; `main` does it

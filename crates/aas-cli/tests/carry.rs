@@ -32,7 +32,7 @@ if [ -z "$SILENT" ]; then
 fi
 [ -z "$BESIDE" ] || echo "$BESIDE" | sed "s/NOW/$now/" > "$folder/beside.jsonl"
 case "$login" in
-work|tight) echo '{"type":"assistant","isApiErrorMessage":true,"error":"rate_limit","apiErrorStatus":429,"quotaLimits":{"status":"rejected"},"timestamp":"'$now'","message":{"content":[{"type":"text","text":"You have hit your session limit"}]}}' >> "$folder/$id.jsonl"; exit 3;;
+work|tight) echo '{"type":"assistant","isApiErrorMessage":true,"error":"rate_limit","apiErrorStatus":429,"quotaLimits":{"status":"rejected"},"timestamp":"'$now'","message":{"content":[{"type":"text","text":"You have hit your session limit"}]}}' >> "$folder/$id.jsonl"; exit ${ENDS:-3};;
 *) echo '{"type":"assistant","timestamp":"'$now'","message":{"content":[{"type":"text","text":"done"}]}}' >> "$folder/$id.jsonl";;
 esac
 "#;
@@ -266,8 +266,17 @@ fn without_a_terminal_the_command_is_printed_and_works() {
     let (_, said) = f.run("project", &words);
     assert!(said.contains("found it"), "{said}");
     // A script is told how to go on by itself.
-    let (_, said) = f.run("project", &["exec", "work", "--", "-p", "fix it"]);
+    let (code, said) = f.run("project", &["exec", "work", "--", "-p", "fix it"]);
     assert!(said.contains("aas exec work --fallback"), "{said}");
+    // The code of the agent is passed on, but not a 0, as the script has no answer.
+    assert!(code == Some(3) && !said.contains("ends with 1"), "{said}");
+    for (args, code) in [(&["-p", "fix it"][..], 1), (&[][..], 0)] {
+        let mut run = f.command("project", &["exec", "work", "--"]);
+        let run = run.args(args).env("ENDS", "0").output().unwrap();
+        let said = String::from_utf8_lossy(&run.stderr);
+        assert_eq!(run.status.code(), Some(code), "{said}");
+        assert_eq!(said.contains("ends with 1"), code == 1, "{said}");
+    }
     let (_, said) = f.run(
         "project",
         &["exec", "work", "--bypass", "--", "-p", "fix it"],

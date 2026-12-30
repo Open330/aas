@@ -133,7 +133,8 @@ aas: claude/work: You've hit your session limit · resets 3pm
   `aas switch` that makes the next one the default, so that plain `claude` or `codex` starts there without asking.
 - In a folder kept to its accounts (below) only those are offered, and Enter alone usually means yes: the
   question then ends in `[Y/n]`.
-- Without a terminal, or for `claude -p` and `codex exec`, nothing is asked: only the command is printed.
+- Without a terminal, or for `claude -p` and `codex exec`, nothing is asked: only the command is printed, and the exit code
+  is not 0 even if the agent's is.
 - It works for what `aas exec` starts, and for plain `claude` and `codex` with aas's wrappers. Set those up
   once with `aas setup`, which asks first and adds one line to your shell's startup file.
   An account that keeps its conversations to itself (`aas sharing`) is neither left nor offered this way.
