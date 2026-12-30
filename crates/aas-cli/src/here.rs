@@ -821,6 +821,14 @@ fn kept_by_owner(store: &AccountStore) -> anyhow::Result<Vec<(String, String, Ve
     Ok(kept)
 }
 
+/// Where `set_together(true)` lifts a limit by owner, to say it before it is done.
+pub fn freed_by_together(store: &AccountStore) -> anyhow::Result<Vec<String>> {
+    let kept = kept_by_owner(store)?.into_iter();
+    Ok(kept
+        .map(|(folder, provider, _)| format!("{provider} in {folder}"))
+        .collect())
+}
+
 /// The folders that name accounts of `provider`, which another account does not start in.
 pub fn limited_folders(provider: &str) -> Option<String> {
     let rules = Rules::load().ok()?;

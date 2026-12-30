@@ -1270,6 +1270,8 @@ pub(crate) fn pick_summary(
 pub async fn cmd_exec(store: &AccountStore, name: &str, rest: &[String]) -> anyhow::Result<()> {
     let anyway = take_anyway(rest).0;
     let (acct, rest) = resolve_exec_target(store, name, rest).await?;
+    // Not above a question about the same.
+    crate::setup::say_apart_once(store);
     let rest = rest.as_slice();
     let profile_provider = acct.provider.clone();
     let account_name = acct.name.clone();

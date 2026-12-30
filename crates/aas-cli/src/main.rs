@@ -414,8 +414,7 @@ async fn main() {
     };
     if matches!(
         cli.command,
-        Command::Exec { .. }
-            | Command::Switch { .. }
+        Command::Switch { .. }
             | Command::List { .. }
             | Command::Usage { json: false, .. }
             | Command::Candidates { json: false, .. }
@@ -1435,11 +1434,11 @@ fn cmd_import(store: &AccountStore, src: &str) -> anyhow::Result<()> {
             report.failed.join(", ")
         ));
     }
-    if !report.conflicts.is_empty() || !report.failed.is_empty() {
-        anyhow::bail!("import completed with errors");
-    }
     if !stored.is_empty() {
         setup::after_a_login(store, &stored);
+    }
+    if !report.conflicts.is_empty() || !report.failed.is_empty() {
+        anyhow::bail!("import completed with errors");
     }
     Ok(())
 }
@@ -1758,10 +1757,7 @@ async fn cmd_login(
         let email = store
             .get(adapter.id(), &final_name)?
             .and_then(|account| account.email);
-        // The browser may have been signed in to another account than the name says.
-        let of = email.as_ref().map(|email| format!(" as {email}"));
-        let of = of.unwrap_or_default();
-        ui::success(format!("Logged in: {}/{final_name}{of}", adapter.id()));
+        ui::success(format!("Logged in: {}/{final_name}", adapter.id()));
         warn_unreadable_claude_item(adapter.id(), &final_name);
         if email.is_none() && !adapter.takes_api_key_login() {
             ui::hint(format!(

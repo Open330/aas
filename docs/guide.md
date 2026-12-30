@@ -235,16 +235,19 @@ Or note the email that a token does not tell: `aas email <account> <address>`.
 aas picks among all as well, except to go on with a conversation; but if you gave an owner to any and it cannot tell whose the current login is, it starts
 nothing and asks you to name an account.
 
-When you store a second Claude or Codex account in a terminal, aas says once which accounts it keeps apart, and asks
-whether plain `claude` and `codex` may start through aas. `aas setup` does both again at any time.
+When you store accounts in a terminal (`aas load`, `aas login`, `aas import`) and their email domains differ, aas asks
+whether it may pick any of them or keeps them apart. The answer is kept. After Enter alone it is asked again when an
+account of a further domain is stored. With a second Claude or Codex account aas also asks once whether plain `claude`
+and `codex` may start through aas. `aas setup` asks both again at any time.
 
 - `aas exec claude` picks among the accounts of the same owner as your default account (`aas switch`). To pick
   among all of them: `aas exec claude --anyway`. An account that you name runs, unless the folder is
   kept to other accounts.
 - If none of them has more than a tenth of its quota left, aas asks before it starts whether to use another owner's
-  account. If only email domains tell the two apart, aas keeps your answer:
-  `y` picks among all accounts from then on (`aas owner --together`), `n` keeps the domains apart and asks only when nothing is left
-  (`aas owner --by-email`). Enter alone decides nothing. Where it cannot ask (no terminal, `claude -p`, `codex exec`) it starts nothing, exits with 1 and prints the command
+  account. If only email domains tell the two apart, there are three answers: `y` starts on the other one this once, `a`
+  picks among all accounts from then on (`aas owner --together`), and `n` keeps the domains apart and asks only when
+  nothing is left (`aas owner --by-email`). `a` and `n` are kept and count for all providers. After `y` or Enter alone it
+  is asked again. Where it cannot ask (no terminal, `claude -p`, `codex exec`) it starts nothing, exits with 1 and prints the command
   that runs the other account. Once you have said whether domains matter, or whose the accounts are, it does so only if
   nothing at all is left. With `--fallback`, for a command such as `mcp list` that uses no quota, or for an account that you
   name, it starts as always.

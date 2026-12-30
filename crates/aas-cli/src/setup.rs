@@ -20,6 +20,8 @@ struct Asked {
     apart: bool,
     /// The notice of an update, which is no question.
     told: bool,
+    /// The email domains the question was about.
+    domains: Vec<String>,
 }
 
 fn asked_path() -> PathBuf {
@@ -32,7 +34,9 @@ fn asked() -> Asked {
 }
 
 /// The accounts of each owner, if the email domains alone keep a session from one to the other.
-fn apart_by_email(accounts: &[AccountRecord]) -> Vec<(Option<&str>, Vec<&AccountRecord>)> {
+pub(crate) fn apart_by_email(
+    accounts: &[AccountRecord],
+) -> Vec<(Option<&str>, Vec<&AccountRecord>)> {
     let by_email = |a: &AccountRecord| a.said_owner().is_none() && a.owner().is_some();
     let matters = accounts.iter().filter(|a| by_email(a)).any(|account| {
         let others = accounts.iter().filter(|o| o.provider == account.provider);
@@ -72,8 +76,21 @@ pub fn say_apart_once(store: &AccountStore) {
         "aas keeps accounts of different email domains apart: by a provider's name (aas exec claude) it picks only among \
          those of your default one's, if you have one.\n  Say once whether that is right, also for scripts:  aas setup"
     );
-    // It is said again next time if this cannot be kept.
+    told();
+}
+
+/// It is said again next time if this cannot be kept.
+pub fn told() {
     let _ = remember(|asked| asked.told = true);
+}
+
+/// Another answer that was given while a question was open stays.
+pub fn is_answered_meanwhile(store: &AccountStore, before: Option<bool>) -> bool {
+    let meanwhile = store.said_together() != before;
+    if meanwhile {
+        eprintln!("     This was answered in another terminal meanwhile, which stays. To see it:  aas owner");
+    }
+    meanwhile
 }
 
 fn say_groups(groups: &[(Option<&str>, Vec<&AccountRecord>)]) {
@@ -120,8 +137,17 @@ fn ask_apart(
             open.join(" and ")
         );
     }
+    let folders = crate::here::freed_by_together(store)?;
+    if !folders.is_empty() {
+        println!("     1 also counts for: {}", folders.join(", "));
+    }
+    let before = store.said_together();
     crate::exec::carry::forget_typed();
-    match ui::choose("Enter alone keeps them as they are now.", 2)? {
+    let answer = ui::choose("Enter alone keeps them as they are now.", 2)?;
+    if answer.is_some() && is_answered_meanwhile(store, before) {
+        return Ok(());
+    }
+    match answer {
         Some(1) => crate::here::set_together(store, true),
         Some(2) => {
             store.set_together(false)?;
@@ -234,18 +260,19 @@ fn ask(store: &AccountStore, again: bool, stored: &[String]) -> anyhow::Result<(
     let groups = apart_by_email(&accounts);
     if !groups.is_empty() {
         let undecided = store.said_together().is_none();
-        // Enter left it open; an account of one more domain is a reason to ask again.
-        let one_more = accounts.iter().any(|new| {
-            stored.contains(&format!("{}/{}", new.provider, new.name))
-                && new.said_owner().is_none()
-                && new.owner().is_some()
-                && !{ accounts.iter() }.any(|o| {
-                    (&o.provider, &o.name) != (&new.provider, &new.name) && o.has_owner_of(new)
-                })
-        });
-        if can_ask && (again || (undecided && (!asked().apart || one_more))) {
+        // Enter left it open; a domain that the question was not about is a reason to ask again.
+        let known = asked().domains;
+        let mut domains: Vec<String> = Vec::new();
+        for account in accounts.iter().filter(|a| a.said_owner().is_none()) {
+            domains.extend(account.owner().map(str::to_ascii_lowercase));
+        }
+        let one_more = domains.iter().any(|domain| !known.contains(domain));
+        if can_ask && (again || (undecided && one_more)) {
             ask_apart(store, &groups)?;
-            remember(|asked| asked.apart = true)?;
+            remember(|asked| {
+                asked.apart = true;
+                asked.domains = domains;
+            })?;
         } else if again {
             say_apart(&groups);
             remember(|asked| asked.apart = true)?;

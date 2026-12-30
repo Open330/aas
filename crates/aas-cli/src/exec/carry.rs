@@ -3,6 +3,7 @@
 //! the next account, or without a terminal prints the command that does.
 
 use crate::here::whose;
+use crate::ui::Decision;
 use aas_core::naming::shell_arg;
 use aas_core::{model::now_iso, store::AccountStore, AccountRecord};
 use serde_json::Value;
@@ -1170,8 +1171,8 @@ pub(crate) fn is_undecided(store: &AccountStore, from: &AccountRecord, to: &Acco
     by_domain_only(from, to) && store.said_together().is_none()
 }
 
-/// The first time that keeping email domains apart costs something, the person says once whether it
-/// is right for these accounts, instead of being asked at every start. Enter decides nothing.
+/// When keeping email domains apart costs something, the person can say once whether it is right for
+/// these accounts, instead of being asked at every start. A yes is for this start; Enter is nothing.
 async fn settle(
     store: &AccountStore,
     from: &AccountRecord,
@@ -1199,29 +1200,52 @@ async fn settle(
             to.name
         );
     }
-    let question = format!(
-        "     Start on {}, and from now on always on the one with most quota?",
-        to.name
-    );
-    match answer_to(move || crate::ui::decide(&question)).await? {
-        Some(true) => {
-            crate::here::set_together(store, true)?;
-            Ok(Some(to))
-        }
-        Some(false) => {
-            store.set_together(false)?;
-            eprintln!("     Kept: aas goes to another email domain only after your yes. Back: aas owner --together");
-            Ok(None)
-        }
-        None => {
-            eprintln!(
-                "     Not decided, so this is asked again. Just once on {}: aas exec {}",
-                to.name,
-                shell_arg(&to.name)
-            );
-            Ok(None)
+    // What else a yes changes: it is not only about this agent and this folder.
+    let accounts = store.list(None)?;
+    let mut also: Vec<String> = Vec::new();
+    for other in aas_providers::all_providers() {
+        let mut of = accounts.clone();
+        of.retain(|a| a.provider == other.id() && a.provider != from.provider && !a.hidden);
+        if !crate::setup::apart_by_email(&of).is_empty() {
+            also.push(other.id().to_string());
         }
     }
+    also.extend(crate::here::freed_by_together(store)?);
+    let also = match also.is_empty() {
+        true => String::new(),
+        false => format!(" (also for {})", also.join(", ")),
+    };
+    let said = accounts.iter().any(|a| a.said_owner().is_some());
+    let any = if said { "any you gave no owner" } else { "any" };
+    eprintln!(
+        "     Start on {} instead?\n       \
+         y  yes, this once\n       \
+         a  always: from now on pick {any} by its quota, whatever its email domain{also}\n       \
+         n  no: from now on keep to the domain of the default account while it has quota",
+        to.name
+    );
+    crate::setup::told();
+    let before = store.said_together();
+    let answer = answer_to(|| crate::ui::decide("    ")).await?;
+    let starts = matches!(answer, Some(Decision::Once | Decision::Always));
+    let kept = matches!(answer, Some(Decision::Always | Decision::Never));
+    if !(kept && crate::setup::is_answered_meanwhile(store, before)) {
+        match answer {
+            Some(Decision::Always) => crate::here::set_together(store, true)?,
+            Some(Decision::Never) => {
+                store.set_together(false)?;
+                eprintln!("     Kept: aas goes to another email domain only after your yes. Back: aas owner --together");
+            }
+            Some(Decision::Once) => {
+                eprintln!("     This once. To settle it, also for scripts:  aas setup")
+            }
+            None => eprintln!(
+                "     Not decided, so {} starts and this is asked again. To settle it, also for scripts:  aas setup",
+                from.name
+            ),
+        }
+    }
+    Ok(starts.then_some(to))
 }
 
 /// In a folder that is kept to its accounts the choice was made, unless this run is outside its rule

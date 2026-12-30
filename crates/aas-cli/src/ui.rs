@@ -100,20 +100,29 @@ pub fn ask_or(question: &str, default: bool) -> std::io::Result<Option<bool>> {
     }))
 }
 
-/// A question whose answer is kept, so that only a yes or a no is one: `None` for anything else, or
-/// if there is nobody to ask.
-pub fn decide(question: &str) -> std::io::Result<Option<bool>> {
+/// What a person says where one answer is for now and two are kept.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Decision {
+    Once,
+    Always,
+    Never,
+}
+
+/// A yes from habit is for this once; `None` for Enter alone and anything that is no answer, or if
+/// there is nobody to ask.
+pub fn decide(question: &str) -> std::io::Result<Option<Decision>> {
     use std::io::{IsTerminal, Write};
     if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
         return Ok(None);
     }
-    print!("{question} [y/n] ");
+    print!("{question} [y/a/n] ");
     std::io::stdout().flush()?;
     let mut answer = String::new();
     std::io::stdin().read_line(&mut answer)?;
     Ok(match answer.trim().to_lowercase().as_str() {
-        "y" | "yes" => Some(true),
-        "n" | "no" => Some(false),
+        "y" | "yes" => Some(Decision::Once),
+        "a" | "always" => Some(Decision::Always),
+        "n" | "no" | "never" => Some(Decision::Never),
         _ => None,
     })
 }
