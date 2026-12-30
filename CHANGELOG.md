@@ -5,6 +5,8 @@ All notable user-facing changes are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.3] - 2026-12-31
+
 ### Changed
 
 - When the account picked is nearly out and one of another email domain is not, `aas exec <provider>` asks with
@@ -29,7 +31,7 @@ All notable user-facing changes are recorded here. The format follows
 - `aas setup` takes only `1` or `2` where it asks which accounts may be picked, no `y` from habit.
 - **`aas owner --together` no longer opens a folder that you gave to one owner's accounts.** With a client's Claude account
   named by `aas here`, `aas exec codex` there picks only that client's Codex accounts and starts nothing if there is none,
-  also if you said `--together`, or `--by-email` before 0.3.2. A script in such a folder can stop: name the account
+  also if you said `--together`, or `--by-email` before 0.3.3. A script in such a folder can stop: name the account
   (`aas exec <account>`, also with `--anyway`), or add it with `aas here --shared <account>`. Other folders stay as they are.
   If you have not said whether domains matter, a start in such a folder does not ask it, and a script stops there only with
   nothing left.
@@ -39,7 +41,9 @@ All notable user-facing changes are recorded here. The format follows
 - With nothing left, the message without a terminal no longer names `aas owner --by-email`, which does not let it start.
 - `aas sharing --help` explains its options.
 
-## [0.3.2] - 2026-12-30
+## 0.3.2
+
+Not released by itself; 0.3.3 has these changes too.
 
 ### Changed
 
@@ -1078,8 +1082,8 @@ real Keychain and renewals of real logins have not been tested yet.
 - Hardened account storage, provider adapters, proxy authentication, retries, installers, and
   portable app packaging.
 
-[Unreleased]: https://github.com/Open330/aas/compare/v0.3.2...HEAD
-[0.3.2]: https://github.com/Open330/aas/compare/v0.3.1...v0.3.2
+[Unreleased]: https://github.com/Open330/aas/compare/v0.3.3...HEAD
+[0.3.3]: https://github.com/Open330/aas/compare/v0.3.1...v0.3.3
 [0.3.1]: https://github.com/Open330/aas/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/Open330/aas/compare/v0.2.18...v0.3.0
 [0.2.18]: https://github.com/Open330/aas/compare/v0.2.17...v0.2.18
