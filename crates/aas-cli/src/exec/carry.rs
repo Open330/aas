@@ -974,8 +974,27 @@ pub fn can_ask_at_start(
         && store.list(Some(provider))?.len() > 1)
 }
 
+/// Whether the person typed this command, and no script did: a shell that takes commands from a
+/// person gives each of them a process group and the terminal, a script keeps its own for all.
+#[cfg(unix)]
+fn is_typed() -> bool {
+    // SAFETY: these only read numbers of this process and of its input.
+    std::io::stdin().is_terminal()
+        && std::io::stdout().is_terminal()
+        && unsafe {
+            let group = libc::getpgrp();
+            group == libc::getpid() && group == libc::tcgetpgrp(libc::STDIN_FILENO)
+        }
+}
+
+#[cfg(not(unix))]
+fn is_typed() -> bool {
+    false
+}
+
 /// Do not start on an account that has nothing left where another owner's has, and nobody can be
-/// asked: the agent would only fail. With hardly anything left it would fail on the way, so that
+/// asked: the agent would only fail. A person who typed `claude -p` can say once whether email
+/// domains matter; the account they take is returned. With hardly anything left it would fail on the way, so that
 /// waits for the person's word too, once, if only email domains tell the two apart.
 pub async fn refuse_spent(
     store: &AccountStore,
@@ -983,26 +1002,36 @@ pub async fn refuse_spent(
     (window, left): (&str, f64),
     always: &str,
     rest: &[String],
-) -> anyhow::Result<()> {
+    aside: &mut Option<String>,
+) -> anyhow::Result<Option<AccountRecord>> {
     let (agent, args) = split_agent(&from.provider, rest);
     let Ok(args) = read(&from.provider, &agent, args) else {
-        return Ok(());
+        return Ok(None);
     };
     if names_a_fallback(rest) || !uses_quota(&agent, &args) {
-        return Ok(());
+        return Ok(None);
     }
     let spent = left <= 0.0;
     // Only its conversations keep a person at a terminal from being asked: they see the warning.
     let sees = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
-    if !spent && sees && opens_a_conversation(&agent, &args) {
-        return Ok(());
+    let opens = opens_a_conversation(&agent, &args);
+    if !spent && sees && opens {
+        return Ok(None);
     }
     let Ok(Some(next)) = next(store, from, if spent { 0.0 } else { 10.0 }).await else {
-        return Ok(());
+        return Ok(None);
     };
     let undecided = is_undecided(store, from, &next.account);
     if !next.crosses || !(spent || undecided) {
-        return Ok(());
+        return Ok(None);
+    }
+    if undecided && !opens && is_typed() {
+        // The question says what the other is.
+        *aside = None;
+        return settle(store, from, next, (window, left), rest).await;
+    }
+    if spent {
+        say_aside(aside);
     }
     // As it was typed, with aas's own options. What is too long to read is left out so that the shell
     // stops at it.
@@ -1035,11 +1064,11 @@ pub async fn refuse_spent(
         )
     } else if spent {
         // Kept apart, scripts would wait for the reset all the same.
-        "To let scripts always start on the one with most quota:  aas owner --together".to_string()
+        "To let scripts always start on the one with most quota, whatever its email domain:  aas owner --together".to_string()
     } else {
         format!(
-            "To let scripts start by themselves:  aas owner --together (on the one with most quota)\n    \
-             or  aas owner --by-email (on {} until it is used up)",
+            "To let scripts start by themselves:  aas owner --by-email (on {} until it is used up)\n    \
+             or  aas owner --together (on the one with most quota, whatever its email domain)",
             from.name
         )
     };
@@ -1245,8 +1274,10 @@ async fn settle(
         "     Start on {} instead?\n       \
          y  yes, this once\n       \
          a  always: from now on pick {any} by its quota, whatever its email domain{also}\n       \
-         n  no: from now on keep to the domain of the default account while it has quota",
-        to.name
+         n  no: start on {from}, and from now on keep to its domain while that has quota\n       \
+         Enter alone starts on {from} this once",
+        to.name,
+        from = from.name
     );
     crate::setup::told();
     let before = store.said_together();

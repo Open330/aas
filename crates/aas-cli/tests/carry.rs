@@ -9,6 +9,7 @@ use serde_json::json;
 use std::io::{Read, Write};
 use std::os::fd::{FromRawFd, OwnedFd};
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
@@ -959,6 +960,47 @@ fn a_script_waits_for_the_word_about_email_domains() {
     let (code, said) = f.answered(f.command("project", &script), &[]);
     assert_eq!(code, Some(1), "{said}");
     assert!(!said.contains("ran "), "{said}");
+    // Nor does a script that runs in a terminal; the person who types the same is asked. That a
+    // shell gave the command its own process group tells the two apart.
+    let typed = |args: &[&str], answer: &str| {
+        let mut command = f.command("project", args);
+        command.env("SILENT", "1");
+        // SAFETY: both calls may be made between fork and exec.
+        unsafe {
+            command.pre_exec(|| {
+                libc::setsid();
+                libc::ioctl(0, libc::TIOCSCTTY as _, 0);
+                Ok(())
+            });
+        }
+        let answers: &[&str] = if answer.is_empty() { &[] } else { &[answer] };
+        f.answered(command, answers).1
+    };
+    for (home, answer, who, kept) in [
+        (4.0, "y\n", "work", None),
+        (0.0, "y\n", "work", None),
+        (4.0, "\n", "home", None),
+        (4.0, "a\n", "work", Some("true")),
+        (4.0, "n\n", "home", Some("false")),
+    ] {
+        left(home, 80.0);
+        let said = typed(&script, answer);
+        assert!(said.contains(&format!("ran {who} ")), "{answer}: {said}");
+        assert!(!said.contains("are not picked, but run by name"), "{said}");
+        let file = std::fs::read_to_string(&said_file).ok();
+        assert_eq!(file.as_deref().map(str::trim), kept, "{said}");
+        if kept.is_some() {
+            left(4.0, 80.0);
+            let said = typed(&script, "");
+            assert!(said.contains(&format!("ran {who} ")), "{answer}: {said}");
+            std::fs::remove_file(&said_file).unwrap();
+        }
+    }
+    // A named account is not asked about.
+    left(4.0, 80.0);
+    let said = typed(&["exec", "home", "-p", "hello"], "");
+    assert!(said.contains("ran home "), "{said}");
+    left(4.0, 80.0);
     // The table tells it beforehand.
     let (_, said) = f.run("project", &["usage", "claude"]);
     assert!(

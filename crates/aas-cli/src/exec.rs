@@ -794,11 +794,8 @@ async fn of_another_owner(
                 return carry::offer_at_start(store, account, (&label, left), rest, Some(aside))
                     .await;
             }
-            if left <= 0.0 {
-                carry::say_aside(aside);
-            }
-            carry::refuse_spent(store, account, (&label, left), place.ends_with(), rest).await?;
-            Ok(None)
+            let always = place.ends_with();
+            carry::refuse_spent(store, account, (&label, left), always, rest, aside).await
         }
         _ => Ok(None),
     }

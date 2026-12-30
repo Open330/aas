@@ -248,7 +248,8 @@ and `codex` may start through aas. `aas setup` asks both again at any time.
   account. If only email domains tell the two apart, there are three answers: `y` starts on the other one this once, `a`
   picks among all accounts from then on (`aas owner --together`), and `n` keeps the domains apart and asks only when
   nothing is left (`aas owner --by-email`). `a` and `n` are kept and count for all providers. After `y` or Enter alone it
-  is asked again. Where it cannot ask (no terminal, `claude -p`, `codex exec`) it starts nothing, exits with 1 and prints the command
+  is asked again. That holds for a `claude -p` or `codex exec` that you type, too. Where it cannot ask (a script, no
+  terminal, `claude -p` on Windows) it starts nothing, exits with 1 and prints the command
   that runs the other account. Once you have said whether domains matter, or whose the accounts are, it does so only if
   nothing at all is left. With `--fallback`, for a command such as `mcp list` that uses no quota, or for an account that you
   name, it starts as always.
