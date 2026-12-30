@@ -19,8 +19,10 @@ All notable user-facing changes are recorded here. The format follows
   the command to do so.
 - `aas switch` says so if the current folder is for other accounts, which `aas exec` goes on picking there.
 - Without a terminal the message for such a start is shorter and begins with the command to run.
-- `claude -p` and `codex exec` that stop at a usage limit end with 1 if the agent itself ended with 0, so that a script
-  does not take the message for an answer.
+- A run without a terminal, `claude -p` and `codex exec` end with 1 if they stopped at a usage limit and the agent itself
+  ended with 0, so that a script does not take the message for an answer. That is so if aas can tell the conversation of
+  the run from others.
+- `claude -pc` counts as `claude -p`: nothing is asked.
 - A run with `--fallback` says at its end which account it ended on.
 - `aas setup` takes only `1` or `2` where it asks which accounts may be picked, no `y` from habit.
 - `aas owner --together` names the folders where it lifts a limit, and the command that sets it there again.

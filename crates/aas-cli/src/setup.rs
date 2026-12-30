@@ -219,7 +219,7 @@ fn say_further_domain(store: &AccountStore, stored: &[String]) {
         if !asks && store.said_together().is_none() {
             let of: Vec<_> = of.iter().map(|a| **a).collect();
             ui::hint(format!(
-                "of {domain}, which no other account is: {}. aas does not mix them by itself. To say whether it may:  aas setup",
+                "of {domain}, which no other account is: {}. aas exec picks only among those of your default account's domain, if you have one (aas switch). To say whether it may mix them:  aas setup",
                 ids(&of)
             ));
         }

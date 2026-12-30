@@ -268,9 +268,13 @@ fn without_a_terminal_the_command_is_printed_and_works() {
     // A script is told how to go on by itself.
     let (code, said) = f.run("project", &["exec", "work", "--", "-p", "fix it"]);
     assert!(said.contains("aas exec work --fallback"), "{said}");
+    // On a terminal a person has seen how it ended.
+    let mut run = f.command("project", &["exec", "work"]);
+    run.env("ENDS", "0");
+    assert_eq!(f.answered(run, &["\n"]).0, Some(0));
     // The code of the agent is passed on, but not a 0, as the script has no answer.
     assert!(code == Some(3) && !said.contains("ends with 1"), "{said}");
-    for (args, code) in [(&["-p", "fix it"][..], 1), (&[][..], 0)] {
+    for (args, code) in [(&["-p", "help"][..], 1), (&["-pc"], 1), (&[], 1)] {
         let mut run = f.command("project", &["exec", "work", "--"]);
         let run = run.args(args).env("ENDS", "0").output().unwrap();
         let said = String::from_utf8_lossy(&run.stderr);

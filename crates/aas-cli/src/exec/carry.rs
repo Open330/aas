@@ -146,8 +146,7 @@ impl Watch {
 
     /// Whether a run that only gives an answer, as in a script, ended at a limit instead.
     pub fn has_no_answer(&self, forward: &[String]) -> bool {
-        !opens_a_conversation(&self.provider, forward)
-            && uses_quota(&self.provider, forward)
+        only_answers(&self.provider, forward)
             && self.stopped().is_some_and(|stopped| stopped.id.is_some())
     }
 
@@ -540,8 +539,7 @@ fn again(provider: &str, id: &str, forward: &[String]) -> (Vec<String>, Vec<Stri
 /// Whether a person sits in front of what this starts: not for a run that prints an answer and ends,
 /// nor for another command of the agent, such as `mcp` or `logout`.
 fn opens_a_conversation(agent: &str, args: &[String]) -> bool {
-    let printed = |word: &String| matches!(word.as_str(), "-p" | "--print");
-    if agent == "claude" && args.iter().take_while(|w| *w != "--").any(printed) {
+    if prints(agent, args) {
         return false;
     }
     match command(agent, args) {
@@ -549,6 +547,26 @@ fn opens_a_conversation(agent: &str, args: &[String]) -> bool {
         Command::Named(word) => matches!(word, "resume" | "fork"),
         Command::Tells => false,
     }
+}
+
+/// `claude -p`, also with `-c` in one word.
+fn prints(agent: &str, args: &[String]) -> bool {
+    let mut own = args.iter().take_while(|word| *word != "--");
+    agent == "claude"
+        && own.any(|word| {
+            let short = word.strip_prefix('-').unwrap_or_default();
+            word == "--print" || (short.contains('p') && short.chars().all(|c| "pc".contains(c)))
+        })
+}
+
+/// Whether what this starts gives an answer to a script and ends. What follows `-p` is a prompt,
+/// even if it is called like a command.
+pub(crate) fn only_answers(agent: &str, args: &[String]) -> bool {
+    if prints(agent, args) {
+        return !matches!(command(agent, args), Command::Tells);
+    }
+    uses_quota(agent, args)
+        && (!opens_a_conversation(agent, args) || !std::io::stdout().is_terminal())
 }
 
 /// Whether the agent would use quota at once or in a conversation, unlike `mcp list` or `--version`.
@@ -867,8 +885,7 @@ pub async fn offer(
             say_logins(store, to, from);
         }
         eprintln!("     To go on with this conversation there{folder}:  {command}");
-        let printed = |word: &String| word == "-p" || word == "--print";
-        if provider == "claude" && forward.iter().take_while(|w| *w != "--").any(printed) {
+        if prints(provider, forward) {
             eprintln!(
                 "     That opens it in the terminal. For an answer only, as before, add:  -p <prompt>"
             );

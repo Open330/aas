@@ -1603,9 +1603,11 @@ pub async fn cmd_exec(store: &AccountStore, name: &str, rest: &[String]) -> anyh
         share::link_shared_state(&agent_provider, home, true, categories);
         keep_context |= share::has_unshared_changes(&agent_provider, home);
     }
+    let mut none_left = false;
     let ran = proxy_handle.as_ref().and_then(|proxy| {
         let fallback: Vec<_> = { exec_args.fallback.iter() }.map(String::as_str).collect();
         let (answered, spent) = (proxy.answered(), proxy.spent());
+        none_left = !fallback.is_empty() && spent > fallback.len();
         ran_on(&acct.provider, &acct.name, &fallback, answered, spent)
     });
     cleanup(proxy_handle, &cross_home, keep_context).await;
@@ -1621,11 +1623,14 @@ pub async fn cmd_exec(store: &AccountStore, name: &str, rest: &[String]) -> anyh
             Ok(None) => {}
             Err(error) => eprintln!("aas: could not look for another account: {error}"),
         }
-        // The next step of a script must not take the message of the limit for an answer.
-        if code == 0 && watch.has_no_answer(&exec_args.forward_args) {
-            eprintln!("aas: ends with 1, as this run stopped at the limit");
-            code = 1;
-        }
+    }
+    // The next step of a script must not take the message of the limit for an answer.
+    let args = &exec_args.forward_args;
+    let stopped = none_left && carry::only_answers(&agent_provider, args)
+        || watch.is_some_and(|watch| watch.has_no_answer(args));
+    if code == 0 && stopped {
+        eprintln!("aas: ends with 1, as this run stopped at the limit");
+        code = 1;
     }
     // The agent had the terminal, so what the session renewed is reported only now; `main` does it
     // for the other case.
