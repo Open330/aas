@@ -7,8 +7,11 @@ All notable user-facing changes are recorded here. The format follows
 
 ### Changed
 
-- When the account picked is nearly out and one of another email domain is not, `aas exec <provider>` asks `y/N` instead of
-  a question with three answers. A `y` is for that start; `aas owner --together` or `--by-email` settles it for good.
+- When the account picked is nearly out and one of another email domain is not, `aas exec <provider>` asks one question of
+  yes or no instead of three answers. It is still asked once: both answers are kept, and the command that takes one back is named.
+- Whether accounts of different email domains may be mixed is asked again when you store one of another domain, if you have
+  not decided it, and also after `aas import`. So fewer scripts stop later for want of an answer.
+- `aas login` says which email was signed in.
 - Without a terminal the message for such a start is shorter and begins with the command to run.
 - A run with `--fallback` says at its end which account it ended on.
 - `aas setup` takes only `1` or `2` where it asks which accounts may be picked, no `y` from habit.

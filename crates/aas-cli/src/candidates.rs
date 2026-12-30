@@ -305,7 +305,7 @@ pub async fn print_next(store: &AccountStore, ranked: &[Candidate]) -> anyhow::R
                     (false, _) => "Nearly out, so without a terminal nothing starts.",
                 };
                 let then = if asks {
-                    "In a terminal you are asked first whether to start on this one instead:"
+                    "A conversation in a terminal asks first whether to start on this one instead:"
                 } else {
                     "One that has more runs by its name:"
                 };

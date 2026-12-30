@@ -100,6 +100,24 @@ pub fn ask_or(question: &str, default: bool) -> std::io::Result<Option<bool>> {
     }))
 }
 
+/// A question whose answer is kept, so that only a yes or a no is one: `None` for anything else, or
+/// if there is nobody to ask.
+pub fn decide(question: &str) -> std::io::Result<Option<bool>> {
+    use std::io::{IsTerminal, Write};
+    if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
+        return Ok(None);
+    }
+    print!("{question} [y/n] ");
+    std::io::stdout().flush()?;
+    let mut answer = String::new();
+    std::io::stdin().read_line(&mut answer)?;
+    Ok(match answer.trim().to_lowercase().as_str() {
+        "y" | "yes" => Some(true),
+        "n" | "no" => Some(false),
+        _ => None,
+    })
+}
+
 /// A question with numbered answers, asked again until one of them is given. `Some(0)` is Enter alone
 /// or a terminal that closed; `None` if there is nobody to ask. A yes from habit is no answer.
 pub fn choose(question: &str, answers: usize) -> std::io::Result<Option<usize>> {

@@ -445,6 +445,31 @@ fn setup_asks_once_and_changes_nothing_without_a_yes() {
     assert!(!startup.exists());
     let (_, said) = f.answered(f.command("project", load), &[]);
     assert!(!said.contains(apart) && !said.contains(question), "{said}");
+    // One of a further domain is a new reason, also from a file; once it is decided nothing asks.
+    let account = |name: &str, email: &str| {
+        json!({"provider":"claude","name":name,"addedAt":"2026-01-01","profileType":"isolated",
+            "email":email,"credential":json!({"claudeAiOauth":{"accessToken":name,
+            "refreshToken":format!("r-{name}"),"expiresAt":4_000_000_000_000i64}}).to_string()})
+    };
+    let import = |name: &str, email: &str, answers: &[&str]| {
+        let path = f.dir.join(format!("{name}.json"));
+        let bundle = json!({"version":1,"accounts":[account(name, email)]});
+        std::fs::write(&path, bundle.to_string()).unwrap();
+        let import = f.command("project", &["import", path.to_str().unwrap()]);
+        f.answered(import, answers).1
+    };
+    let said = import("more", "you@company.example", &[]);
+    assert!(
+        said.contains("Imported 1") && !said.contains(question),
+        "{said}"
+    );
+    let said = import("client", "me@client.example", &["1\n"]);
+    assert!(said.contains(question), "{said}");
+    let together = f.dir.join("aas/together.json");
+    assert_eq!(std::fs::read_to_string(&together).unwrap().trim(), "true");
+    let said = import("third", "me@third.example", &[]);
+    assert!(!said.contains(question), "{said}");
+    std::fs::remove_file(&together).unwrap();
     // Asked for, it asks again.
     let (code, said) = f.answered(f.command("project", &["setup"]), &["y\n", "\n"]);
     assert_eq!(code, Some(0), "{said}");
@@ -539,18 +564,29 @@ fn accounts_of_different_email_domains_are_apart_unless_told_otherwise() {
     runs(pick, "work");
     let (_, said) = f.run("project", &["owner", "home", "--clear"]);
     assert!(said.contains("of home.example again"), "{said}");
-    // It is told once, to a person.
+    // It is told once, to a person who has not said what is right.
+    let (_, said) = f.answered(f.command("project", &["list"]), &[]);
+    assert!(!said.contains("Say once whether"), "{said}");
+    std::fs::remove_file(f.dir.join("aas/together.json")).unwrap();
     let told = "aas keeps accounts of different email domains apart";
     assert!(!f.run("project", &["list"]).1.contains(told));
     let list = || f.answered(f.command("project", &["list"]), &[]).1;
     let first = list();
-    for part in [told, "aas owner --together"] {
+    for part in [told, "aas setup"] {
         assert!(first.contains(part), "{first}");
     }
     // Which ones, where it points to.
     let groups = f.run("project", &["owner"]).1;
     assert!(groups.contains("company.example  claude/"), "{groups}");
     assert!(!list().contains(told));
+    // It was no question: the next account that is stored asks.
+    let (_, said) = f.answered(
+        f.command("project", &["load", "claude", "extra"]),
+        &["\n", "2\n"],
+    );
+    assert!(said.contains("Which of them may aas pick?"), "{said}");
+    let kept = f.dir.join("aas/together.json");
+    assert_eq!(std::fs::read_to_string(kept).unwrap().trim(), "false");
 }
 
 /// A script that ran with no default account goes on doing so.
@@ -700,10 +736,10 @@ fn a_nearly_empty_account_is_not_picked_for_its_owner_without_a_word() {
     assert!(said.contains("Start on work without an owner"), "{said}");
 }
 
-/// Until the person has said whether email domains matter, a nearly empty account asks one question
-/// of yes or no.
+/// Until the person has said whether email domains matter, the first nearly empty account asks, and
+/// the answer is kept.
 #[test]
-fn a_nearly_empty_account_asks_until_the_person_said_whether_email_domains_matter() {
+fn whether_email_domains_matter_is_asked_once_when_it_costs_something() {
     let f = Fixture::new();
     f.run("project", &["email", "work", "me@company.example"]);
     f.run("project", &["email", "home", "me@home.example"]);
@@ -739,45 +775,56 @@ fn a_nearly_empty_account_asks_until_the_person_said_whether_email_domains_matte
         said.contains("of company.example") && said.contains("aas owner --by-email"),
         "{said}"
     );
-    // Enter alone and a no decide nothing for later, and name what does.
-    for answer in ["\n", "n\n"] {
+    let question = "Start on work, and from now on always on the one with most quota? [y/n]";
+    // Enter alone, or what is no answer, decides nothing: it is asked again.
+    for answer in ["\n", "4\n"] {
         left(4.0);
         let (_, said) = f.answered(start(), &[answer]);
         assert!(
-            said.contains(
-                "Start on work of company.example instead of home of home.example? [y/N]"
-            ),
+            said.contains(question) && said.contains("this is asked again"),
             "{said}"
         );
         assert!(
             said.contains("ran home") && !said.contains("ran work"),
             "{said}"
         );
-        assert!(said.contains("aas owner --by-email"), "{said}");
         // The question says it; the warning for those who cannot be asked does not come on top.
         assert!(!said.contains("are not picked, but run by name"), "{said}");
         assert!(!said_file.exists(), "{said}");
     }
-    // A yes is for this once.
+    // A yes is kept: said, with the way back, and neither a person nor a script is asked or stopped.
+    left(4.0);
     let (_, said) = f.answered(start(), &["y\n", "\n"]);
     assert!(
         said.contains("ran work") && !said.contains("ran home"),
         "{said}"
     );
+    assert!(said.contains("Back: aas owner --by-email"), "{said}");
+    assert_eq!(std::fs::read_to_string(&said_file).unwrap().trim(), "true");
+    left(4.0);
+    let (_, said) = f.answered(start(), &["\n"]);
     assert!(
-        said.contains("aas owner --together") && !said_file.exists(),
+        said.contains("ran work") && !said.contains("[y/n]"),
         "{said}"
     );
-    // Apart: not asked again while there is something left, and a crossing needs a yes after that.
-    f.run("project", &["owner", "--by-email"]);
+    // So is a no: not asked again while there is something left, and a crossing needs a yes after that.
+    std::fs::remove_file(&said_file).unwrap();
+    left(4.0);
+    let (_, said) = f.answered(start(), &["n\n"]);
+    assert!(
+        said.contains("ran home") && !said.contains("ran work"),
+        "{said}"
+    );
+    assert!(said.contains("Back: aas owner --together"), "{said}");
+    assert_eq!(std::fs::read_to_string(&said_file).unwrap().trim(), "false");
+    left(4.0);
+    let (code, said) = f.run("project", &["exec", "claude"]);
+    assert!(code == Some(0) && said.contains("ran home"), "{said}");
     left(4.0);
     let (_, said) = f.answered(start(), &[]);
-    assert!(
-        said.contains("ran home") && !said.contains("[y/N]"),
-        "{said}"
-    );
+    assert!(said.contains("ran home") && !said.contains("[y/"), "{said}");
     let (_, said) = f.run("project", &["usage", "claude"]);
-    assert!(!said.contains("you are asked first"), "{said}");
+    assert!(!said.contains("asks first"), "{said}");
     left(0.0);
     let (_, said) = f.answered(start(), &["\n"]);
     assert!(
@@ -999,13 +1046,12 @@ fn the_question_about_email_domains_is_announced_only_where_it_comes() {
     left(4.0, 80.0);
     let (_, said) = f.answered(start(&[]), &["\n"]);
     assert!(!said.contains("goes to work too"), "{said}");
-    assert!(said.contains("use up home first"), "{said}");
 
-    // Nothing left: both are shown, and a no does not promise to use it up.
+    // Nothing left: both are shown, and a no is kept.
     left(0.0, 80.0);
     let (_, said) = f.run("project", &["usage", "claude"]);
     assert!(
-        said.contains("without a terminal nothing starts. In a terminal you are asked first")
+        said.contains("without a terminal nothing starts. A conversation in a terminal asks first")
             && said.contains("of company.example")
             && said.contains("of home.example"),
         "{said}"
@@ -1018,34 +1064,27 @@ fn the_question_about_email_domains_is_announced_only_where_it_comes() {
         "{said}"
     );
     // An account that was named is asked about whatever is set, so no setting is named for it.
-    let settles = "without this question:  aas owner --together";
+    let kept = f.dir.join("aas/together.json");
     let (_, said) = f.answered(f.command("project", &["exec", "home"]), &["y\n", "\n"]);
-    assert!(
-        said.contains("ran work") && !said.contains(settles),
-        "{said}"
-    );
+    assert!(said.contains("ran work") && !kept.exists(), "{said}");
     left(0.0, 80.0);
     let (_, said) = f.answered(start(&[]), &["y\n", "\n"]);
-    assert!(
-        said.contains("ran work") && said.contains(settles),
-        "{said}"
-    );
+    assert!(said.contains("ran work") && kept.exists(), "{said}");
+    std::fs::remove_file(&kept).unwrap();
     left(0.0, 80.0);
     let (_, said) = f.answered(start(&[]), &["n\n"]);
     assert!(
-        said.contains("has nothing left of its 5h") && !said.contains("use up home"),
+        said.contains("has nothing left of its 5h") && said.contains("ran home"),
         "{said}"
     );
-    assert!(said.contains("ran home"), "{said}");
+    assert!(kept.exists(), "{said}");
+    std::fs::remove_file(&kept).unwrap();
 
     // One that has an owner by the person's word stays apart.
     f.run("project", &["owner", "tight", "client"]);
     left(4.0, 80.0);
     let (_, said) = f.answered(start(&[]), &["\n"]);
-    assert!(
-        said.contains("Start on work of company.example instead of home of home.example?"),
-        "{said}"
-    );
+    assert!(said.contains("Start on work, and from now on"), "{said}");
     let (_, said) = f.answered(f.command("project", &["setup"]), &["n\n", "\n"]);
     assert!(said.contains("those I gave an owner stay apart"), "{said}");
 

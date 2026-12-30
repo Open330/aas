@@ -1107,10 +1107,10 @@ pub async fn offer_at_start(
             return Ok(None);
         }
     }
-    let undecided = next.crosses && is_undecided(store, from, &next.account) && !place.is_limited();
-    if undecided {
+    if picked && next.crosses && !place.is_limited() && is_undecided(store, from, &next.account) {
         // The question says what the other is.
         *aside = None;
+        return settle(store, from, next, (window, left), rest).await;
     }
     say_aside(aside);
     if left > 0.0 {
@@ -1124,10 +1124,7 @@ pub async fn offer_at_start(
             from.name
         );
     }
-    if undecided {
-        // Short, as it comes before every start until the person has said how to pick.
-        eprintln!("     More left: {}", next.summary);
-    } else if left > 0.0 {
+    if left > 0.0 {
         eprintln!(
             "     No other {provider} account {} is known to have more than 10% left. {} is {}.",
             whose(from.owner()),
@@ -1138,15 +1135,8 @@ pub async fn offer_at_start(
         say_crossing(&next, from);
     }
     let to = next.account;
-    if !undecided {
-        eprintln!("     Next: {}", next.summary);
-    } else if resumes(provider, rest) {
-        eprintln!(
-            "     With a yes the conversation you go on with goes to {} too.",
-            to.name
-        );
-    }
-    if !undecided && !(place.is_limited() && place.names(&from.name)) {
+    eprintln!("     Next: {}", next.summary);
+    if !(place.is_limited() && place.names(&from.name)) {
         say_logins(store, &to, from);
     }
     let of = if next.crosses {
@@ -1154,25 +1144,8 @@ pub async fn offer_at_start(
     } else {
         String::new()
     };
-    let than = if undecided {
-        format!(" {}", whose(from.owner()))
-    } else {
-        String::new()
-    };
-    let question = format!(
-        "     Start on {}{of} instead of {}{than}?",
-        to.name, from.name
-    );
-    let agreed = yes(question, !next.crosses && enter_is_yes(&place, from)).await?;
-    if undecided && agreed && picked {
-        eprintln!("     To always start on the one with most quota, without this question:  aas owner --together");
-    } else if undecided && left > 0.0 {
-        eprintln!(
-            "     To use up {} first, without this question:  aas owner --by-email",
-            from.name
-        );
-    }
-    if !agreed {
+    let question = format!("     Start on {}{of} instead of {}?", to.name, from.name);
+    if !yes(question, !next.crosses && enter_is_yes(&place, from)).await? {
         return Ok(None);
     }
     // The default one is asked about at every start; the other becomes it only if the person says so.
@@ -1195,6 +1168,60 @@ fn by_domain_only(from: &AccountRecord, to: &AccountRecord) -> bool {
 /// The same, and the person has not said whether that is right.
 pub(crate) fn is_undecided(store: &AccountStore, from: &AccountRecord, to: &AccountRecord) -> bool {
     by_domain_only(from, to) && store.said_together().is_none()
+}
+
+/// The first time that keeping email domains apart costs something, the person says once whether it
+/// is right for these accounts, instead of being asked at every start. Enter decides nothing.
+async fn settle(
+    store: &AccountStore,
+    from: &AccountRecord,
+    next: Next,
+    (window, left): (&str, f64),
+    rest: &[String],
+) -> anyhow::Result<Option<AccountRecord>> {
+    let to = next.account;
+    let has = if left > 0.0 {
+        format!("only {left:.0}%")
+    } else {
+        "nothing".to_string()
+    };
+    eprintln!(
+        "aas: {}/{}, {}, has {has} left of its {window}\n     More left: {}, {}",
+        from.provider,
+        from.name,
+        whose(from.owner()),
+        next.summary,
+        whose(to.owner())
+    );
+    if resumes(&from.provider, rest) {
+        eprintln!(
+            "     With a yes the conversation you go on with goes to {} too.",
+            to.name
+        );
+    }
+    let question = format!(
+        "     Start on {}, and from now on always on the one with most quota?",
+        to.name
+    );
+    match answer_to(move || crate::ui::decide(&question)).await? {
+        Some(true) => {
+            crate::here::set_together(store, true)?;
+            Ok(Some(to))
+        }
+        Some(false) => {
+            store.set_together(false)?;
+            eprintln!("     Kept: aas goes to another email domain only after your yes. Back: aas owner --together");
+            Ok(None)
+        }
+        None => {
+            eprintln!(
+                "     Not decided, so this is asked again. Just once on {}: aas exec {}",
+                to.name,
+                shell_arg(&to.name)
+            );
+            Ok(None)
+        }
+    }
 }
 
 /// In a folder that is kept to its accounts the choice was made, unless this run is outside its rule

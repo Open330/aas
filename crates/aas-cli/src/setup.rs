@@ -18,6 +18,8 @@ use std::path::PathBuf;
 struct Asked {
     wrappers: bool,
     apart: bool,
+    /// The notice of an update, which is no question.
+    told: bool,
 }
 
 fn asked_path() -> PathBuf {
@@ -53,7 +55,12 @@ fn apart_by_email(accounts: &[AccountRecord]) -> Vec<(Option<&str>, Vec<&Account
 /// Once, to a person: what an update to this version changes for somebody with such accounts, or
 /// what a second login brings with it.
 pub fn say_apart_once(store: &AccountStore) {
-    if !std::io::stderr().is_terminal() || asked().apart {
+    let known = asked();
+    if !std::io::stderr().is_terminal()
+        || known.apart
+        || known.told
+        || store.said_together().is_some()
+    {
         return;
     }
     let accounts = store.list(None).unwrap_or_default();
@@ -63,10 +70,10 @@ pub fn say_apart_once(store: &AccountStore) {
     }
     eprintln!(
         "aas keeps accounts of different email domains apart: by a provider's name (aas exec claude) it picks only among \
-         those of your default one's, if you have one.\n  See which are together:  aas owner\n  Pick among all of them:  aas owner --together"
+         those of your default one's, if you have one.\n  Say once whether that is right, also for scripts:  aas setup"
     );
     // It is said again next time if this cannot be kept.
-    let _ = remember(|asked| asked.apart = true);
+    let _ = remember(|asked| asked.told = true);
 }
 
 fn say_groups(groups: &[(Option<&str>, Vec<&AccountRecord>)]) {
@@ -227,7 +234,16 @@ fn ask(store: &AccountStore, again: bool, stored: &[String]) -> anyhow::Result<(
     let groups = apart_by_email(&accounts);
     if !groups.is_empty() {
         let undecided = store.said_together().is_none();
-        if can_ask && (again || (undecided && !asked().apart)) {
+        // Enter left it open; an account of one more domain is a reason to ask again.
+        let one_more = accounts.iter().any(|new| {
+            stored.contains(&format!("{}/{}", new.provider, new.name))
+                && new.said_owner().is_none()
+                && new.owner().is_some()
+                && !{ accounts.iter() }.any(|o| {
+                    (&o.provider, &o.name) != (&new.provider, &new.name) && o.has_owner_of(new)
+                })
+        });
+        if can_ask && (again || (undecided && (!asked().apart || one_more))) {
             ask_apart(store, &groups)?;
             remember(|asked| asked.apart = true)?;
         } else if again {
