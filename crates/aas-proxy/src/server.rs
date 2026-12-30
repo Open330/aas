@@ -75,11 +75,23 @@ pub struct ProxyHandle {
     pub port: u16,
     /// Per-run bearer/API-key token required by every proxy route.
     pub auth_token: String,
+    state: Arc<ProxyState>,
     shutdown: Option<oneshot::Sender<()>>,
     join: Option<tokio::task::JoinHandle<()>>,
 }
 
 impl ProxyHandle {
+    /// The position of the last account in the order that gave an answer: 0 for `target_credential`,
+    /// then the fallbacks. `None` if nothing was answered.
+    pub fn answered(&self) -> Option<usize> {
+        self.state.answered.load(Ordering::SeqCst).checked_sub(1)
+    }
+
+    /// How many accounts, in order, the upstream turned away with a 429; with no fallback always 0.
+    pub fn spent(&self) -> usize {
+        self.state.credential_index.load(Ordering::SeqCst)
+    }
+
     pub async fn stop(mut self) {
         if let Some(tx) = self.shutdown.take() {
             let _ = tx.send(());
@@ -100,6 +112,8 @@ struct ProxyState {
     /// Replaced in place when [`CredentialRefresher`] renews one, so later requests use it too.
     credentials: std::sync::RwLock<Vec<String>>,
     credential_index: AtomicUsize,
+    /// See [`ProxyHandle::answered`]; one more than the position, 0 for none.
+    answered: AtomicUsize,
     refresher: Option<CredentialRefresher>,
     /// The renewal in flight for each account. OAuth refresh tokens are often single-use, so
     /// concurrent 401s on one account share a single renewal instead of each starting one.
@@ -244,6 +258,7 @@ pub async fn start_proxy(options: ProxyStartOptions) -> anyhow::Result<ProxyHand
         backend_provider,
         credentials: std::sync::RwLock::new(credentials),
         credential_index: AtomicUsize::new(0),
+        answered: AtomicUsize::new(0),
         refresher: options.credential_refresher.clone(),
         renewals: std::sync::Mutex::new(std::collections::HashMap::new()),
         failover,
@@ -252,7 +267,7 @@ pub async fn start_proxy(options: ProxyStartOptions) -> anyhow::Result<ProxyHand
         request_slots: Arc::new(Semaphore::new(MAX_IN_FLIGHT_REQUESTS)),
     });
 
-    let app = Router::new().fallback(handle).with_state(state);
+    let app = Router::new().fallback(handle).with_state(state.clone());
 
     // Bind and KEEP the listener (avoids asx's free-port race). port 0 -> OS picks a free port,
     // unless the caller pinned one.
@@ -274,6 +289,7 @@ pub async fn start_proxy(options: ProxyStartOptions) -> anyhow::Result<ProxyHand
         url,
         port,
         auth_token,
+        state,
         shutdown: Some(shutdown_tx),
         join: Some(join),
     })
@@ -493,7 +509,12 @@ async fn handle(State(st): State<Arc<ProxyState>>, req: Request) -> Response {
                     }
                     return relay_upstream(res, request_slot);
                 }
-                Ok(res) => return relay_upstream(res, request_slot),
+                Ok(res) => {
+                    if res.status().is_success() {
+                        st.answered.fetch_max(index + 1, Ordering::SeqCst);
+                    }
+                    return relay_upstream(res, request_slot);
+                }
                 Err(e) => {
                     return json_response(
                         StatusCode::BAD_GATEWAY,
@@ -515,7 +536,12 @@ async fn handle(State(st): State<Arc<ProxyState>>, req: Request) -> Response {
                     break outcome;
                 }
             }
-            Ok(outcome) => break outcome,
+            Ok(outcome) => {
+                if matches!(outcome, UpstreamOutcome::Stream(_)) {
+                    st.answered.fetch_max(index + 1, Ordering::SeqCst);
+                }
+                break outcome;
+            }
             Err(e) => {
                 return json_response(
                     StatusCode::BAD_GATEWAY,

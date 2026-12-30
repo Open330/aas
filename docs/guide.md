@@ -133,7 +133,8 @@ aas: claude/work: You've hit your session limit · resets 3pm
   `aas switch` that makes the next one the default, so that plain `claude` or `codex` starts there without asking.
 - In a folder kept to its accounts (below) only those are offered, and Enter alone usually means yes: the
   question then ends in `[Y/n]`.
-- Without a terminal, or for `claude -p` and `codex exec`, nothing is asked: only the command is printed.
+- Without a terminal, or for `claude -p` and `codex exec`, nothing is asked: only the command is printed, and if aas can tell that this run
+  stopped at the limit, it does not end with 0 even if the agent does.
 - It works for what `aas exec` starts, and for plain `claude` and `codex` with aas's wrappers. Set those up
   once with `aas setup`, which asks first and adds one line to your shell's startup file.
   An account that keeps its conversations to itself (`aas sharing`) is neither left nor offered this way.
@@ -201,9 +202,9 @@ name ([Whose account it is](#whose-account-it-is)): with only a client's Claude 
 among the Codex accounts of that client, and starts nothing if there is none. If your default Codex account is not the
 client's, going on with a conversation (`aas exec codex -- resume`) starts nothing there either: name its account. The
 same holds for any start if the folder names accounts of several owners and your default one is of none of them. Your own Codex account still runs by its
-name (`aas exec home.codex`), and is picked there too after `aas here home.codex --shared home.codex`. Where owners tell nothing (all
-emails of one domain, no known email, `aas owner --together`, or `--by-email` said before this version), such a provider stays free, and
-`aas here` lists it as `not limited here`. In nested folders the nearest one that names an account of the provider
+name (`aas exec home.codex`), and is picked there too after `aas here home.codex --shared home.codex`. This holds after
+`aas owner --together` too: what you said for a folder counts more than a word about all accounts. Where owners tell nothing (all
+emails of one domain, or no known email of an account that the folder names), such a provider stays free, and `aas here` lists it as `not limited here`. In nested folders the nearest one that names an account of the provider
 decides. Naming accounts again replaces those of the same provider. `aas here` shows what holds in this
 folder, `aas here --list` every folder, and `aas here --clear` removes the rule. The rules are in aas's own
 directory (`folders.json`), not in the project, and are not part of `aas export --all`. A session that is
@@ -230,22 +231,29 @@ aas owner client acme
 
 Or note the email that a token does not tell: `aas email <account> <address>`.
 
-`aas owner --together` lets emails say nothing, so that aas picks among all accounts that you gave no owner;
+`aas owner --together` lets emails say nothing, so that aas picks among all accounts that you gave no owner, except in a
+folder that you gave to accounts of one owner (`aas here`);
 `aas owner --by-email` keeps them apart again. Without a default account (`aas switch`, or the login the CLI has now)
 aas picks among all as well, except to go on with a conversation; but if you gave an owner to any and it cannot tell whose the current login is, it starts
 nothing and asks you to name an account.
 
-When you store a second Claude or Codex account in a terminal, aas says once which accounts it keeps apart, and asks
-whether plain `claude` and `codex` may start through aas. `aas setup` does both again at any time.
+When you store accounts in a terminal (`aas load`, `aas login`, `aas import`) and their email domains differ, aas asks
+whether it may pick any of them or keeps them apart. The answer is kept. After Enter alone it is asked again when an
+account of a further domain is stored. With a second Claude or Codex account aas also asks once whether plain `claude`
+and `codex` may start through aas. `aas setup` asks both again at any time.
 
 - `aas exec claude` picks among the accounts of the same owner as your default account (`aas switch`). To pick
   among all of them: `aas exec claude --anyway`. An account that you name runs, unless the folder is
   kept to other accounts.
 - If none of them has more than a tenth of its quota left, aas asks before it starts whether to use another owner's
-  account. If only email domains tell the two apart, you can answer for good: `2` picks among all accounts from then on
-  (`aas owner --together`), `3` keeps the domains apart, and asks `y/N` whenever nothing is left (`aas owner --by-email`). Where it cannot ask (no terminal, `claude -p`, `codex exec`) it starts nothing, exits with 1 and prints the command
+  account. If only email domains tell the two apart, there are three answers: `y` starts on the other one this once, `a`
+  picks among all accounts from then on (`aas owner --together`), and `n` keeps the domains apart and asks only when
+  nothing is left (`aas owner --by-email`). `a` and `n` are kept and count for all providers. After `y` or Enter alone it
+  is asked again. That holds for a `claude -p` or `codex exec` that you type, too, which waits two minutes for the answer. Where it cannot ask (a script, no
+  terminal, `claude -p` on Windows) it starts nothing, exits with 1 and prints the command
   that runs the other account. Once you have said whether domains matter, or whose the accounts are, it does so only if
-  nothing at all is left. With `--fallback`, for a command such as `mcp list` that uses no quota, or for an account that you
+  nothing at all is left. The same holds where the folder decides whose accounts are picked (`aas here`): there is no `a`
+  or `n` to choose. With `--fallback`, for a command such as `mcp list` that uses no quota, or for an account that you
   name, it starts as always.
 - An agent that is told to go on with a conversation (`aas exec claude -- --continue`) opens it on the account that is
   picked for your default one. aas cannot tell which account it was held on; name that one if it was another owner's.
@@ -333,7 +341,7 @@ is retired for that proxy session (including future requests), and exhaustion
 returns HTTP 429. Start a new session after quota recovers. Already in-flight
 requests may finish; errors inside streams and non-429 failures do not switch
 accounts. The CLI and completed tool calls are never restarted or replayed.
-No account is automatically added to the explicit fallback pool.
+No account is automatically added to the explicit fallback pool. When the agent closes, aas says which account it ended on.
 
 A skill can handle errors from a child CLI, but cannot run when its own model
 request is blocked. Start with `--fallback` to handle that case at the proxy layer.

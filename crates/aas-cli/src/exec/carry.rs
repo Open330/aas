@@ -3,6 +3,7 @@
 //! the next account, or without a terminal prints the command that does.
 
 use crate::here::whose;
+use crate::ui::Decision;
 use aas_core::naming::shell_arg;
 use aas_core::{model::now_iso, store::AccountStore, AccountRecord};
 use serde_json::Value;
@@ -141,6 +142,12 @@ impl Watch {
             id: (one && conversation.ours).then_some(conversation.id),
             why,
         })
+    }
+
+    /// Whether a run that only gives an answer, as in a script, ended at a limit instead.
+    pub fn has_no_answer(&self, forward: &[String]) -> bool {
+        only_answers(&self.provider, forward)
+            && self.stopped().is_some_and(|stopped| stopped.id.is_some())
     }
 
     fn changed_since(&self, file: &Path) -> bool {
@@ -532,8 +539,7 @@ fn again(provider: &str, id: &str, forward: &[String]) -> (Vec<String>, Vec<Stri
 /// Whether a person sits in front of what this starts: not for a run that prints an answer and ends,
 /// nor for another command of the agent, such as `mcp` or `logout`.
 fn opens_a_conversation(agent: &str, args: &[String]) -> bool {
-    let printed = |word: &String| matches!(word.as_str(), "-p" | "--print");
-    if agent == "claude" && args.iter().take_while(|w| *w != "--").any(printed) {
+    if prints(agent, args) {
         return false;
     }
     match command(agent, args) {
@@ -541,6 +547,26 @@ fn opens_a_conversation(agent: &str, args: &[String]) -> bool {
         Command::Named(word) => matches!(word, "resume" | "fork"),
         Command::Tells => false,
     }
+}
+
+/// `claude -p`, also with `-c` in one word.
+fn prints(agent: &str, args: &[String]) -> bool {
+    let mut own = args.iter().take_while(|word| *word != "--");
+    agent == "claude"
+        && own.any(|word| {
+            let short = word.strip_prefix('-').unwrap_or_default();
+            word == "--print" || (short.contains('p') && short.chars().all(|c| "pcr".contains(c)))
+        })
+}
+
+/// Whether what this starts gives an answer to a script and ends. What follows `-p` is a prompt,
+/// even if it is called like a command.
+pub(crate) fn only_answers(agent: &str, args: &[String]) -> bool {
+    if prints(agent, args) {
+        return !matches!(command(agent, args), Command::Tells);
+    }
+    uses_quota(agent, args)
+        && (!opens_a_conversation(agent, args) || !std::io::stdout().is_terminal())
 }
 
 /// Whether the agent would use quota at once or in a conversation, unlike `mcp list` or `--version`.
@@ -637,6 +663,7 @@ pub(crate) fn shares_conversations(account: &AccountRecord) -> bool {
 }
 
 /// The account that goes on.
+#[derive(Clone)]
 struct Next {
     account: AccountRecord,
     summary: String,
@@ -859,8 +886,7 @@ pub async fn offer(
             say_logins(store, to, from);
         }
         eprintln!("     To go on with this conversation there{folder}:  {command}");
-        let printed = |word: &String| word == "-p" || word == "--print";
-        if provider == "claude" && forward.iter().take_while(|w| *w != "--").any(printed) {
+        if prints(provider, forward) {
             eprintln!(
                 "     That opens it in the terminal. For an answer only, as before, add:  -p <prompt>"
             );
@@ -949,8 +975,30 @@ pub fn can_ask_at_start(
         && store.list(Some(provider))?.len() > 1)
 }
 
+/// Whether the person typed this command, and no script did: a shell that takes commands from a
+/// person gives each of them a process group and the terminal, a script keeps its own for all. A
+/// command that has a terminal to itself, as with `tmux new-session -d` or `script`, has no shell.
+#[cfg(unix)]
+fn is_typed() -> bool {
+    // SAFETY: these only read numbers of this process and of its input.
+    std::io::stdin().is_terminal()
+        && std::io::stdout().is_terminal()
+        && unsafe {
+            let group = libc::getpgrp();
+            group == libc::getpid()
+                && group != libc::getsid(0)
+                && group == libc::tcgetpgrp(libc::STDIN_FILENO)
+        }
+}
+
+#[cfg(not(unix))]
+fn is_typed() -> bool {
+    false
+}
+
 /// Do not start on an account that has nothing left where another owner's has, and nobody can be
-/// asked: the agent would only fail. With hardly anything left it would fail on the way, so that
+/// asked: the agent would only fail. A person who typed `claude -p` can say once whether email
+/// domains matter; the account they take is returned. With hardly anything left it would fail on the way, so that
 /// waits for the person's word too, once, if only email domains tell the two apart.
 pub async fn refuse_spent(
     store: &AccountStore,
@@ -958,26 +1006,44 @@ pub async fn refuse_spent(
     (window, left): (&str, f64),
     always: &str,
     rest: &[String],
-) -> anyhow::Result<()> {
+    aside: &mut Option<String>,
+) -> anyhow::Result<Option<AccountRecord>> {
     let (agent, args) = split_agent(&from.provider, rest);
     let Ok(args) = read(&from.provider, &agent, args) else {
-        return Ok(());
+        return Ok(None);
     };
     if names_a_fallback(rest) || !uses_quota(&agent, &args) {
-        return Ok(());
+        return Ok(None);
     }
     let spent = left <= 0.0;
     // Only its conversations keep a person at a terminal from being asked: they see the warning.
     let sees = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
-    if !spent && sees && opens_a_conversation(&agent, &args) {
-        return Ok(());
+    let opens = opens_a_conversation(&agent, &args);
+    if !spent && sees && opens {
+        return Ok(None);
     }
     let Ok(Some(next)) = next(store, from, if spent { 0.0 } else { 10.0 }).await else {
-        return Ok(());
+        return Ok(None);
     };
     let undecided = is_undecided(store, from, &next.account);
     if !next.crosses || !(spent || undecided) {
-        return Ok(());
+        return Ok(None);
+    }
+    if undecided && !opens && is_typed() {
+        // The question says what the other is.
+        *aside = None;
+        // What types for a person, such as `tmux send-keys`, looks the same, and may not answer.
+        match settle(store, from, next.clone(), (window, left), rest, true).await {
+            Err(error)
+                if { error.downcast_ref::<std::io::Error>() }
+                    .is_some_and(|error| error.kind() == std::io::ErrorKind::TimedOut) =>
+            {
+                eprintln!("\n     No answer.");
+            }
+            answer => return answer,
+        }
+    } else if spent {
+        say_aside(aside);
     }
     // As it was typed, with aas's own options. What is too long to read is left out so that the shell
     // stops at it.
@@ -1003,42 +1069,41 @@ pub async fn refuse_spent(
     } else {
         typed
     };
+    let settle = if !undecided {
+        format!(
+            "Pick among them all:\n    aas exec {} --anyway{same}{always}",
+            from.provider
+        )
+    } else if spent {
+        // Kept apart, scripts would wait for the reset all the same.
+        "To let scripts always start on the one with most quota, whatever its email domain:  aas owner --together".to_string()
+    } else {
+        format!(
+            "To let scripts start by themselves:  aas owner --by-email (on {} until it is used up)\n    \
+             or  aas owner --together (on the one with most quota, whatever its email domain)",
+            from.name
+        )
+    };
     anyhow::bail!(
-        "{0}/{1} has {2} left of its {window}, and no other {0} account {3} is known to have {9}. Nothing was started.\n  \
-         The next one:          {5}, {4}\n  \
-         Run that one:          aas exec {6}{same}\n  \
-         Run this one anyway:   aas exec {7}{same}\n  \
-         {8}",
+        "{}/{}, {}, has {} left of its {window}. Nothing was started.\n  \
+         Run {}, {}:\n    \
+         aas exec {}{same}\n  \
+         {settle}",
         from.provider,
         from.name,
+        whose(from.owner()),
         if spent {
             "nothing".to_string()
         } else {
             format!("only {left:.0}%")
         },
-        whose(from.owner()),
-        whose(next.account.owner()),
         next.summary,
+        whose(next.account.owner()),
         shell_arg(&next.account.name),
-        shell_arg(&from.name),
-        if undecided {
-            format!(
-                "Or say once how to pick, and scripts start by themselves:\n    \
-                 any account for any work:       aas owner --together\n    \
-                 apart, {} is used up first:  aas owner --by-email",
-                from.name
-            )
-        } else {
-            format!(
-                "Pick among them all:   aas exec {} --anyway{same}{always}",
-                from.provider
-            )
-        },
-        if spent { "any" } else { "more than 10%" }
     )
 }
 
-/// The account that `which` would name beside this one at a start in a terminal, found as
+/// The account that `offer_at_start` would name beside this one at a start in a terminal, found as
 /// `offer_at_start` does; `spent` if this one has nothing left at all. The last says whether it asks:
 /// not for one that keeps its conversations to itself, which without a terminal does not start either.
 pub(crate) async fn asked_about(
@@ -1070,13 +1135,18 @@ pub(crate) fn say_aside(aside: &mut Option<String>) {
 
 /// Before the agent starts on an account that has nothing left, or hardly anything where the others
 /// are of another owner: the next one, if the person takes it. Nothing is said if there is nobody to ask or no other account.
+/// `aside` is what was found while picking; `None` if the person named the account.
 pub async fn offer_at_start(
     store: &AccountStore,
     from: &AccountRecord,
     (window, left): (&str, f64),
     rest: &[String],
-    aside: &mut Option<String>,
+    aside: Option<&mut Option<String>>,
 ) -> anyhow::Result<Option<AccountRecord>> {
+    // How aas picks changes nothing for an account that was named.
+    let picked = aside.is_some();
+    let mut nothing = None;
+    let aside = aside.unwrap_or(&mut nothing);
     if !can_ask_at_start(store, from, rest)? {
         return Ok(None);
     }
@@ -1103,10 +1173,10 @@ pub async fn offer_at_start(
             return Ok(None);
         }
     }
-    let undecided = next.crosses && is_undecided(store, from, &next.account) && !place.is_limited();
-    if undecided {
-        // Its answers say what the others are and how they are picked.
+    if picked && next.crosses && !place.is_limited() && is_undecided(store, from, &next.account) {
+        // The question says what the other is.
         *aside = None;
+        return settle(store, from, next, (window, left), rest, false).await;
     }
     say_aside(aside);
     if left > 0.0 {
@@ -1119,9 +1189,6 @@ pub async fn offer_at_start(
             "aas: {provider}/{} has nothing left of its {window}",
             from.name
         );
-    }
-    if undecided {
-        return which(store, from, next, left, rest).await;
     }
     if left > 0.0 {
         eprintln!(
@@ -1166,67 +1233,91 @@ fn by_domain_only(from: &AccountRecord, to: &AccountRecord) -> bool {
 
 /// The same, and the person has not said whether that is right.
 pub(crate) fn is_undecided(store: &AccountStore, from: &AccountRecord, to: &AccountRecord) -> bool {
-    by_domain_only(from, to) && store.said_together().is_none()
+    // A folder that was given to one owner has said it for itself, and no answer changes that.
+    let in_folder = || {
+        let place = crate::here::Place::by_folder(store, &from.provider);
+        place.is_ok_and(|place| place.of_folder().is_some())
+    };
+    by_domain_only(from, to) && store.said_together().is_none() && !in_folder()
 }
 
-/// The first time that keeping email domains apart costs something, the person says once whether it
-/// is right for these accounts, instead of being asked at every start. Enter decides nothing.
-async fn which(
+/// When keeping email domains apart costs something, the person can say once whether it is right for
+/// these accounts, instead of being asked at every start. A yes is for this start; Enter is nothing.
+async fn settle(
     store: &AccountStore,
     from: &AccountRecord,
     next: Next,
-    left: f64,
+    (window, left): (&str, f64),
     rest: &[String],
+    may_be_alone: bool,
 ) -> anyhow::Result<Option<AccountRecord>> {
     let to = next.account;
-    eprintln!("     More left: {}", next.summary);
+    let has = if left > 0.0 {
+        format!("only {left:.0}%")
+    } else {
+        "nothing".to_string()
+    };
     eprintln!(
-        "     {} is {}, {} is {}. Whose they are is yours to say:",
+        "aas: {}/{}, {}, has {has} left of its {window}\n     More left: {}, {}",
+        from.provider,
         from.name,
         whose(from.owner()),
-        to.name,
+        next.summary,
         whose(to.owner())
     );
-    eprintln!("       1  start on {}, this once", to.name);
-    let all = store.list(None)?;
-    let any = if all.iter().any(|a| a.said_owner().is_some()) {
-        "all accounts that I gave no owner"
-    } else {
-        "all my accounts"
-    };
-    eprintln!("       2  {any} are for any work: always pick the one with most quota");
-    if left > 0.0 {
-        eprintln!(
-            "       3  keep email domains apart: use up {} first, ask when nothing is left",
-            from.name
-        );
-    } else {
-        eprintln!(
-            "       3  keep email domains apart: start on {} all the same, and ask y/n whenever nothing is left",
-            from.name
-        );
-    }
     if resumes(&from.provider, rest) {
         eprintln!(
-            "     With 1 or 2 the conversation you go on with goes to {} too.",
+            "     With y or a the conversation you go on with goes to {} too.",
             to.name
         );
     }
-    let question = format!("     Enter alone starts on {}.", from.name);
-    match answer_to(move || crate::ui::choose(&question, 3, None)).await? {
-        Some(1) => Ok(Some(to)),
-        Some(2) => {
-            store.set_together(true)?;
-            eprintln!("     Kept for every provider. Back: aas owner --by-email");
-            Ok(Some(to))
+    // What else a yes changes: it is not only about this agent and this folder.
+    let accounts = store.list(None)?;
+    let mut also: Vec<String> = Vec::new();
+    for other in aas_providers::all_providers() {
+        let mut of = accounts.clone();
+        of.retain(|a| a.provider == other.id() && a.provider != from.provider && !a.hidden);
+        if !crate::setup::apart_by_email(&of).is_empty() {
+            also.push(other.id().to_string());
         }
-        Some(3) => {
-            store.set_together(false)?;
-            eprintln!("     Kept for every provider. Back: aas owner --together");
-            Ok(None)
-        }
-        _ => Ok(None),
     }
+    let also = match also.is_empty() {
+        true => String::new(),
+        false => format!(" (also for {})", also.join(", ")),
+    };
+    let said = accounts.iter().any(|a| a.said_owner().is_some());
+    let any = if said { "any you gave no owner" } else { "any" };
+    eprintln!(
+        "     Start on {} instead?\n       \
+         y  yes, this once\n       \
+         a  always: from now on pick {any} by its quota, whatever its email domain{also}\n       \
+         n  no: start on {from}, and from now on keep to its domain while that has quota\n       \
+         Enter alone starts on {from} this once",
+        to.name,
+        from = from.name
+    );
+    crate::setup::told();
+    let before = store.said_together();
+    let answer = answer_to(move || crate::ui::decide("    ", may_be_alone)).await?;
+    let starts = matches!(answer, Some(Decision::Once | Decision::Always));
+    let kept = matches!(answer, Some(Decision::Always | Decision::Never));
+    if !(kept && crate::setup::is_answered_meanwhile(store, before)) {
+        match answer {
+            Some(Decision::Always) => crate::here::set_together(store, true)?,
+            Some(Decision::Never) => {
+                store.set_together(false)?;
+                eprintln!("     Kept: aas goes to another email domain only after your yes. Back: aas owner --together");
+            }
+            Some(Decision::Once) => {
+                eprintln!("     This once. To settle it, also for scripts:  aas setup")
+            }
+            None => eprintln!(
+                "     Not decided, so {} starts and this is asked again. To settle it, also for scripts:  aas setup",
+                from.name
+            ),
+        }
+    }
+    Ok(starts.then_some(to))
 }
 
 /// In a folder that is kept to its accounts the choice was made, unless this run is outside its rule

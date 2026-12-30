@@ -216,6 +216,7 @@ pub async fn print_next(store: &AccountStore, ranked: &[Candidate]) -> anyhow::R
         if of.len() < 2 {
             continue;
         }
+        let store = &*crate::here::store_here(store, provider)?;
         // As the automatic pick does, pass over an account that would not start.
         let mut ready = Vec::new();
         for candidate in of.iter().filter(|c| c.eligible) {
@@ -305,7 +306,7 @@ pub async fn print_next(store: &AccountStore, ranked: &[Candidate]) -> anyhow::R
                     (false, _) => "Nearly out, so without a terminal nothing starts.",
                 };
                 let then = if asks {
-                    "In a terminal you are asked first whether to start on this one instead:"
+                    "In a terminal aas asks first whether to start on this one instead:"
                 } else {
                     "One that has more runs by its name:"
                 };

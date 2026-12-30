@@ -18,6 +18,10 @@ use std::path::PathBuf;
 struct Asked {
     wrappers: bool,
     apart: bool,
+    /// The notice of an update, which is no question.
+    told: bool,
+    /// The email domains the question was about.
+    domains: Vec<String>,
 }
 
 fn asked_path() -> PathBuf {
@@ -30,7 +34,9 @@ fn asked() -> Asked {
 }
 
 /// The accounts of each owner, if the email domains alone keep a session from one to the other.
-fn apart_by_email(accounts: &[AccountRecord]) -> Vec<(Option<&str>, Vec<&AccountRecord>)> {
+pub(crate) fn apart_by_email(
+    accounts: &[AccountRecord],
+) -> Vec<(Option<&str>, Vec<&AccountRecord>)> {
     let by_email = |a: &AccountRecord| a.said_owner().is_none() && a.owner().is_some();
     let matters = accounts.iter().filter(|a| by_email(a)).any(|account| {
         let others = accounts.iter().filter(|o| o.provider == account.provider);
@@ -53,7 +59,12 @@ fn apart_by_email(accounts: &[AccountRecord]) -> Vec<(Option<&str>, Vec<&Account
 /// Once, to a person: what an update to this version changes for somebody with such accounts, or
 /// what a second login brings with it.
 pub fn say_apart_once(store: &AccountStore) {
-    if !std::io::stderr().is_terminal() || asked().apart {
+    let known = asked();
+    if !std::io::stderr().is_terminal()
+        || known.apart
+        || known.told
+        || store.said_together().is_some()
+    {
         return;
     }
     let accounts = store.list(None).unwrap_or_default();
@@ -63,10 +74,23 @@ pub fn say_apart_once(store: &AccountStore) {
     }
     eprintln!(
         "aas keeps accounts of different email domains apart: by a provider's name (aas exec claude) it picks only among \
-         those of your default one's, if you have one.\n  See which are together:  aas owner\n  Pick among all of them:  aas owner --together"
+         those of your default one's, if you have one.\n  Say once whether that is right, also for scripts:  aas setup"
     );
-    // It is said again next time if this cannot be kept.
-    let _ = remember(|asked| asked.apart = true);
+    told();
+}
+
+/// It is said again next time if this cannot be kept.
+pub fn told() {
+    let _ = remember(|asked| asked.told = true);
+}
+
+/// Another answer that was given while a question was open stays.
+pub fn is_answered_meanwhile(store: &AccountStore, before: Option<bool>) -> bool {
+    let meanwhile = store.said_together() != before;
+    if meanwhile {
+        eprintln!("     This was answered in another terminal meanwhile, which stays. To see it:  aas owner");
+    }
+    meanwhile
 }
 
 fn say_groups(groups: &[(Option<&str>, Vec<&AccountRecord>)]) {
@@ -90,9 +114,9 @@ fn ask_apart(
         ""
     };
     println!(
-        "May aas use any of them for any work?\n  \
-         1  yes: always pick the one with most quota{said}\n  \
-         2  no: pick within the domain of my default account, and go to another only after my yes"
+        "Which of them may aas pick?\n  \
+         1  any, for any work: always the one with most quota{said}\n  \
+         2  kept apart: only within the domain of my default account, and go to another only after my yes"
     );
     // With neither a default account nor a login in the CLI there is no domain to keep to.
     let mut open: Vec<&str> = Vec::new();
@@ -113,8 +137,13 @@ fn ask_apart(
             open.join(" and ")
         );
     }
+    let before = store.said_together();
     crate::exec::carry::forget_typed();
-    match ui::choose("Enter alone keeps them as they are now.", 2, Some((1, 2)))? {
+    let answer = ui::choose("Enter alone keeps them as they are now.", 2)?;
+    if answer.is_some() && is_answered_meanwhile(store, before) {
+        return Ok(());
+    }
+    match answer {
         Some(1) => crate::here::set_together(store, true),
         Some(2) => {
             store.set_together(false)?;
@@ -165,9 +194,50 @@ fn ids(accounts: &[&AccountRecord]) -> String {
     ids.collect::<Vec<_>>().join(", ")
 }
 
+/// Accounts whose email is of a domain that none of the others has: what they share all the same,
+/// and where nobody can be asked, that aas keeps them apart.
+fn say_further_domain(store: &AccountStore, stored: &[String]) {
+    let accounts = store.list(None).unwrap_or_default();
+    let is_new = |a: &&AccountRecord| stored.contains(&format!("{}/{}", a.provider, a.name));
+    let (new, others): (Vec<_>, Vec<_>) = accounts.iter().partition(is_new);
+    let asks = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
+    let mut told: Vec<&AccountRecord> = Vec::new();
+    for first in &new {
+        let Some(domain) = first.owner().filter(|_| first.said_owner().is_none()) else {
+            continue;
+        };
+        let known = others.iter().chain(&told).any(|o| o.has_owner_of(first));
+        if others.is_empty() || known {
+            continue;
+        }
+        told.push(first);
+        let of: Vec<_> = new.iter().filter(|a| a.has_owner_of(first)).collect();
+        if !asks && store.said_together().is_none() {
+            let of: Vec<_> = of.iter().map(|a| **a).collect();
+            ui::hint(format!(
+                "of {domain}, which no other account is: {}. aas exec picks only among those of your default account's domain, if you have one (aas switch). To say whether it may mix them:  aas setup",
+                ids(&of)
+            ));
+        }
+        for account in of {
+            let provider = &account.provider;
+            if account.share.is_none()
+                && crate::can_show_sharing(provider, account.profile_type)
+                && others.iter().any(|o| o.provider == *provider)
+            {
+                ui::hint(format!(
+                    "{provider}/{0} shares conversations, skills and settings with your other {provider} accounts. To share nothing:  aas sharing {0} --isolated",
+                    shell_arg(&account.name)
+                ));
+            }
+        }
+    }
+}
+
 /// After an account was stored: ask what was not asked before, once there is a second account to go
 /// on with. A failure here does not undo the login.
 pub fn after_a_login(store: &AccountStore, stored: &[String]) {
+    say_further_domain(store, stored);
     if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
         return;
     }
@@ -227,9 +297,21 @@ fn ask(store: &AccountStore, again: bool, stored: &[String]) -> anyhow::Result<(
     let groups = apart_by_email(&accounts);
     if !groups.is_empty() {
         let undecided = store.said_together().is_none();
-        if can_ask && (again || (undecided && !asked().apart)) {
+        // Enter left it open; a domain that the question was not about is a reason to ask again.
+        let known = asked().domains;
+        let mut domains: Vec<String> = Vec::new();
+        for account in accounts.iter().filter(|a| a.said_owner().is_none()) {
+            domains.extend(account.owner().map(str::to_ascii_lowercase));
+        }
+        domains.sort();
+        domains.dedup();
+        let one_more = domains.iter().any(|domain| !known.contains(domain));
+        if can_ask && (again || (undecided && one_more)) {
             ask_apart(store, &groups)?;
-            remember(|asked| asked.apart = true)?;
+            remember(|asked| {
+                asked.apart = true;
+                asked.domains = domains;
+            })?;
         } else if again {
             say_apart(&groups);
             remember(|asked| asked.apart = true)?;

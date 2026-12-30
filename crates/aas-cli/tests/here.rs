@@ -268,6 +268,86 @@ fn a_folder_keeps_the_providers_it_does_not_name_to_its_owners() {
     emails(&[("home.codex", "me@home.example")]);
     f.ok("home", &["email", "spare", "--clear"]);
     f.ok("home/client", &["here", "client", "--exec-only"]);
+    // What was said for the folder counts more than a word about all accounts.
+    let said_file = f.dir.join("aas/together.json");
+    let said = f.ok("home", &["owner", "--together"]);
+    assert!(
+        said.contains("Not for codex in ")
+            && said.contains("client, which you gave to accounts of client.example"),
+        "{said}"
+    );
+    for args in [
+        &["exec", "codex"][..],
+        &["exec", "codex", "exec", "hi"],
+        &["exec", "codex", "--spread"],
+    ] {
+        let ran = f.ok(there, args);
+        assert!(ran.contains("ran client.codex"), "{args:?}: {ran}");
+    }
+    let ran = text(&f.plain("codex", there));
+    assert!(ran.contains("ran client.codex"), "{ran}");
+    let said = f.ok(there, &["here"]);
+    assert!(
+        said.contains("codex: picked only among those of client.example"),
+        "{said}"
+    );
+    // With none of the folder's owner a script stops, and the command that is named runs.
+    emails(&[("client.codex", "you@home.example")]);
+    for args in [
+        &["exec", "codex"][..],
+        &["exec", "codex", "exec", "hi"],
+        &["exec", "codex", "exec", "resume", "--last"],
+        &["exec", "codex", "--fallback", "spare", "--", "exec", "hi"],
+    ] {
+        let why = f.refused(there, args);
+        assert!(
+            why.contains("aas exec <account> --anyway"),
+            "{args:?}: {why}"
+        );
+    }
+    let plain = f.plain("codex", there);
+    assert!(
+        !plain.status.success() && !text(&plain).contains("ran "),
+        "{plain:?}"
+    );
+    for args in [
+        &["exec", "home.codex", "--anyway"][..],
+        &["exec", "home.codex"],
+        &["exec", "codex", "--anyway"],
+    ] {
+        let ran = f.ok(there, args);
+        assert!(ran.contains("ran home.codex"), "{args:?}: {ran}");
+    }
+    // Elsewhere, and in a folder that is free, `--together` picks among all as before.
+    for folder in ["home", "home/mine"] {
+        let ran = f.ok(folder, &["exec", "codex", "exec", "hi"]);
+        assert!(ran.contains("ran home.codex"), "{ran}");
+    }
+    // An account named for the folder is one of its accounts.
+    f.ok(
+        "home/client",
+        &["here", "--shared", "home.codex", "--exec-only"],
+    );
+    let ran = f.ok(there, &["exec", "codex"]);
+    assert!(ran.contains("ran home.codex"), "{ran}");
+    let said = f.ok("home", &["owner", "--together"]);
+    assert!(!said.contains("Not for"), "{said}");
+    f.ok("home/client", &["here", "--clear"]);
+    // Without a rule nothing is left out.
+    let ran = f.ok(there, &["exec", "codex"]);
+    assert!(ran.contains("ran home.codex"), "{ran}");
+    f.ok("home/client", &["here", "client", "--exec-only"]);
+    // Not where the owners leave nobody out.
+    f.ok("home", &["hide", "home.codex"]);
+    f.ok("home", &["hide", "client.codex"]);
+    f.ok("home", &["hide", "spare"]);
+    let said = f.ok("home", &["owner", "--together"]);
+    assert!(!said.contains("Not for"), "{said}");
+    for name in ["home.codex", "client.codex", "spare"] {
+        f.ok("home", &["unhide", name]);
+    }
+    std::fs::remove_file(&said_file).unwrap();
+    emails(&[("client.codex", "me@client.example")]);
     // Outside nothing changes.
     let ran = f.ok("home/mine", &["exec", "codex"]);
     assert!(ran.contains("ran home.codex"), "{ran}");
@@ -321,22 +401,13 @@ fn a_folder_keeps_the_providers_it_does_not_name_to_its_owners() {
     f.ok("home", &["owner", "client.codex", "--clear"]);
     std::fs::write(&active, default).unwrap();
 
-    // An answer from before means what it meant.
-    let answer = f.dir.join("aas/together.json");
+    // No answer about all accounts opens the folder, whenever it was given.
     for before in ["true", "false"] {
-        std::fs::write(&answer, before).unwrap();
-        let ran = f.ok(there, &["exec", "codex"]);
-        assert!(ran.contains("ran home.codex"), "{before}: {ran}");
+        std::fs::write(&said_file, before).unwrap();
+        f.refused(there, &["exec", "codex"]);
         let said = f.ok(there, &["here"]);
-        assert!(said.contains("not limited here: codex"), "{said}");
+        assert!(said.contains("codex: none is picked"), "{said}");
     }
-    // One given now keeps the folder's owners too.
-    f.ok("home", &["owner", "--by-email"]);
-    f.refused(there, &["exec", "codex"]);
-    f.ok("home", &["owner", "--together"]);
-    let ran = f.ok(there, &["exec", "codex"]);
-    assert!(ran.contains("ran home.codex"), "{ran}");
-    f.ok("home", &["owner", "--by-email"]);
 
     // Named for the folder, it is one of its accounts.
     f.ok(
@@ -508,6 +579,29 @@ fn candidates_and_the_list_say_what_a_folder_keeps() {
     assert!(list.contains("for ~/client"), "{list}");
     let why = f.refused("home/mine", &["here", "clent"]);
     assert!(why.contains("aas here client"), "{why}");
+}
+
+#[test]
+fn a_switch_says_that_the_folder_does_not_follow_it() {
+    let f = Fixture::new();
+    f.ok("home/client", &["here", "client", "--exec-only"]);
+    let told = "still goes by the folder: ~/client (client)";
+    let said = f.ok("home/client", &["switch", "home"]);
+    assert!(said.contains(told), "{said}");
+    assert!(!f.ok("home/client", &["switch", "client"]).contains(told));
+    assert!(!f.ok("home/mine", &["switch", "home"]).contains(told));
+    // A folder that names no account of the provider is for its owner's all the same.
+    f.ok("home", &["email", "client.codex", "me@client.example"]);
+    f.ok("home", &["email", "home.codex", "me@home.example"]);
+    f.ok("home", &["email", "client", "me@client.example"]);
+    let said = f.ok("home/client", &["switch", "home.codex"]);
+    assert!(
+        said.contains("not home.codex, which is of home.example"),
+        "{said}"
+    );
+    // The switch is done, whatever the rules are.
+    std::fs::write(f.dir.join("aas/folders.json"), "{").unwrap();
+    f.ok("home/client", &["switch", "client.codex"]);
 }
 
 #[test]

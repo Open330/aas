@@ -5,6 +5,40 @@ All notable user-facing changes are recorded here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- When the account picked is nearly out and one of another email domain is not, `aas exec <provider>` asks with
+  `y`, `a` or `n` instead of numbers: this once, always, or keep the domains apart. A `y` from habit decides nothing for
+  later. The other two are kept, for all providers, and the command that takes the answer back is named.
+- A `claude -p` or `codex exec` that you type yourself asks the same instead of starting nothing. One that a script runs
+  is stopped as before, with the command to run, and so is one that gets no answer for two minutes. On Windows all are.
+- Whether accounts of different email domains may be mixed is asked again when you store one of another domain, if you have
+  not decided it, and also after `aas import`. The question at a start names
+  the agents and folders that `a` also counts for. So fewer scripts stop later for want of an answer.
+- `aas login` says which email the sign-in is of, if the provider reports it.
+- As long as email domains are kept apart, storing an account of a further one says what it shares with the other accounts
+  of the provider and how to share nothing. If you have not decided it and there is no terminal to ask in, it also names
+  the command to do so.
+- `aas switch` says so if the current folder is for other accounts, which `aas exec` goes on picking there.
+- Without a terminal the message for such a start is shorter and begins with the command to run.
+- A run without a terminal, `claude -p` and `codex exec` end with 1 if they stopped at a usage limit and the agent itself
+  ended with 0, so that a script does not take the message for an answer. That is so if aas can tell the conversation of
+  the run from others.
+- `claude -pc` and `-pr` count as `claude -p`.
+- A run with `--fallback` says at its end which account it ended on.
+- `aas setup` takes only `1` or `2` where it asks which accounts may be picked, no `y` from habit.
+- **`aas owner --together` no longer opens a folder that you gave to one owner's accounts.** With a client's Claude account
+  named by `aas here`, `aas exec codex` there picks only that client's Codex accounts and starts nothing if there is none,
+  also if you said `--together`, or `--by-email` before 0.3.2. A script in such a folder can stop: name the account
+  (`aas exec <account>`, also with `--anyway`), or add it with `aas here --shared <account>`. Other folders stay as they are.
+  If you have not said whether domains matter, a start in such a folder does not ask it, and a script stops there only with
+  nothing left.
+
+### Fixed
+
+- With nothing left, the message without a terminal no longer names `aas owner --by-email`, which does not let it start.
+- `aas sharing --help` explains its options.
+
 ## [0.3.2] - 2026-12-30
 
 ### Changed

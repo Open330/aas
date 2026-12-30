@@ -411,7 +411,13 @@ async fn store_sign_in(provider: Provider, target: &str, replace: bool) -> anyho
             );
         }
     }
-    provider.load_current(target, None).await
+    provider.load_current(target, None).await?;
+    // The browser may have been signed in to another account than the name says. The stored email
+    // does not tell, as it stays when a sign-in reports none.
+    if let Some(email) = email {
+        ui::step(format!("This sign-in is of {email}"));
+    }
+    Ok(())
 }
 
 async fn login_in_home(

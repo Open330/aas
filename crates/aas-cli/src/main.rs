@@ -63,13 +63,17 @@ struct Cli {
 
 #[derive(Args, Default, Clone)]
 struct ShareArgs {
+    /// Share nothing: conversations, skills, agents, hooks and settings of its own.
     #[arg(long)]
     isolated: bool,
+    /// Share all of them with the other accounts (default).
     #[arg(long)]
     shared: bool,
-    #[arg(long)]
+    /// Share only these: sessions, skills, agents, hooks, settings (comma-separated).
+    #[arg(long, value_name = "CATEGORIES")]
     share: Option<String>,
-    #[arg(long)]
+    /// Share all but these.
+    #[arg(long, value_name = "CATEGORIES")]
     isolate: Option<String>,
 }
 
@@ -410,8 +414,7 @@ async fn main() {
     };
     if matches!(
         cli.command,
-        Command::Exec { .. }
-            | Command::Switch { .. }
+        Command::Switch { .. }
             | Command::List { .. }
             | Command::Usage { json: false, .. }
             | Command::Candidates { json: false, .. }
@@ -471,7 +474,7 @@ async fn main() {
             shell,
             out,
         } => export::run(&store, name, account, all, vault, shell, out).await,
-        Command::Import { file } => cmd_import(&file),
+        Command::Import { file } => cmd_import(&store, &file),
         Command::Migrate { finish, force } => cmd_migrate(finish, force),
         Command::Load {
             provider,
@@ -1369,7 +1372,7 @@ fn warn_of_unreached_items() {
     }
 }
 
-fn cmd_import(src: &str) -> anyhow::Result<()> {
+fn cmd_import(store: &AccountStore, src: &str) -> anyhow::Result<()> {
     // Restore a bundle produced by `aas export --all` (a file, or `-` for stdin).
     let data = if src == "-" {
         use std::io::Read;
@@ -1397,6 +1400,7 @@ fn cmd_import(src: &str) -> anyhow::Result<()> {
         "Imported {} accounts, {} credentials",
         report.accounts, report.credentials
     ));
+    let mut stored = Vec::new();
     for account in &bundle.accounts {
         let (provider, name) = (&account.record.provider, &account.record.name);
         let id = format!("{provider}/{name}");
@@ -1407,6 +1411,9 @@ fn cmd_import(src: &str) -> anyhow::Result<()> {
         });
         if account.credential.is_some() && !skipped {
             warn_unreadable_claude_item(provider, name);
+        }
+        if !skipped {
+            stored.push(id);
         }
     }
     if !report.conflicts.is_empty() {
@@ -1426,6 +1433,9 @@ fn cmd_import(src: &str) -> anyhow::Result<()> {
             "could not store credential for: {}",
             report.failed.join(", ")
         ));
+    }
+    if !stored.is_empty() {
+        setup::after_a_login(store, &stored);
     }
     if !report.conflicts.is_empty() || !report.failed.is_empty() {
         anyhow::bail!("import completed with errors");
@@ -1743,12 +1753,12 @@ async fn cmd_login(
         if share_sel.provided {
             store.set_share(adapter.id(), &final_name, share_sel.value)?;
         }
-        ui::success(format!("Logged in: {}/{}", adapter.id(), final_name));
-        warn_unreadable_claude_item(adapter.id(), &final_name);
         // API keys carry no identity, so an empty email is expected there.
         let email = store
             .get(adapter.id(), &final_name)?
             .and_then(|account| account.email);
+        ui::success(format!("Logged in: {}/{final_name}", adapter.id()));
+        warn_unreadable_claude_item(adapter.id(), &final_name);
         if email.is_none() && !adapter.takes_api_key_login() {
             ui::hint(format!(
                 "the provider did not report whose account this is; record it with: aas email {} <address>",
@@ -1847,6 +1857,7 @@ async fn cmd_switch(store: &AccountStore, a: &str, b: Option<&str>) -> anyhow::R
         }
     }
     here::warn_shell(store, adapter.id(), &name)?;
+    here::warn_folder(store, adapter.id(), &name);
     if store.list(Some(adapter.id()))?.len() > 1 {
         shim::hint_set_up(adapter.id());
     }

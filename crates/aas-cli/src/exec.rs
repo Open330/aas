@@ -737,7 +737,7 @@ async fn say_nearly_out(
     };
     if left <= 0.0 && !carry::is_next() {
         if let Some(other) =
-            carry::offer_at_start(store, account, (&label, left), rest, &mut None).await?
+            carry::offer_at_start(store, account, (&label, left), rest, None).await?
         {
             return Ok(Some(other));
         }
@@ -791,13 +791,11 @@ async fn of_another_owner(
     match least_left(account) {
         Some((label, left)) if left <= 10.0 => {
             if carry::can_ask_at_start(store, account, rest)? {
-                return carry::offer_at_start(store, account, (&label, left), rest, aside).await;
+                return carry::offer_at_start(store, account, (&label, left), rest, Some(aside))
+                    .await;
             }
-            if left <= 0.0 {
-                carry::say_aside(aside);
-            }
-            carry::refuse_spent(store, account, (&label, left), place.ends_with(), rest).await?;
-            Ok(None)
+            let always = place.ends_with();
+            carry::refuse_spent(store, account, (&label, left), always, rest, aside).await
         }
         _ => Ok(None),
     }
@@ -1268,7 +1266,15 @@ pub(crate) fn pick_summary(
 
 pub async fn cmd_exec(store: &AccountStore, name: &str, rest: &[String]) -> anyhow::Result<()> {
     let anyway = take_anyway(rest).0;
+    let account = store.get_by_name(name)?.map(|account| account.provider);
+    let here = match account.or_else(|| normalize_provider(name)) {
+        Some(provider) if !anyway => crate::here::store_here(store, &provider)?,
+        _ => std::borrow::Cow::Borrowed(store),
+    };
+    let store = &*here;
     let (acct, rest) = resolve_exec_target(store, name, rest).await?;
+    // Not above a question about the same.
+    crate::setup::say_apart_once(store);
     let rest = rest.as_slice();
     let profile_provider = acct.provider.clone();
     let account_name = acct.name.clone();
@@ -1556,7 +1562,7 @@ pub async fn cmd_exec(store: &AccountStore, name: &str, rest: &[String]) -> anyh
         &agent_provider,
         uses_default_login,
     );
-    let code = match cmd.spawn() {
+    let mut code = match cmd.spawn() {
         Ok(mut child) => {
             let pid = child.id();
             let follow = async {
@@ -1600,7 +1606,17 @@ pub async fn cmd_exec(store: &AccountStore, name: &str, rest: &[String]) -> anyh
         share::link_shared_state(&agent_provider, home, true, categories);
         keep_context |= share::has_unshared_changes(&agent_provider, home);
     }
+    let mut none_left = false;
+    let ran = proxy_handle.as_ref().and_then(|proxy| {
+        let fallback: Vec<_> = { exec_args.fallback.iter() }.map(String::as_str).collect();
+        let (answered, spent) = (proxy.answered(), proxy.spent());
+        none_left = !fallback.is_empty() && spent > fallback.len();
+        ran_on(&acct.provider, &acct.name, &fallback, answered, spent)
+    });
     cleanup(proxy_handle, &cross_home, keep_context).await;
+    if let Some(ran) = ran {
+        eprintln!("aas: {ran}");
+    }
     if let Some(watch) = &watch {
         let mut options = Vec::new();
         options.extend(exec_args.bypass.then_some("--bypass"));
@@ -1610,6 +1626,14 @@ pub async fn cmd_exec(store: &AccountStore, name: &str, rest: &[String]) -> anyh
             Ok(None) => {}
             Err(error) => eprintln!("aas: could not look for another account: {error}"),
         }
+    }
+    // The next step of a script must not take the message of the limit for an answer.
+    let args = &exec_args.forward_args;
+    let stopped = none_left && carry::only_answers(&agent_provider, args)
+        || watch.is_some_and(|watch| watch.has_no_answer(args));
+    if code == 0 && stopped {
+        eprintln!("aas: ends with 1, as this run stopped at the limit");
+        code = 1;
     }
     // The agent had the terminal, so what the session renewed is reported only now; `main` does it
     // for the other case.
@@ -1633,6 +1657,36 @@ fn exit_status_code(status: std::process::ExitStatus) -> i32 {
     #[cfg(not(unix))]
     {
         1
+    }
+}
+
+/// Which account a run with `--fallback` ended on, as the agent does not show it. `None` without a
+/// fallback, or if no account was asked for an answer.
+fn ran_on(
+    provider: &str,
+    first: &str,
+    fallback: &[&str],
+    answered: Option<usize>,
+    spent: usize,
+) -> Option<String> {
+    if fallback.is_empty() {
+        return None;
+    }
+    let all: Vec<&str> = std::iter::once(first)
+        .chain(fallback.iter().copied())
+        .collect();
+    // A 429 is all that is known: a usage limit, or too many requests at once.
+    let out = all[..spent.min(all.len())].join(", ");
+    let Some(now) = all.get(spent) else {
+        return Some(format!("no account is left; at a limit: {out}"));
+    };
+    match answered {
+        Some(0) if spent == 0 => Some(format!("ran on {provider}/{now} only")),
+        Some(at) if at >= spent => Some(format!("ended on {provider}/{now}; at a limit: {out}")),
+        _ if spent > 0 => Some(format!(
+            "at a limit: {out}; {provider}/{now} gave no answer"
+        )),
+        _ => None,
     }
 }
 
@@ -1723,6 +1777,32 @@ pub async fn cmd_proxy(store: &AccountStore, name: &str, frontend: &str) -> anyh
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_run_with_a_fallback_says_which_account_it_ended_on() {
+        let said = |answered, spent| ran_on("claude", "work", &["home", "spare"], answered, spent);
+        assert_eq!(said(Some(0), 0).unwrap(), "ran on claude/work only");
+        assert_eq!(
+            said(Some(1), 1).unwrap(),
+            "ended on claude/home; at a limit: work"
+        );
+        // One that answered before it ran out is not what is left.
+        assert_eq!(
+            said(Some(2), 3).unwrap(),
+            "no account is left; at a limit: work, home, spare"
+        );
+        // It answered before its limit, and the next one failed.
+        assert_eq!(
+            said(Some(0), 1).unwrap(),
+            "at a limit: work; claude/home gave no answer"
+        );
+        assert_eq!(
+            said(None, 1).unwrap(),
+            "at a limit: work; claude/home gave no answer"
+        );
+        assert_eq!(said(None, 0), None);
+        assert_eq!(ran_on("claude", "work", &[], Some(0), 0), None);
+    }
 
     #[test]
     fn the_pick_line_does_not_quote_a_window_that_already_reset() {

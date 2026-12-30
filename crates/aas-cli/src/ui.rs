@@ -100,14 +100,62 @@ pub fn ask_or(question: &str, default: bool) -> std::io::Result<Option<bool>> {
     }))
 }
 
+/// What a person says where one answer is for now and two are kept.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Decision {
+    Once,
+    Always,
+    Never,
+}
+
+/// A yes from habit is for this once; `None` for Enter alone and anything that is no answer, or if
+/// there is nobody to ask. With `may_be_alone` it is an error of kind `TimedOut` if nothing is typed
+/// for two minutes.
+pub fn decide(question: &str, may_be_alone: bool) -> std::io::Result<Option<Decision>> {
+    use std::io::{IsTerminal, Write};
+    if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
+        return Ok(None);
+    }
+    print!("{question} [y/a/n] ");
+    std::io::stdout().flush()?;
+    if may_be_alone && !is_typed_within(120_000) {
+        // What was typed without Enter is not for the shell either.
+        crate::exec::carry::forget_typed();
+        return Err(std::io::ErrorKind::TimedOut.into());
+    }
+    let mut answer = String::new();
+    std::io::stdin().read_line(&mut answer)?;
+    Ok(match answer.trim().to_lowercase().as_str() {
+        "y" | "yes" => Some(Decision::Once),
+        "a" | "always" => Some(Decision::Always),
+        "n" | "no" | "never" => Some(Decision::Never),
+        _ => None,
+    })
+}
+
+#[cfg(unix)]
+fn is_typed_within(ms: i32) -> bool {
+    let ms = std::env::var("AAS_TEST_ANSWER_MS")
+        .ok()
+        .and_then(|ms| ms.parse().ok())
+        .unwrap_or(ms);
+    let mut input = libc::pollfd {
+        fd: libc::STDIN_FILENO,
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // SAFETY: one entry, which outlives the call. If it cannot wait, the read that follows does.
+    unsafe { libc::poll(&mut input, 1, ms) != 0 }
+}
+
+#[cfg(not(unix))]
+fn is_typed_within(_: i32) -> bool {
+    true
+}
+
 /// A question with numbered answers, asked again until one of them is given. `Some(0)` is Enter alone
-/// or a terminal that closed; `None` if there is nobody to ask. `yes_no` are the answers that a yes and a
-/// no stand for; without it they are none, as the question is not one of yes or no.
-pub fn choose(
-    question: &str,
-    answers: usize,
-    yes_no: Option<(usize, usize)>,
-) -> std::io::Result<Option<usize>> {
+/// or a terminal that closed; `None` if there is nobody to ask. A yes from habit is no answer.
+pub fn choose(question: &str, answers: usize) -> std::io::Result<Option<usize>> {
     use std::io::{IsTerminal, Write};
     if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
         return Ok(None);
@@ -120,15 +168,9 @@ pub fn choose(
         if std::io::stdin().read_line(&mut answer)? == 0 || answer.trim().is_empty() {
             return Ok(Some(0));
         }
-        match (answer.trim().to_lowercase().as_str(), yes_no) {
-            ("y" | "yes", Some((yes, _))) => return Ok(Some(yes)),
-            ("n" | "no", Some((_, no))) => return Ok(Some(no)),
-            (answer, _) => {
-                if let Some(at) = numbers.iter().position(|n| n == answer) {
-                    return Ok(Some(at + 1));
-                }
-                println!("     That is none of the answers: type a number, or Enter alone.");
-            }
+        if let Some(at) = numbers.iter().position(|n| n == answer.trim()) {
+            return Ok(Some(at + 1));
         }
+        println!("     That is none of the answers: type a number, or Enter alone.");
     }
 }

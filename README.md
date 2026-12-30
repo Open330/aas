@@ -112,14 +112,16 @@ A mistyped account, or a command after the account (`aas work switch`), starts n
 
 **What `aas setup` asks.** May plain `claude` and `codex` start through aas? Then they offer the next account at a usage
 limit too, and keep to the accounts of a folder. And if your emails are of different domains: may any account be used for
-any work? Enter alone changes nothing. aas asks the same once when you store a second account.
+any work, or are they kept apart? Enter alone changes nothing. aas asks the same when you store a second account, and one of another domain.
 
 **Company and private accounts stay apart.** If your logins have different email domains, aas picks only among those of
 your default account's domain (among all while you have no default), and at a usage limit sends a conversation to another
-only after your `y`. When that would start you on a nearly empty account, aas asks once whether to go on this way or
-to pick among all, and keeps your answer. A script cannot be asked: until you have answered, it starts nothing if the other account has more than a tenth left, and
+only after your `y`. When that would start you on a nearly empty account, aas asks:
+the other one this once, always the one with most quota, or never without your yes. The last two are kept. A `claude -p` that you type is asked about too; a script is not: until that is
+said (`aas setup`, `aas owner --together` or `--by-email`), it starts nothing if the other account has more than a tenth left, and
 prints the command to run instead. Addresses of public services such as gmail.com, and accounts without a known email, count as one group. Say it yourself with `aas owner work acme`, or
-let aas pick among all: `aas owner --together`.
+let aas pick among all: `aas owner --together`. This is about which account runs: all of them share conversations, skills, agents, hooks and
+settings, so that one can go on where another stopped. For one that shares nothing: `aas sharing client --isolated`, or, if it came from `aas load`, a login under a new name: `aas login claude client2 --isolated`.
 
 **When an account runs out,** close the agent. aas says which account is next and whose it is, and asks:
 

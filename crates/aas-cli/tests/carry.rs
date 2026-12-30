@@ -9,6 +9,7 @@ use serde_json::json;
 use std::io::{Read, Write};
 use std::os::fd::{FromRawFd, OwnedFd};
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
@@ -32,7 +33,7 @@ if [ -z "$SILENT" ]; then
 fi
 [ -z "$BESIDE" ] || echo "$BESIDE" | sed "s/NOW/$now/" > "$folder/beside.jsonl"
 case "$login" in
-work|tight) echo '{"type":"assistant","isApiErrorMessage":true,"error":"rate_limit","apiErrorStatus":429,"quotaLimits":{"status":"rejected"},"timestamp":"'$now'","message":{"content":[{"type":"text","text":"You have hit your session limit"}]}}' >> "$folder/$id.jsonl"; exit 3;;
+work|tight) echo '{"type":"assistant","isApiErrorMessage":true,"error":"rate_limit","apiErrorStatus":429,"quotaLimits":{"status":"rejected"},"timestamp":"'$now'","message":{"content":[{"type":"text","text":"You have hit your session limit"}]}}' >> "$folder/$id.jsonl"; exit ${ENDS:-3};;
 *) echo '{"type":"assistant","timestamp":"'$now'","message":{"content":[{"type":"text","text":"done"}]}}' >> "$folder/$id.jsonl";;
 esac
 "#;
@@ -266,8 +267,21 @@ fn without_a_terminal_the_command_is_printed_and_works() {
     let (_, said) = f.run("project", &words);
     assert!(said.contains("found it"), "{said}");
     // A script is told how to go on by itself.
-    let (_, said) = f.run("project", &["exec", "work", "--", "-p", "fix it"]);
+    let (code, said) = f.run("project", &["exec", "work", "--", "-p", "fix it"]);
     assert!(said.contains("aas exec work --fallback"), "{said}");
+    // On a terminal a person has seen how it ended.
+    let mut run = f.command("project", &["exec", "work"]);
+    run.env("ENDS", "0");
+    assert_eq!(f.answered(run, &["\n"]).0, Some(0));
+    // The code of the agent is passed on, but not a 0, as the script has no answer.
+    assert!(code == Some(3) && !said.contains("ends with 1"), "{said}");
+    for (args, code) in [(&["-p", "help"][..], 1), (&["-pc"], 1), (&[], 1)] {
+        let mut run = f.command("project", &["exec", "work", "--"]);
+        let run = run.args(args).env("ENDS", "0").output().unwrap();
+        let said = String::from_utf8_lossy(&run.stderr);
+        assert_eq!(run.status.code(), Some(code), "{said}");
+        assert_eq!(said.contains("ends with 1"), code == 1, "{said}");
+    }
     let (_, said) = f.run(
         "project",
         &["exec", "work", "--bypass", "--", "-p", "fix it"],
@@ -424,7 +438,7 @@ fn setup_asks_once_and_changes_nothing_without_a_yes() {
     f.run("project", &["switch", "work"]);
     let startup = f.dir.join("home/.zshrc");
     let apart = "keeps accounts of different email domains apart";
-    // Nobody to ask: the commands are named, also after a login, which says nothing.
+    // Nobody to ask: the commands are named, also after a login of an account of another domain.
     let (code, said) = f.run("project", &["setup"]);
     assert_eq!(code, Some(0), "{said}");
     assert!(said.contains("aas shim install --setup"), "{said}");
@@ -434,10 +448,11 @@ fn setup_asks_once_and_changes_nothing_without_a_yes() {
     let (code, said) = f.run("project", load);
     assert_eq!(code, Some(0), "{said}");
     assert!(!said.contains(apart), "{said}");
+    assert!(!said.contains("aas does not mix them"), "{said}");
     // Enter alone changes nothing, and the next login does not ask or tell again.
     let (code, said) = f.answered(f.command("project", load), &["\n", "\n"]);
     assert_eq!(code, Some(0), "{said}");
-    let question = "May aas use any of them for any work?";
+    let question = "Which of them may aas pick?";
     assert!(
         said.contains("Loaded claude/work") && said.contains(question),
         "{said}"
@@ -445,14 +460,72 @@ fn setup_asks_once_and_changes_nothing_without_a_yes() {
     assert!(!startup.exists());
     let (_, said) = f.answered(f.command("project", load), &[]);
     assert!(!said.contains(apart) && !said.contains(question), "{said}");
+    // One of a further domain is a new reason, also from a file; once it is decided nothing asks.
+    let account = |name: &str, email: &str| {
+        json!({"provider":"claude","name":name,"addedAt":"2026-01-01","profileType":"isolated",
+            "email":email,"credential":json!({"claudeAiOauth":{"accessToken":name,
+            "refreshToken":format!("r-{name}"),"expiresAt":4_000_000_000_000i64}}).to_string()})
+    };
+    let import = |name: &str, email: &str, answers: &[&str]| {
+        let path = f.dir.join(format!("{name}.json"));
+        let bundle = json!({"version":1,"accounts":[account(name, email)]});
+        std::fs::write(&path, bundle.to_string()).unwrap();
+        let import = f.command("project", &["import", path.to_str().unwrap()]);
+        f.answered(import, answers).1
+    };
+    let said = import("more", "you@company.example", &[]);
+    assert!(
+        said.contains("Imported 1") && !said.contains(question),
+        "{said}"
+    );
+    // Without a terminal it is only said, with what they share all the same.
+    let path = f.dir.join("client.json");
+    let mut other = account("solo", "me@client.example");
+    other["provider"] = json!("grok");
+    let bundle = json!({"version":1,"accounts":[account("client", "me@client.example"),
+        account("client2", "you@client.example"), other]});
+    std::fs::write(&path, bundle.to_string()).unwrap();
+    let (code, said) = f.run("project", &["import", path.to_str().unwrap()]);
+    for part in [
+        "of client.example, which no other account is: claude/client, claude/client2, grok/solo.",
+        "aas sharing client --isolated",
+        "aas sharing client2 --isolated",
+    ] {
+        assert!(code == Some(0) && said.contains(part), "{said}");
+    }
+    // There is no other Grok account to share with.
+    assert!(!said.contains("aas sharing solo"), "{said}");
+    // Left open again, the same accounts are no new reason, nor is one that is the only of its domain.
+    let said = import("client", "me@client.example", &["\n"]);
+    assert!(said.contains(question), "{said}");
+    for (name, email) in [("client", "me@client.example"), ("home", "me@home.example")] {
+        let said = import(name, email, &[]);
+        assert!(!said.contains(question), "{said}");
+    }
+    // Some of a file that was not stored as a whole are a reason too.
+    let path = f.dir.join("part.json");
+    let bundle = json!({"version":1,"accounts":[account("fourth", "me@fourth.example"),
+        account("home", "other@home.example")]});
+    std::fs::write(&path, bundle.to_string()).unwrap();
+    let part = f.command("project", &["import", path.to_str().unwrap()]);
+    let (code, said) = f.answered(part, &["1\n"]);
+    assert!(code == Some(1) && said.contains(question), "{said}");
+    let together = f.dir.join("aas/together.json");
+    assert_eq!(std::fs::read_to_string(&together).unwrap().trim(), "true");
+    let said = import("third", "me@third.example", &[]);
+    assert!(!said.contains(question), "{said}");
+    std::fs::remove_file(&together).unwrap();
     // Asked for, it asks again.
     let (code, said) = f.answered(f.command("project", &["setup"]), &["y\n", "\n"]);
     assert_eq!(code, Some(0), "{said}");
     assert!(said.contains(question), "{said}");
     assert!(!f.dir.join("aas/together.json").exists(), "{said}");
     assert!(std::fs::read_to_string(&startup).unwrap().contains("PATH"));
-    // A no is the second answer here, as it is labelled.
-    let (_, said) = f.answered(f.command("project", &["setup"]), &["n\n"]);
+    // A yes or no from habit is no answer.
+    let (_, said) = f.answered(f.command("project", &["setup"]), &["y\n", "n\n", "\n"]);
+    assert_eq!(said.matches("type a number").count(), 2, "{said}");
+    assert!(!f.dir.join("aas/together.json").exists(), "{said}");
+    let (_, said) = f.answered(f.command("project", &["setup"]), &["2\n"]);
     assert!(said.contains("Kept apart"), "{said}");
     assert!(f.dir.join("aas/together.json").exists(), "{said}");
     assert!(!said.contains("has no default account yet"), "{said}");
@@ -536,18 +609,29 @@ fn accounts_of_different_email_domains_are_apart_unless_told_otherwise() {
     runs(pick, "work");
     let (_, said) = f.run("project", &["owner", "home", "--clear"]);
     assert!(said.contains("of home.example again"), "{said}");
-    // It is told once, to a person.
+    // It is told once, to a person who has not said what is right.
+    let (_, said) = f.answered(f.command("project", &["list"]), &[]);
+    assert!(!said.contains("Say once whether"), "{said}");
+    std::fs::remove_file(f.dir.join("aas/together.json")).unwrap();
     let told = "aas keeps accounts of different email domains apart";
     assert!(!f.run("project", &["list"]).1.contains(told));
     let list = || f.answered(f.command("project", &["list"]), &[]).1;
     let first = list();
-    for part in [told, "aas owner --together"] {
+    for part in [told, "aas setup"] {
         assert!(first.contains(part), "{first}");
     }
     // Which ones, where it points to.
     let groups = f.run("project", &["owner"]).1;
     assert!(groups.contains("company.example  claude/"), "{groups}");
     assert!(!list().contains(told));
+    // It was no question: the next account that is stored asks.
+    let (_, said) = f.answered(
+        f.command("project", &["load", "claude", "extra"]),
+        &["\n", "2\n"],
+    );
+    assert!(said.contains("Which of them may aas pick?"), "{said}");
+    let kept = f.dir.join("aas/together.json");
+    assert_eq!(std::fs::read_to_string(kept).unwrap().trim(), "false");
 }
 
 /// A script that ran with no default account goes on doing so.
@@ -736,43 +820,76 @@ fn whether_email_domains_matter_is_asked_once_when_it_costs_something() {
         said.contains("of company.example") && said.contains("aas owner --by-email"),
         "{said}"
     );
-    // Enter alone decides nothing, a word that is no answer is asked about again.
-    let (_, said) = f.answered(start(), &["4\n", "\n"]);
-    assert!(
-        said.contains("[1/2/3]") && said.contains("ran home"),
-        "{said}"
-    );
-    // The question says it; the warning for those who cannot be asked does not come on top.
-    assert!(!said.contains("are not picked, but run by name"), "{said}");
-    assert!(!said.contains("ran work") && !said_file.exists(), "{said}");
-    // A yes from habit sends nothing to another owner: it is asked about again.
-    let (_, said) = f.answered(start(), &["y\n", "n\n", "\n"]);
-    assert!(said.contains("type a number"), "{said}");
-    assert!(
-        said.contains("ran home") && !said.contains("ran work"),
-        "{said}"
-    );
-    // Once.
-    let (_, said) = f.answered(start(), &["1\n", "\n"]);
+    let question = "whatever its email domain\r\n";
+    // Enter alone, or what is no answer, decides nothing: it is asked again.
+    for answer in ["\n", "4\n"] {
+        left(4.0);
+        let (_, said) = f.answered(start(), &[answer]);
+        assert!(
+            said.contains(question) && said.contains("this is asked again"),
+            "{said}"
+        );
+        assert!(
+            said.contains("ran home") && !said.contains("ran work"),
+            "{said}"
+        );
+        // The question says it; the warning for those who cannot be asked does not come on top.
+        assert!(!said.contains("are not picked, but run by name"), "{said}");
+        assert!(!said_file.exists(), "{said}");
+    }
+    // A yes from habit is for this once, and a script still stops.
+    left(4.0);
+    let (_, said) = f.answered(start(), &["y\n", "\n"]);
     assert!(
         said.contains("ran work") && !said.contains("ran home"),
         "{said}"
     );
-    assert!(!said_file.exists(), "{said}");
-    // Apart: not asked again while there is something left, and a crossing needs a yes after that.
-    let (_, said) = f.answered(start(), &["3\n"]);
+    assert!(said.contains("This once") && !said_file.exists(), "{said}");
+    left(4.0);
+    assert_eq!(f.run("project", &["exec", "claude"]).0, Some(1));
+    // `always` is kept: said, with what else it is about and the way back, and neither a person nor
+    // a script is asked or stopped.
+    let codex = |name: &str| {
+        json!({"provider":"codex","name":name,"addedAt":"2026-01-01","profileType":"isolated",
+            "email":format!("me@{name}.example")})
+    };
+    let bundle = json!({"version":1,"accounts":[codex("one"), codex("two")]});
+    let path = f.dir.join("codex.json");
+    std::fs::write(&path, bundle.to_string()).unwrap();
+    f.run("project", &["import", path.to_str().unwrap()]);
+    left(4.0);
+    let (_, said) = f.answered(start(), &["a\n", "\n"]);
+    assert!(said.contains("domain (also for codex)"), "{said}");
+    assert!(
+        said.contains("ran work") && !said.contains("ran home"),
+        "{said}"
+    );
+    assert!(said.contains("Back: aas owner --by-email"), "{said}");
+    assert_eq!(std::fs::read_to_string(&said_file).unwrap().trim(), "true");
+    left(4.0);
+    let (_, said) = f.answered(start(), &["\n"]);
+    assert!(
+        said.contains("ran work") && !said.contains("[y/a/n]"),
+        "{said}"
+    );
+    // So is a no: not asked again while there is something left, and a crossing needs a yes after that.
+    std::fs::remove_file(&said_file).unwrap();
+    left(4.0);
+    let (_, said) = f.answered(start(), &["n\n"]);
     assert!(
         said.contains("ran home") && !said.contains("ran work"),
         "{said}"
     );
+    assert!(said.contains("Back: aas owner --together"), "{said}");
+    assert_eq!(std::fs::read_to_string(&said_file).unwrap().trim(), "false");
+    left(4.0);
+    let (code, said) = f.run("project", &["exec", "claude"]);
+    assert!(code == Some(0) && said.contains("ran home"), "{said}");
     left(4.0);
     let (_, said) = f.answered(start(), &[]);
-    assert!(
-        said.contains("ran home") && !said.contains("[1/2/3]"),
-        "{said}"
-    );
+    assert!(said.contains("ran home") && !said.contains("[y/"), "{said}");
     let (_, said) = f.run("project", &["usage", "claude"]);
-    assert!(!said.contains("you are asked first"), "{said}");
+    assert!(!said.contains("asks first"), "{said}");
     left(0.0);
     let (_, said) = f.answered(start(), &["\n"]);
     assert!(
@@ -780,15 +897,66 @@ fn whether_email_domains_matter_is_asked_once_when_it_costs_something() {
         "{said}"
     );
     // Together: the one with more quota from now on, without a question.
-    std::fs::remove_file(&said_file).unwrap();
-    left(4.0);
-    let (_, said) = f.answered(start(), &["2\n", "\n"]);
-    assert!(
-        said.contains("ran work") && said.contains("aas owner --by-email"),
-        "{said}"
-    );
+    f.run("project", &["owner", "--together"]);
     left(4.0);
     let (_, said) = f.run("project", &["exec", "claude"]);
+    assert!(said.contains("ran work"), "{said}");
+}
+
+/// Where a folder names only an account of another provider, going on keeps to its owner, too, whatever
+/// was said about all accounts.
+#[test]
+fn a_folder_of_one_owner_is_not_left_by_itself_with_nothing_left() {
+    let f = Fixture::new();
+    for (name, email) in [
+        ("work", "me@company.example"),
+        ("home", "me@home.example"),
+        ("home.codex", "me@home.example"),
+    ] {
+        f.run("project", &["email", name, email]);
+    }
+    f.run("project", &["hide", "tight"]);
+    f.run("project", &["switch", "home"]);
+    f.run("project", &["owner", "--together"]);
+    f.run("client", &["here", "home.codex", "--exec-only"]);
+    let left = |home: f64| {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64;
+        let reading = |left: f64| {
+            json!({"fetchedAtMs":now,"usage":{"plan":"pro","headline":"","notes":[],"meters":[
+                {"label":"5h","used_pct":100.0 - left,"reset_ms":now + 7_200_000}]}})
+        };
+        let cache = json!({"version":1,"entries":{"claude/home":reading(home),
+            "claude/work":reading(80.0)}});
+        std::fs::write(f.dir.join("aas/usage-cache.json"), cache.to_string()).unwrap();
+    };
+    let script = ["exec", "claude", "-p", "hello"];
+    left(0.0);
+    let (code, said) = f.run("client", &script);
+    assert_eq!(code, Some(1), "{said}");
+    assert!(
+        !said.contains("ran ") && said.contains("aas exec work -p hello"),
+        "{said}"
+    );
+    left(0.0);
+    let (_, said) = f.run("client", &["usage", "claude"]);
+    assert!(
+        said.contains("one of company.example has more left") && !said.contains("--together"),
+        "{said}"
+    );
+    // A person is asked, and Enter alone moves nothing.
+    left(0.0);
+    let (_, said) = f.answered(f.command("client", &["exec", "claude"]), &["\n"]);
+    assert!(
+        said.contains("Start on work of company.example instead of home? [y/N]"),
+        "{said}"
+    );
+    assert!(!said.contains("ran work"), "{said}");
+    // Elsewhere it picks among all.
+    left(0.0);
+    let (_, said) = f.run("project", &script);
     assert!(said.contains("ran work"), "{said}");
 }
 
@@ -835,13 +1003,12 @@ fn a_script_waits_for_the_word_about_email_domains() {
     assert_eq!(output.status.code(), Some(1), "{said}");
     assert!(output.stdout.is_empty(), "{output:?}");
     for part in [
-        "claude/home has only 4% left of its 5h",
+        "claude/home, of home.example, has only 4% left of its 5h",
         "Nothing was started",
-        ", of company.example\n",
+        ", of company.example:\n",
         "aas exec work -p hello\n",
-        "aas exec home -p hello\n",
-        "aas owner --together\n",
-        "aas owner --by-email",
+        "aas owner --together (",
+        "aas owner --by-email (",
     ] {
         assert!(said.contains(part), "{part}: {said}");
     }
@@ -850,6 +1017,85 @@ fn a_script_waits_for_the_word_about_email_domains() {
     let (code, said) = f.answered(f.command("project", &script), &[]);
     assert_eq!(code, Some(1), "{said}");
     assert!(!said.contains("ran "), "{said}");
+    // Nor does a script that runs in a terminal; the person who types the same is asked. That a
+    // shell gave the command its own process group tells the two apart.
+    let in_terminal = |by_shell: bool, args: &[&str], answers: &[&str]| {
+        let mut command = f.command("project", &[]);
+        if by_shell {
+            let mut shell = Command::new("/bin/bash");
+            // With job control, as where commands are typed. The bash of macOS ignores `-m` here.
+            shell.args(["-c", "set -m\n\"$0\" \"$@\"\nexit $?"]);
+            shell.arg(command.get_program());
+            shell.env_clear();
+            for (key, value) in command.get_envs() {
+                shell.env(key, value.unwrap());
+            }
+            shell.current_dir(command.get_current_dir().unwrap());
+            command = shell;
+        }
+        command.args(args).env("SILENT", "1");
+        command.env(
+            "AAS_TEST_ANSWER_MS",
+            if answers.concat().is_empty() {
+                "300"
+            } else {
+                "60000"
+            },
+        );
+        // SAFETY: both calls may be made between fork and exec.
+        unsafe {
+            command.pre_exec(|| {
+                libc::setsid();
+                libc::ioctl(0, libc::TIOCSCTTY as _, 0);
+                Ok(())
+            });
+        }
+        f.answered(command, answers)
+    };
+    let typed = |args: &[&str], answer: &str| in_terminal(true, args, &[answer]).1;
+    // One that has the terminal to itself was started by a program.
+    left(4.0, 80.0);
+    let (code, said) = in_terminal(false, &script, &[]);
+    assert_eq!(code, Some(1), "{said}");
+    assert!(
+        !said.contains("[y/a/n]") && !said.contains("ran "),
+        "{said}"
+    );
+    for (home, answer, who, kept) in [
+        (4.0, "y\n", "work", None),
+        (0.0, "y\n", "work", None),
+        (4.0, "\n", "home", None),
+        (4.0, "a\n", "work", Some("true")),
+        (4.0, "n\n", "home", Some("false")),
+    ] {
+        left(home, 80.0);
+        let said = typed(&script, answer);
+        assert!(said.contains(&format!("ran {who} ")), "{answer}: {said}");
+        assert!(!said.contains("are not picked, but run by name"), "{said}");
+        let file = std::fs::read_to_string(&said_file).ok();
+        assert_eq!(file.as_deref().map(str::trim), kept, "{said}");
+        if kept.is_some() {
+            left(4.0, 80.0);
+            let (_, said) = in_terminal(true, &script, &[]);
+            assert!(!said.contains("[y/a/n]"), "{said}");
+            assert!(said.contains(&format!("ran {who} ")), "{answer}: {said}");
+            std::fs::remove_file(&said_file).unwrap();
+        }
+    }
+    // Without an answer nothing is waited for or started, and nothing is kept.
+    left(4.0, 80.0);
+    let (code, said) = in_terminal(true, &script, &[""]);
+    assert_eq!(code, Some(1), "{said}");
+    assert!(
+        said.contains("No answer.") && said.contains("aas exec work -p hello"),
+        "{said}"
+    );
+    assert!(!said.contains("ran ") && !said_file.exists(), "{said}");
+    // A named account is not asked about.
+    left(4.0, 80.0);
+    let (_, said) = in_terminal(true, &["exec", "home", "-p", "hello"], &[]);
+    assert!(said.contains("ran home "), "{said}");
+    left(4.0, 80.0);
     // The table tells it beforehand.
     let (_, said) = f.run("project", &["usage", "claude"]);
     assert!(
@@ -963,7 +1209,6 @@ fn the_question_about_email_domains_is_announced_only_where_it_comes() {
         std::fs::write(f.dir.join("aas/usage-cache.json"), cache.to_string()).unwrap();
     };
     let start = |more: &[&str]| f.command("project", &[&["exec", "claude"], more].concat());
-    let said_file = f.dir.join("aas/together.json");
     let aside = "are not picked, but run by name";
     let asks = "whether to start on this one instead";
 
@@ -996,38 +1241,51 @@ fn the_question_about_email_domains_is_announced_only_where_it_comes() {
     left(4.0, 80.0);
     let (_, said) = f.answered(start(&["--", "--continue"]), &["\n"]);
     assert!(
-        said.contains("With 1 or 2 the conversation you go on with goes to work too"),
+        said.contains("With y or a the conversation you go on with goes to work too"),
         "{said}"
     );
     left(4.0, 80.0);
     let (_, said) = f.answered(start(&[]), &["\n"]);
     assert!(!said.contains("goes to work too"), "{said}");
-    assert!(said.contains("use up home first"), "{said}");
 
-    // Nothing left: both are shown, and the third answer does not promise to use it up.
+    // Nothing left: both are shown, and a no is kept.
     left(0.0, 80.0);
     let (_, said) = f.run("project", &["usage", "claude"]);
     assert!(
-        said.contains("without a terminal nothing starts. In a terminal you are asked first")
+        said.contains("without a terminal nothing starts. In a terminal aas asks first")
             && said.contains("of company.example")
             && said.contains("of home.example"),
         "{said}"
     );
     let (code, said) = f.run("project", &["exec", "claude"]);
     assert!(code != Some(0) && !said.contains("ran "), "{said}");
-    let (_, said) = f.answered(start(&[]), &["3\n"]);
+    // Kept apart it would not start either.
     assert!(
-        said.contains("start on home all the same") && !said.contains("use up home"),
+        said.contains("aas owner --together") && !said.contains("--by-email"),
         "{said}"
     );
-    assert!(said.contains("ran home"), "{said}");
-    std::fs::remove_file(&said_file).unwrap();
+    // An account that was named is asked about whatever is set, so no setting is named for it.
+    let kept = f.dir.join("aas/together.json");
+    let (_, said) = f.answered(f.command("project", &["exec", "home"]), &["y\n", "\n"]);
+    assert!(said.contains("ran work") && !kept.exists(), "{said}");
+    left(0.0, 80.0);
+    let (_, said) = f.answered(start(&[]), &["a\n", "\n"]);
+    assert!(said.contains("ran work") && kept.exists(), "{said}");
+    std::fs::remove_file(&kept).unwrap();
+    left(0.0, 80.0);
+    let (_, said) = f.answered(start(&[]), &["n\n"]);
+    assert!(
+        said.contains("has nothing left of its 5h") && said.contains("ran home"),
+        "{said}"
+    );
+    assert!(kept.exists(), "{said}");
+    std::fs::remove_file(&kept).unwrap();
 
-    // One that has an owner by the person's word stays apart, and the answer does not claim it.
+    // One that has an owner by the person's word stays apart.
     f.run("project", &["owner", "tight", "client"]);
     left(4.0, 80.0);
     let (_, said) = f.answered(start(&[]), &["\n"]);
-    assert!(said.contains("all accounts that I gave no owner"), "{said}");
+    assert!(said.contains("pick any you gave no owner by"), "{said}");
     let (_, said) = f.answered(f.command("project", &["setup"]), &["n\n", "\n"]);
     assert!(said.contains("those I gave an owner stay apart"), "{said}");
 
@@ -1049,7 +1307,7 @@ fn setup_says_that_without_a_default_account_all_are_picked_from() {
     let f = Fixture::new();
     f.run("project", &["email", "work", "me@company.example"]);
     f.run("project", &["email", "home", "me@home.example"]);
-    let (_, said) = f.answered(f.command("project", &["setup"]), &["\n", "n\n"]);
+    let (_, said) = f.answered(f.command("project", &["setup"]), &["\n", "2\n"]);
     assert!(
         said.contains("claude has no default account yet: aas picks among all"),
         "{said}"
@@ -1063,13 +1321,13 @@ fn setup_says_that_without_a_default_account_all_are_picked_from() {
     std::fs::write(native.join(".credentials.json"), login.to_string()).unwrap();
     let (_, said) = f.run("project", &["exec", "claude"]);
     assert!(said.contains("ran home"), "{said}");
-    let (_, said) = f.answered(f.command("project", &["setup"]), &["\n", "n\n"]);
+    let (_, said) = f.answered(f.command("project", &["setup"]), &["\n", "2\n"]);
     assert!(!said.contains("has no default account yet"), "{said}");
     // So does an owner that was given: those of others are not picked then.
     std::fs::remove_file(f.dir.join("aas/together.json")).unwrap();
     std::fs::remove_file(native.join(".credentials.json")).unwrap();
     f.run("project", &["owner", "tight", "client"]);
-    let (_, said) = f.answered(f.command("project", &["setup"]), &["\n", "n\n"]);
+    let (_, said) = f.answered(f.command("project", &["setup"]), &["\n", "2\n"]);
     assert!(!said.contains("has no default account yet"), "{said}");
 }
 
@@ -1486,7 +1744,7 @@ fn with_nothing_left_of_an_owner_another_one_is_named_before_the_start() {
     assert_eq!(code, Some(1), "{said}");
     assert!(!said.contains("ran "), "{said}");
     assert!(
-        said.contains("aas exec home -p hello\n") && said.contains(", without an owner\n"),
+        said.contains("aas exec home -p hello\n") && said.contains(", without an owner:\n"),
         "{said}"
     );
     assert!(!said.contains("--together"), "{said}");
