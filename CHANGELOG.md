@@ -5,6 +5,24 @@ All notable user-facing changes are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.2] - 2026-12-30
+
+### Changed
+
+- Two starts by a provider's name (`aas exec claude`) now start nothing where they used to start, unless you have said
+  whether email domains matter (`aas owner --together` or `--by-email`). A named account (`aas exec work`) starts as before.
+  - **Without a terminal, on a nearly empty account:** if the account picked has a tenth or less left and one of another
+    email domain has more than a tenth, aas exits with 1 and prints the command that runs that one. With no such account it starts as before.
+  - **In a folder with accounts of its own:** a provider that the folder does not name is kept to the owners of the accounts
+    it does name. With a client's Claude account named, your private Codex account is no longer picked there, and the client's is even if yours is the
+    default; also by plain `codex` once it starts through aas. A conversation you go on with does not move to it. `aas here` shows it, and `aas here <account>` adds an account.
+
+### Fixed
+
+- `aas switch codex home` no longer suggests a Claude account.
+- At a usage limit with no account to go on with, aas names those that are hidden or kept for another folder.
+- After `aas owner --together` aas no longer suggests at a usage limit to say whose an account is.
+
 ## [0.3.1] - 2026-12-30
 
 ### Changed
@@ -1026,7 +1044,8 @@ real Keychain and renewals of real logins have not been tested yet.
 - Hardened account storage, provider adapters, proxy authentication, retries, installers, and
   portable app packaging.
 
-[Unreleased]: https://github.com/Open330/aas/compare/v0.3.1...HEAD
+[Unreleased]: https://github.com/Open330/aas/compare/v0.3.2...HEAD
+[0.3.2]: https://github.com/Open330/aas/compare/v0.3.1...v0.3.2
 [0.3.1]: https://github.com/Open330/aas/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/Open330/aas/compare/v0.2.18...v0.3.0
 [0.2.18]: https://github.com/Open330/aas/compare/v0.2.17...v0.2.18

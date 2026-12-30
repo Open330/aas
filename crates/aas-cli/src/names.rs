@@ -73,6 +73,10 @@ fn meant(
     {
         found.retain(|(rank, other, _)| *rank == 0 && !other);
     }
+    // Of the provider that was given, if that has any.
+    if found.iter().any(|(_, other, _)| !other) {
+        found.retain(|(_, other, _)| !other);
+    }
     found.truncate(3);
     Ok(found.into_iter().map(|(_, _, account)| account).collect())
 }
@@ -148,9 +152,9 @@ pub fn not_found(
         }
         return anyhow::anyhow!("Account not found: {id}. See the stored ones with: aas list");
     }
-    let other = accounts.iter().find(|account| {
-        account.name == typed && provider.is_some_and(|provider| provider != account.provider)
-    });
+    let named = store.get_by_name(typed).ok().flatten();
+    let other =
+        named.filter(|account| provider.is_some_and(|provider| provider != account.provider));
     let whose = other.map_or(String::new(), |account| {
         format!(" {typed} is a {} account.", account.provider)
     });

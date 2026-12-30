@@ -707,7 +707,7 @@ fn say_crossing(next: &Next, from: &AccountRecord) {
 }
 
 /// Whose login the next account is, where the two are signed in with different emails: a conversation of a company may be about to go to a personal account.
-fn say_logins(to: &AccountRecord, from: &AccountRecord) {
+fn say_logins(store: &AccountStore, to: &AccountRecord, from: &AccountRecord) {
     let (Some(new), Some(old)) = (&to.email, &from.email) else {
         return;
     };
@@ -721,7 +721,8 @@ fn say_logins(to: &AccountRecord, from: &AccountRecord) {
         to.name, from.name
     );
     let domain = |email: &str| email.rsplit('@').next().unwrap_or(email).to_lowercase();
-    if domain(new) != domain(old) && to.has_owner_of(from) {
+    // Not to one who said that domains do not matter.
+    if domain(new) != domain(old) && to.has_owner_of(from) && !store.together() {
         eprintln!(
             "     If {} belongs to a company or client, say so once and aas keeps to its accounts:  aas owner {} <whose>",
             from.name,
@@ -811,6 +812,24 @@ pub async fn offer(
         eprintln!(
             "     No other {provider} account{of} is known to have quota left (see: aas usage)."
         );
+        let mut aside = Vec::new();
+        for account in store.list(Some(provider))? {
+            // In a folder kept to its accounts, another one does not run by its name either.
+            if account.name == from.name || place.is_limited() {
+                continue;
+            }
+            if account.hidden {
+                aside.push(format!("{} (hidden)", account.name));
+            } else if place.leaves_out(&account.name) == Some("kept_for_another_folder") {
+                aside.push(format!("{} (kept for another folder)", account.name));
+            }
+        }
+        if !aside.is_empty() {
+            eprintln!(
+                "     Not offered, but run by name: {}. They may have some.",
+                aside.join(", ")
+            );
+        }
         return Ok(None);
     };
     say_crossing(&next, from);
@@ -837,7 +856,7 @@ pub async fn offer(
     if !can_ask || !opens_a_conversation(provider, forward) {
         eprintln!("     Next{of}: {summary}");
         if !chosen {
-            say_logins(to, from);
+            say_logins(store, to, from);
         }
         eprintln!("     To go on with this conversation there{folder}:  {command}");
         let printed = |word: &String| word == "-p" || word == "--print";
@@ -860,7 +879,7 @@ pub async fn offer(
     }
     eprintln!("     Next{of}: {summary}");
     if !chosen {
-        say_logins(to, from);
+        say_logins(store, to, from);
     }
     let decided = left_out.is_empty() && !next.crosses && enter_is_yes(&place, from);
     let question = if decided {
@@ -931,11 +950,12 @@ pub fn can_ask_at_start(
 }
 
 /// Do not start on an account that has nothing left where another owner's has, and nobody can be
-/// asked: the agent would only fail.
+/// asked: the agent would only fail. With hardly anything left it would fail on the way, so that
+/// waits for the person's word too, once, if only email domains tell the two apart.
 pub async fn refuse_spent(
     store: &AccountStore,
     from: &AccountRecord,
-    window: &str,
+    (window, left): (&str, f64),
     always: &str,
     rest: &[String],
 ) -> anyhow::Result<()> {
@@ -946,47 +966,87 @@ pub async fn refuse_spent(
     if names_a_fallback(rest) || !uses_quota(&agent, &args) {
         return Ok(());
     }
-    let Ok(Some(next)) = next(store, from, 0.0).await else {
+    let spent = left <= 0.0;
+    // Only its conversations keep a person at a terminal from being asked: they see the warning.
+    let sees = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
+    if !spent && sees && opens_a_conversation(&agent, &args) {
+        return Ok(());
+    }
+    let Ok(Some(next)) = next(store, from, if spent { 0.0 } else { 10.0 }).await else {
         return Ok(());
     };
-    if !next.crosses {
+    let undecided = is_undecided(store, from, &next.account);
+    if !next.crosses || !(spent || undecided) {
         return Ok(());
     }
     // As it was typed, with aas's own options. What is too long to read is left out so that the shell
     // stops at it.
+    let one_line = |word: &String| {
+        if !word.contains(['\n', '\r']) {
+            return shell_arg(word);
+        }
+        let word = word.replace('\\', r"\\").replace('\'', r"\'");
+        format!("$'{}'", word.replace('\n', r"\n").replace('\r', r"\r"))
+    };
     let typed: String = rest
         .iter()
-        .map(|word| format!(" {}", shell_arg(word)))
+        .map(|word| format!(" {}", one_line(word)))
         .collect();
-    let same = if typed.chars().count() > 100 || typed.contains('\n') {
+    // For a script it is whole, as nobody there has the arguments at hand.
+    let most = if std::io::stderr().is_terminal() {
+        100
+    } else {
+        4000
+    };
+    let same = if typed.chars().count() > most || (cfg!(windows) && typed.contains("$'")) {
         " <the same arguments>".to_string()
     } else {
         typed
     };
     anyhow::bail!(
-        "{0}/{1} has nothing left of its {window}, nor has any other {0} account {2}. Nothing was started.\n  \
-         Run the next one:      aas exec {3}{same}   ({4}; {5})\n  \
-         Try this one anyway:   aas exec {6}{same}\n  \
-         Pick among them all:   aas exec {0} --anyway{same}{always}",
+        "{0}/{1} has {2} left of its {window}, and no other {0} account {3} is known to have {9}. Nothing was started.\n  \
+         The next one:          {5}, {4}\n  \
+         Run that one:          aas exec {6}{same}\n  \
+         Run this one anyway:   aas exec {7}{same}\n  \
+         {8}",
         from.provider,
         from.name,
+        if spent {
+            "nothing".to_string()
+        } else {
+            format!("only {left:.0}%")
+        },
         whose(from.owner()),
-        shell_arg(&next.account.name),
         whose(next.account.owner()),
         next.summary,
-        shell_arg(&from.name)
+        shell_arg(&next.account.name),
+        shell_arg(&from.name),
+        if undecided {
+            format!(
+                "Or say once how to pick, and scripts start by themselves:\n    \
+                 any account for any work:       aas owner --together\n    \
+                 apart, {} is used up first:  aas owner --by-email",
+                from.name
+            )
+        } else {
+            format!(
+                "Pick among them all:   aas exec {} --anyway{same}{always}",
+                from.provider
+            )
+        },
+        if spent { "any" } else { "more than 10%" }
     )
 }
 
 /// The account that `which` would name beside this one at a start in a terminal, found as
-/// `offer_at_start` does; `spent` if this one has nothing left at all.
+/// `offer_at_start` does; `spent` if this one has nothing left at all. The last says whether it asks:
+/// not for one that keeps its conversations to itself, which without a terminal does not start either.
 pub(crate) async fn asked_about(
     store: &AccountStore,
     from: &AccountRecord,
     spent: bool,
-) -> anyhow::Result<Option<(AccountRecord, String)>> {
+) -> anyhow::Result<Option<(AccountRecord, String, bool)>> {
     if store.said_together().is_some()
-        || !shares_conversations(from)
         || crate::here::Place::by_folder(store, &from.provider)?.is_limited()
     {
         return Ok(None);
@@ -998,7 +1058,7 @@ pub(crate) async fn asked_about(
     let next = next.unwrap_or(Ok(None)).unwrap_or_default();
     Ok(next
         .filter(|next| next.crosses && is_undecided(store, from, &next.account))
-        .map(|next| (next.account, next.summary)))
+        .map(|next| (next.account, next.summary, shares_conversations(from))))
 }
 
 /// What was found while picking, unless a question has said it.
@@ -1076,7 +1136,7 @@ pub async fn offer_at_start(
     let to = next.account;
     eprintln!("     Next: {}", next.summary);
     if !(place.is_limited() && place.names(&from.name)) {
-        say_logins(&to, from);
+        say_logins(store, &to, from);
     }
     let of = if next.crosses {
         format!(" {}", whose(to.owner()))

@@ -186,10 +186,24 @@ impl AccountStore {
         said.trim().parse().ok()
     }
 
+    /// Whether a folder with accounts of its own also keeps the providers it does not name to the
+    /// owners of those accounts. An answer from before aas did so goes on meaning what it meant.
+    pub fn folders_keep_owners(&self) -> bool {
+        match self.said_together() {
+            None => true,
+            Some(true) => false,
+            Some(false) => self.dir.join("folder-owners.json").exists(),
+        }
+    }
+
     pub fn set_together(&self, together: bool) -> Result<(), StoreError> {
         self.with_exclusive(|| {
             let said: &[u8] = if together { b"true" } else { b"false" };
-            self.write_atomic_raw(&self.dir.join("together.json"), said)
+            self.write_atomic_raw(&self.dir.join("together.json"), said)?;
+            if together {
+                return Ok(());
+            }
+            self.write_atomic_raw(&self.dir.join("folder-owners.json"), b"true")
         })
     }
 

@@ -776,7 +776,8 @@ fn least_left(account: &aas_core::AccountRecord) -> Option<(String, f64)> {
 }
 
 /// `account` was picked although it has hardly anything left, as the others are someone else's: a
-/// person is asked before it starts. With nobody to ask, one that has nothing at all is not started.
+/// person is asked before it starts. With nobody to ask, one that has nothing at all is not started;
+/// nor is one with hardly anything, as long as nobody said whether email domains matter.
 async fn of_another_owner(
     store: &AccountStore,
     place: &crate::here::Place,
@@ -794,8 +795,8 @@ async fn of_another_owner(
             }
             if left <= 0.0 {
                 carry::say_aside(aside);
-                carry::refuse_spent(store, account, &label, place.ends_with(), rest).await?;
             }
+            carry::refuse_spent(store, account, (&label, left), place.ends_with(), rest).await?;
             Ok(None)
         }
         _ => Ok(None),
@@ -1040,7 +1041,11 @@ async fn auto_pick(
         }
     }
     let mut passed_over = Vec::new();
-    for candidate in ranked.iter().filter(|c| c.eligible) {
+    let picked_here = |c: &&crate::candidates::Candidate| {
+        // It was ranked for a new start; one that goes on with a conversation may leave out more.
+        c.eligible && place.leaves_out(&c.name).is_none()
+    };
+    for candidate in ranked.iter().filter(picked_here) {
         passed_over.push(&candidate.name);
         let Some(account) = store.get(&candidate.provider, &candidate.name)? else {
             continue;

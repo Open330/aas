@@ -196,8 +196,14 @@ From then on, in that folder and everything below it:
 Elsewhere an account given to a folder is not picked, and plain `claude` does not use it even if it is the
 default login; name it to run it (`aas exec client`). `--shared <account>` leaves it usable everywhere.
 
-Each provider is limited on its own: with only Claude accounts named, Codex stays free, and `aas here`
-lists it as `not limited here`. In nested folders the nearest one that names an account of the provider
+Each provider is limited on its own. One that the folder does not name is kept to the owners of the accounts it does
+name ([Whose account it is](#whose-account-it-is)): with only a client's Claude account named, `aas exec codex` picks
+among the Codex accounts of that client, and starts nothing if there is none. If your default Codex account is not the
+client's, going on with a conversation (`aas exec codex -- resume`) starts nothing there either: name its account. The
+same holds for any start if the folder names accounts of several owners and your default one is of none of them. Your own Codex account still runs by its
+name (`aas exec home.codex`), and is picked there too after `aas here home.codex --shared home.codex`. Where owners tell nothing (all
+emails of one domain, no known email, `aas owner --together`, or `--by-email` said before this version), such a provider stays free, and
+`aas here` lists it as `not limited here`. In nested folders the nearest one that names an account of the provider
 decides. Naming accounts again replaces those of the same provider. `aas here` shows what holds in this
 folder, `aas here --list` every folder, and `aas here --clear` removes the rule. The rules are in aas's own
 directory (`folders.json`), not in the project, and are not part of `aas export --all`. A session that is
@@ -237,9 +243,10 @@ whether plain `claude` and `codex` may start through aas. `aas setup` does both 
   kept to other accounts.
 - If none of them has more than a tenth of its quota left, aas asks before it starts whether to use another owner's
   account. If only email domains tell the two apart, you can answer for good: `2` picks among all accounts from then on
-  (`aas owner --together`), `3` keeps the domains apart, and asks `y/N` whenever nothing is left (`aas owner --by-email`). Where it cannot ask (no terminal, `claude -p`, `codex exec`) it starts nothing if the account has nothing
-  left at all, and names the one that has;
-  with `--fallback`, or for a command such as `mcp list` that uses no quota, it starts as always.
+  (`aas owner --together`), `3` keeps the domains apart, and asks `y/N` whenever nothing is left (`aas owner --by-email`). Where it cannot ask (no terminal, `claude -p`, `codex exec`) it starts nothing, exits with 1 and prints the command
+  that runs the other account. Once you have said whether domains matter, or whose the accounts are, it does so only if
+  nothing at all is left. With `--fallback`, for a command such as `mcp list` that uses no quota, or for an account that you
+  name, it starts as always.
 - An agent that is told to go on with a conversation (`aas exec claude -- --continue`) opens it on the account that is
   picked for your default one. aas cannot tell which account it was held on; name that one if it was another owner's.
 - At the usage limit the next account of the same owner is offered. If there is none with quota left, aas names

@@ -253,6 +253,17 @@ pub async fn print_next(store: &AccountStore, ranked: &[Candidate]) -> anyhow::R
                 "  {start:15}   starts nothing: aas cannot tell whose account the CLI is signed in to. Choose the \
                  default:  aas switch <account>"
             )),
+            None if crate::here::Place::by_folder(store, provider)?
+                .of_folder()
+                .is_some()
+                && of.iter().all(|c| {
+                    ["other_owner", "kept_for_another_folder", "hidden"].contains(&c.reason)
+                }) =>
+            {
+                lines.push(format!(
+                    "  {start:15}   starts nothing in this folder, which is for accounts of another owner (see: aas here)"
+                ))
+            }
             // Others may have plenty, and are only not picked.
             None if of.iter().any(|c| c.reason == "other_owner") => lines.push(format!(
                 "  {start:15}   none of the accounts it picks from is known to have quota left"
@@ -264,7 +275,9 @@ pub async fn print_next(store: &AccountStore, ranked: &[Candidate]) -> anyhow::R
         let now = now_ms();
         // The same as at the start: with hardly anything left, what another owner has is worth naming.
         if ready.first().is_none_or(|next| next.has_only(10.0)) {
-            let spent = |c: &&Candidate| c.active && !c.uncertain && c.has_only(0.0);
+            let spent = |c: &&Candidate| {
+                c.active && !c.uncertain && c.has_only(0.0) && c.reason != "other_owner"
+            };
             let from = ready.first().or_else(|| of.iter().find(|c| spent(c)));
             let other = of.iter().any(|c| c.reason == "other_owner");
             let asked = match from.filter(|_| other) {
@@ -278,7 +291,7 @@ pub async fn print_next(store: &AccountStore, ranked: &[Candidate]) -> anyhow::R
                 },
                 None => None,
             };
-            if let Some((from, account, (to, summary))) = asked {
+            if let Some((from, account, (to, summary, asks))) = asked {
                 lines.truncate(began);
                 // First what starts, then what it is asked about.
                 lines.push(format!(
@@ -286,15 +299,17 @@ pub async fn print_next(store: &AccountStore, ranked: &[Candidate]) -> anyhow::R
                     crate::exec::pick_summary(from, None),
                     crate::here::whose(account.owner())
                 ));
-                let without = if ready.is_empty() {
-                    "Nothing left, so without a terminal nothing starts."
-                } else {
-                    "Nearly out."
+                let without = match (ready.is_empty(), asks) {
+                    (true, true) => "Nothing left, so without a terminal nothing starts.",
+                    (true, false) => "Nothing left, so nothing starts.",
+                    (false, _) => "Nearly out, so without a terminal nothing starts.",
                 };
-                lines.push(format!(
-                    "  {:15}   {without} In a terminal you are asked first whether to start on this one instead:",
-                    ""
-                ));
+                let then = if asks {
+                    "In a terminal you are asked first whether to start on this one instead:"
+                } else {
+                    "One that has more runs by its name:"
+                };
+                lines.push(format!("  {:15}   {without} {then}", ""));
                 lines.push(format!(
                     "  {:15}     {summary}, {}",
                     "",
