@@ -1023,8 +1023,8 @@ fn a_script_waits_for_the_word_about_email_domains() {
         let mut command = f.command("project", &[]);
         if by_shell {
             let mut shell = Command::new("/bin/bash");
-            // With job control, as where commands are typed.
-            shell.args(["-m", "-c", r#""$0" "$@"; exit $?"#]);
+            // With job control, as where commands are typed. The bash of macOS ignores `-m` here.
+            shell.args(["-c", "set -m\n\"$0\" \"$@\"\nexit $?"]);
             shell.arg(command.get_program());
             shell.env_clear();
             for (key, value) in command.get_envs() {
