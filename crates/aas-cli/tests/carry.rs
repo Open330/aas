@@ -962,9 +962,29 @@ fn a_script_waits_for_the_word_about_email_domains() {
     assert!(!said.contains("ran "), "{said}");
     // Nor does a script that runs in a terminal; the person who types the same is asked. That a
     // shell gave the command its own process group tells the two apart.
-    let typed = |args: &[&str], answer: &str| {
-        let mut command = f.command("project", args);
-        command.env("SILENT", "1");
+    let in_terminal = |by_shell: bool, args: &[&str], answers: &[&str]| {
+        let mut command = f.command("project", &[]);
+        if by_shell {
+            let mut shell = Command::new("/bin/bash");
+            // With job control, as where commands are typed.
+            shell.args(["-m", "-c", r#""$0" "$@"; exit $?"#]);
+            shell.arg(command.get_program());
+            shell.env_clear();
+            for (key, value) in command.get_envs() {
+                shell.env(key, value.unwrap());
+            }
+            shell.current_dir(command.get_current_dir().unwrap());
+            command = shell;
+        }
+        command.args(args).env("SILENT", "1");
+        command.env(
+            "AAS_TEST_ANSWER_MS",
+            if answers.concat().is_empty() {
+                "300"
+            } else {
+                "60000"
+            },
+        );
         // SAFETY: both calls may be made between fork and exec.
         unsafe {
             command.pre_exec(|| {
@@ -973,9 +993,17 @@ fn a_script_waits_for_the_word_about_email_domains() {
                 Ok(())
             });
         }
-        let answers: &[&str] = if answer.is_empty() { &[] } else { &[answer] };
-        f.answered(command, answers).1
+        f.answered(command, answers)
     };
+    let typed = |args: &[&str], answer: &str| in_terminal(true, args, &[answer]).1;
+    // One that has the terminal to itself was started by a program.
+    left(4.0, 80.0);
+    let (code, said) = in_terminal(false, &script, &[]);
+    assert_eq!(code, Some(1), "{said}");
+    assert!(
+        !said.contains("[y/a/n]") && !said.contains("ran "),
+        "{said}"
+    );
     for (home, answer, who, kept) in [
         (4.0, "y\n", "work", None),
         (0.0, "y\n", "work", None),
@@ -991,14 +1019,24 @@ fn a_script_waits_for_the_word_about_email_domains() {
         assert_eq!(file.as_deref().map(str::trim), kept, "{said}");
         if kept.is_some() {
             left(4.0, 80.0);
-            let said = typed(&script, "");
+            let (_, said) = in_terminal(true, &script, &[]);
+            assert!(!said.contains("[y/a/n]"), "{said}");
             assert!(said.contains(&format!("ran {who} ")), "{answer}: {said}");
             std::fs::remove_file(&said_file).unwrap();
         }
     }
+    // Without an answer nothing is waited for or started, and nothing is kept.
+    left(4.0, 80.0);
+    let (code, said) = in_terminal(true, &script, &[""]);
+    assert_eq!(code, Some(1), "{said}");
+    assert!(
+        said.contains("No answer.") && said.contains("aas exec work -p hello"),
+        "{said}"
+    );
+    assert!(!said.contains("ran ") && !said_file.exists(), "{said}");
     // A named account is not asked about.
     left(4.0, 80.0);
-    let said = typed(&["exec", "home", "-p", "hello"], "");
+    let (_, said) = in_terminal(true, &["exec", "home", "-p", "hello"], &[]);
     assert!(said.contains("ran home "), "{said}");
     left(4.0, 80.0);
     // The table tells it beforehand.
@@ -1157,7 +1195,7 @@ fn the_question_about_email_domains_is_announced_only_where_it_comes() {
     left(0.0, 80.0);
     let (_, said) = f.run("project", &["usage", "claude"]);
     assert!(
-        said.contains("without a terminal nothing starts. A conversation in a terminal asks first")
+        said.contains("without a terminal nothing starts. In a terminal aas asks first")
             && said.contains("of company.example")
             && said.contains("of home.example"),
         "{said}"

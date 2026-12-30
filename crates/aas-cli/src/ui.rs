@@ -109,14 +109,18 @@ pub enum Decision {
 }
 
 /// A yes from habit is for this once; `None` for Enter alone and anything that is no answer, or if
-/// there is nobody to ask.
-pub fn decide(question: &str) -> std::io::Result<Option<Decision>> {
+/// there is nobody to ask. With `may_be_alone` it is an error of kind `TimedOut` if nothing is typed
+/// for two minutes.
+pub fn decide(question: &str, may_be_alone: bool) -> std::io::Result<Option<Decision>> {
     use std::io::{IsTerminal, Write};
     if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
         return Ok(None);
     }
     print!("{question} [y/a/n] ");
     std::io::stdout().flush()?;
+    if may_be_alone && !is_typed_within(120_000) {
+        return Err(std::io::ErrorKind::TimedOut.into());
+    }
     let mut answer = String::new();
     std::io::stdin().read_line(&mut answer)?;
     Ok(match answer.trim().to_lowercase().as_str() {
@@ -125,6 +129,26 @@ pub fn decide(question: &str) -> std::io::Result<Option<Decision>> {
         "n" | "no" | "never" => Some(Decision::Never),
         _ => None,
     })
+}
+
+#[cfg(unix)]
+fn is_typed_within(ms: i32) -> bool {
+    let ms = std::env::var("AAS_TEST_ANSWER_MS")
+        .ok()
+        .and_then(|ms| ms.parse().ok())
+        .unwrap_or(ms);
+    let mut input = libc::pollfd {
+        fd: libc::STDIN_FILENO,
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // SAFETY: one entry, which outlives the call. If it cannot wait, the read that follows does.
+    unsafe { libc::poll(&mut input, 1, ms) != 0 }
+}
+
+#[cfg(not(unix))]
+fn is_typed_within(_: i32) -> bool {
+    true
 }
 
 /// A question with numbered answers, asked again until one of them is given. `Some(0)` is Enter alone

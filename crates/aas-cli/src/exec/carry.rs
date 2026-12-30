@@ -555,7 +555,7 @@ fn prints(agent: &str, args: &[String]) -> bool {
     agent == "claude"
         && own.any(|word| {
             let short = word.strip_prefix('-').unwrap_or_default();
-            word == "--print" || (short.contains('p') && short.chars().all(|c| "pc".contains(c)))
+            word == "--print" || (short.contains('p') && short.chars().all(|c| "pcr".contains(c)))
         })
 }
 
@@ -663,6 +663,7 @@ pub(crate) fn shares_conversations(account: &AccountRecord) -> bool {
 }
 
 /// The account that goes on.
+#[derive(Clone)]
 struct Next {
     account: AccountRecord,
     summary: String,
@@ -975,7 +976,8 @@ pub fn can_ask_at_start(
 }
 
 /// Whether the person typed this command, and no script did: a shell that takes commands from a
-/// person gives each of them a process group and the terminal, a script keeps its own for all.
+/// person gives each of them a process group and the terminal, a script keeps its own for all. A
+/// command that has a terminal to itself, as with `tmux new-session -d` or `script`, has no shell.
 #[cfg(unix)]
 fn is_typed() -> bool {
     // SAFETY: these only read numbers of this process and of its input.
@@ -983,7 +985,9 @@ fn is_typed() -> bool {
         && std::io::stdout().is_terminal()
         && unsafe {
             let group = libc::getpgrp();
-            group == libc::getpid() && group == libc::tcgetpgrp(libc::STDIN_FILENO)
+            group == libc::getpid()
+                && group != libc::getsid(0)
+                && group == libc::tcgetpgrp(libc::STDIN_FILENO)
         }
 }
 
@@ -1028,9 +1032,17 @@ pub async fn refuse_spent(
     if undecided && !opens && is_typed() {
         // The question says what the other is.
         *aside = None;
-        return settle(store, from, next, (window, left), rest).await;
-    }
-    if spent {
+        // What types for a person, such as `tmux send-keys`, looks the same, and may not answer.
+        match settle(store, from, next.clone(), (window, left), rest, true).await {
+            Err(error)
+                if { error.downcast_ref::<std::io::Error>() }
+                    .is_some_and(|error| error.kind() == std::io::ErrorKind::TimedOut) =>
+            {
+                eprintln!("\n     No answer.");
+            }
+            answer => return answer,
+        }
+    } else if spent {
         say_aside(aside);
     }
     // As it was typed, with aas's own options. What is too long to read is left out so that the shell
@@ -1164,7 +1176,7 @@ pub async fn offer_at_start(
     if picked && next.crosses && !place.is_limited() && is_undecided(store, from, &next.account) {
         // The question says what the other is.
         *aside = None;
-        return settle(store, from, next, (window, left), rest).await;
+        return settle(store, from, next, (window, left), rest, false).await;
     }
     say_aside(aside);
     if left > 0.0 {
@@ -1232,6 +1244,7 @@ async fn settle(
     next: Next,
     (window, left): (&str, f64),
     rest: &[String],
+    may_be_alone: bool,
 ) -> anyhow::Result<Option<AccountRecord>> {
     let to = next.account;
     let has = if left > 0.0 {
@@ -1281,7 +1294,7 @@ async fn settle(
     );
     crate::setup::told();
     let before = store.said_together();
-    let answer = answer_to(|| crate::ui::decide("    ")).await?;
+    let answer = answer_to(move || crate::ui::decide("    ", may_be_alone)).await?;
     let starts = matches!(answer, Some(Decision::Once | Decision::Always));
     let kept = matches!(answer, Some(Decision::Always | Decision::Never));
     if !(kept && crate::setup::is_answered_meanwhile(store, before)) {

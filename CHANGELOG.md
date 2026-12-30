@@ -11,7 +11,7 @@ All notable user-facing changes are recorded here. The format follows
   `y`, `a` or `n` instead of numbers: this once, always, or keep the domains apart. A `y` from habit decides nothing for
   later. The other two are kept, for all providers, and the command that takes the answer back is named.
 - A `claude -p` or `codex exec` that you type yourself asks the same instead of starting nothing. One that a script runs
-  is stopped as before, with the command to run. On Windows both are.
+  is stopped as before, with the command to run, and so is one that gets no answer for two minutes. On Windows all are.
 - Whether accounts of different email domains may be mixed is asked again when you store one of another domain, if you have
   not decided it, and also after `aas import`. The question at a start names
   the agents and folders that `a` also counts for. So fewer scripts stop later for want of an answer.
@@ -24,7 +24,7 @@ All notable user-facing changes are recorded here. The format follows
 - A run without a terminal, `claude -p` and `codex exec` end with 1 if they stopped at a usage limit and the agent itself
   ended with 0, so that a script does not take the message for an answer. That is so if aas can tell the conversation of
   the run from others.
-- `claude -pc` counts as `claude -p`.
+- `claude -pc` and `-pr` count as `claude -p`.
 - A run with `--fallback` says at its end which account it ended on.
 - `aas setup` takes only `1` or `2` where it asks which accounts may be picked, no `y` from habit.
 - `aas owner --together` names the folders where it lifts a limit, and the command that sets it there again.
