@@ -202,9 +202,9 @@ name ([Whose account it is](#whose-account-it-is)): with only a client's Claude 
 among the Codex accounts of that client, and starts nothing if there is none. If your default Codex account is not the
 client's, going on with a conversation (`aas exec codex -- resume`) starts nothing there either: name its account. The
 same holds for any start if the folder names accounts of several owners and your default one is of none of them. Your own Codex account still runs by its
-name (`aas exec home.codex`), and is picked there too after `aas here home.codex --shared home.codex`. Where owners tell nothing (all
-emails of one domain, no known email, `aas owner --together`, or `--by-email` said before this version), such a provider stays free, and
-`aas here` lists it as `not limited here`. In nested folders the nearest one that names an account of the provider
+name (`aas exec home.codex`), and is picked there too after `aas here home.codex --shared home.codex`. This holds after
+`aas owner --together` too: what you said for a folder counts more than a word about all accounts. Where owners tell nothing (all
+emails of one domain, or no known email), such a provider stays free, and `aas here` lists it as `not limited here`. In nested folders the nearest one that names an account of the provider
 decides. Naming accounts again replaces those of the same provider. `aas here` shows what holds in this
 folder, `aas here --list` every folder, and `aas here --clear` removes the rule. The rules are in aas's own
 directory (`folders.json`), not in the project, and are not part of `aas export --all`. A session that is
@@ -231,7 +231,8 @@ aas owner client acme
 
 Or note the email that a token does not tell: `aas email <account> <address>`.
 
-`aas owner --together` lets emails say nothing, so that aas picks among all accounts that you gave no owner;
+`aas owner --together` lets emails say nothing, so that aas picks among all accounts that you gave no owner, except in a
+folder that you gave to accounts of one owner (`aas here`);
 `aas owner --by-email` keeps them apart again. Without a default account (`aas switch`, or the login the CLI has now)
 aas picks among all as well, except to go on with a conversation; but if you gave an owner to any and it cannot tell whose the current login is, it starts
 nothing and asks you to name an account.

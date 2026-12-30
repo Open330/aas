@@ -137,10 +137,6 @@ fn ask_apart(
             open.join(" and ")
         );
     }
-    let folders = crate::here::freed_by_together(store)?;
-    if !folders.is_empty() {
-        println!("     1 also counts for: {}", folders.join(", "));
-    }
     let before = store.said_together();
     crate::exec::carry::forget_typed();
     let answer = ui::choose("Enter alone keeps them as they are now.", 2)?;

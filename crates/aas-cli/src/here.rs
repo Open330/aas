@@ -192,7 +192,7 @@ impl FolderOwners {
         dir: &Path,
         provider: &str,
     ) -> anyhow::Result<Option<Self>> {
-        if rules.nearest(dir, provider).is_some() || !store.folders_keep_owners() {
+        if rules.nearest(dir, provider).is_some() {
             return Ok(None);
         }
         let Some(folder) = dir.ancestors().find_map(|above| {
@@ -233,6 +233,28 @@ impl FolderOwners {
         };
         (!named.is_empty()).then(|| named.join(" or ") + more)
     }
+}
+
+/// The store as it counts in this folder: `aas owner --together` is about all accounts, so it does not
+/// open a folder that was given to those of one owner.
+pub fn store_here<'a>(
+    store: &'a AccountStore,
+    provider: &str,
+) -> anyhow::Result<std::borrow::Cow<'a, AccountStore>> {
+    use std::borrow::Cow;
+    if !store.together() {
+        return Ok(Cow::Borrowed(store));
+    }
+    let (rules, apart) = (Rules::load()?, store.apart());
+    if let Ok(dir) = current_folder() {
+        if let Some(of) = FolderOwners::of(&apart, &rules, &dir, provider)? {
+            let accounts = apart.list(Some(provider))?;
+            if accounts.iter().any(|account| !of.has(account.owner())) {
+                return Ok(Cow::Owned(apart));
+            }
+        }
+    }
+    Ok(Cow::Borrowed(store))
 }
 
 /// Whose accounts may be picked, besides what the folder says.
@@ -368,6 +390,7 @@ fn of_others(
 
 impl Place {
     pub fn scoped(store: &AccountStore, provider: &str, scope: Scope) -> anyhow::Result<Self> {
+        let store = &*store_here(store, provider)?;
         let mut place = Self::by_folder(store, provider)?;
         let (owner, others, unclear, in_use) =
             of_others(store, provider, scope, place.is_limited())?;
@@ -400,6 +423,7 @@ impl Place {
 
     /// Without whose the accounts are, which can take a request to find out.
     pub fn by_folder(store: &AccountStore, provider: &str) -> anyhow::Result<Self> {
+        let store = &*store_here(store, provider)?;
         let rules = Rules::load()?;
         if rules.folders.is_empty() {
             return Ok(Self::default());
@@ -494,7 +518,7 @@ impl Place {
 
     /// How to end that accounts are left out for good, if nobody asked for it.
     pub fn ends_with(&self) -> &'static str {
-        if self.by_email && !self.others.is_empty() {
+        if self.by_email && !self.others.is_empty() && self.of_folder.is_none() {
             "; always: aas owner --together"
         } else {
             ""
@@ -614,7 +638,7 @@ impl Place {
                 return anyhow::anyhow!(
                     "No {provider} account is picked by itself here: {folder} is for accounts {}{}. There are: {}. \
                      Nothing was started.\n  \
-                     Run one of them once:  aas exec <account>\n  \
+                     Run one of them once:  aas exec <account> --anyway\n  \
                      Use one here always:   aas here <account>",
                     whose(self.owner()),
                     match &self.default_of {
@@ -766,11 +790,6 @@ pub fn owner(
 
 /// `aas owner --together` and `--by-email`
 pub fn set_together(store: &AccountStore, together: bool) -> anyhow::Result<()> {
-    let freed = if together {
-        kept_by_owner(store)?
-    } else {
-        Vec::new()
-    };
     store.set_together(together)?;
     if !together {
         ui::success("Accounts of different email domains are kept apart");
@@ -782,25 +801,19 @@ pub fn set_together(store: &AccountStore, together: bool) -> anyhow::Result<()> 
         "  It picks among all{}. Back: aas owner --by-email",
         if said { " that you gave no owner" } else { "" }
     );
-    for (folder, provider, accounts) in freed {
-        // Shared, as this is about what is picked there and not elsewhere.
-        let accounts = if accounts.is_empty() {
-            " --shared <account>".to_string()
-        } else {
-            let names = accounts.iter().map(|name| shell_arg(name));
-            names.map(|name| format!(" --shared {name}")).collect()
-        };
-        eprintln!(
-            "  In {folder} too, for {provider}, which that folder does not name. To limit it there:  aas here{accounts}"
+    for (folder, provider, of) in kept_by_owner(store)? {
+        println!(
+            "  Not for {provider} in {folder}, which you gave to accounts {}. Others there: aas exec <account> --anyway, or always: aas here --shared <account>",
+            whose(of.as_deref())
         );
     }
     Ok(())
 }
 
-/// The folders that leave accounts of a provider they do not name out, for their owners, and those
-/// of the provider that are picked there.
-fn kept_by_owner(store: &AccountStore) -> anyhow::Result<Vec<(String, String, Vec<String>)>> {
-    let rules = Rules::load()?;
+/// The folders that leave accounts of a provider they do not name out, for the owners of those they
+/// name.
+fn kept_by_owner(store: &AccountStore) -> anyhow::Result<Vec<(String, String, Option<String>)>> {
+    let (rules, store) = (Rules::load()?, &store.apart());
     let mut kept = Vec::new();
     for folder in &rules.folders {
         for provider in aas_providers::all_providers() {
@@ -810,23 +823,12 @@ fn kept_by_owner(store: &AccountStore) -> anyhow::Result<Vec<(String, String, Ve
             };
             let mut accounts = store.list(Some(provider))?;
             accounts.retain(|account| !account.hidden);
-            let all = accounts.len();
-            accounts.retain(|account| of.has(account.owner()));
-            if accounts.len() < all {
-                let names = accounts.into_iter().map(|account| account.name).collect();
-                kept.push((shown(&folder.path), provider.to_string(), names));
+            if accounts.iter().any(|account| !of.has(account.owner())) {
+                kept.push((shown(&folder.path), provider.to_string(), of.name()));
             }
         }
     }
     Ok(kept)
-}
-
-/// Where `set_together(true)` lifts a limit by owner, to say it before it is done.
-pub fn freed_by_together(store: &AccountStore) -> anyhow::Result<Vec<String>> {
-    let kept = kept_by_owner(store)?.into_iter();
-    Ok(kept
-        .map(|(folder, provider, _)| format!("{provider} in {folder}"))
-        .collect())
 }
 
 /// The folders that name accounts of `provider`, which another account does not start in.
@@ -1375,6 +1377,7 @@ pub fn run(
                 return crate::shim::install(&[], None, true);
             }
             // And those that are kept to the owners of these.
+            let store = &store.apart();
             for account in store.list(None)? {
                 if all.contains(&account.provider) {
                     continue;

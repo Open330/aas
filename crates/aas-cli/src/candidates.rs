@@ -216,6 +216,7 @@ pub async fn print_next(store: &AccountStore, ranked: &[Candidate]) -> anyhow::R
         if of.len() < 2 {
             continue;
         }
+        let store = &*crate::here::store_here(store, provider)?;
         // As the automatic pick does, pass over an account that would not start.
         let mut ready = Vec::new();
         for candidate in of.iter().filter(|c| c.eligible) {

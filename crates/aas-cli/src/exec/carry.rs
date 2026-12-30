@@ -1233,7 +1233,12 @@ fn by_domain_only(from: &AccountRecord, to: &AccountRecord) -> bool {
 
 /// The same, and the person has not said whether that is right.
 pub(crate) fn is_undecided(store: &AccountStore, from: &AccountRecord, to: &AccountRecord) -> bool {
-    by_domain_only(from, to) && store.said_together().is_none()
+    // A folder that was given to one owner has said it for itself, and no answer changes that.
+    let in_folder = || {
+        let place = crate::here::Place::by_folder(store, &from.provider);
+        place.is_ok_and(|place| place.of_folder().is_some())
+    };
+    by_domain_only(from, to) && store.said_together().is_none() && !in_folder()
 }
 
 /// When keeping email domains apart costs something, the person can say once whether it is right for
@@ -1276,7 +1281,6 @@ async fn settle(
             also.push(other.id().to_string());
         }
     }
-    also.extend(crate::here::freed_by_together(store)?);
     let also = match also.is_empty() {
         true => String::new(),
         false => format!(" (also for {})", also.join(", ")),

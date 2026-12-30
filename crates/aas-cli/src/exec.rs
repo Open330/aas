@@ -1266,6 +1266,12 @@ pub(crate) fn pick_summary(
 
 pub async fn cmd_exec(store: &AccountStore, name: &str, rest: &[String]) -> anyhow::Result<()> {
     let anyway = take_anyway(rest).0;
+    let account = store.get_by_name(name)?.map(|account| account.provider);
+    let here = match account.or_else(|| normalize_provider(name)) {
+        Some(provider) if !anyway => crate::here::store_here(store, &provider)?,
+        _ => std::borrow::Cow::Borrowed(store),
+    };
+    let store = &*here;
     let (acct, rest) = resolve_exec_target(store, name, rest).await?;
     // Not above a question about the same.
     crate::setup::say_apart_once(store);

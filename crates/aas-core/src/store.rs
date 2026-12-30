@@ -82,19 +82,25 @@ fn contains_terminal_control(value: &str) -> bool {
     value.chars().any(char::is_control)
 }
 
+#[derive(Clone)]
 pub struct AccountStore {
     dir: PathBuf,
+    apart: bool,
 }
 
 impl AccountStore {
     pub fn open_default() -> Self {
         Self {
             dir: crate::platform::config_dir(),
+            apart: false,
         }
     }
 
     pub fn at(dir: impl Into<PathBuf>) -> Self {
-        Self { dir: dir.into() }
+        Self {
+            dir: dir.into(),
+            apart: false,
+        }
     }
 
     fn accounts_path(&self) -> PathBuf {
@@ -183,27 +189,24 @@ impl AccountStore {
     /// The same; `None` as long as the person has not said either.
     pub fn said_together(&self) -> Option<bool> {
         let said = std::fs::read_to_string(self.dir.join("together.json")).ok()?;
-        said.trim().parse().ok()
+        said.trim()
+            .parse()
+            .ok()
+            .map(|said: bool| said && !self.apart)
     }
 
-    /// Whether a folder with accounts of its own also keeps the providers it does not name to the
-    /// owners of those accounts. An answer from before aas did so goes on meaning what it meant.
-    pub fn folders_keep_owners(&self) -> bool {
-        match self.said_together() {
-            None => true,
-            Some(true) => false,
-            Some(false) => self.dir.join("folder-owners.json").exists(),
+    /// The same accounts where that word does not count, as what was said for a folder counts more.
+    pub fn apart(&self) -> Self {
+        Self {
+            apart: true,
+            ..self.clone()
         }
     }
 
     pub fn set_together(&self, together: bool) -> Result<(), StoreError> {
         self.with_exclusive(|| {
             let said: &[u8] = if together { b"true" } else { b"false" };
-            self.write_atomic_raw(&self.dir.join("together.json"), said)?;
-            if together {
-                return Ok(());
-            }
-            self.write_atomic_raw(&self.dir.join("folder-owners.json"), b"true")
+            self.write_atomic_raw(&self.dir.join("together.json"), said)
         })
     }
 

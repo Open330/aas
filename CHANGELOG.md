@@ -27,7 +27,10 @@ All notable user-facing changes are recorded here. The format follows
 - `claude -pc` and `-pr` count as `claude -p`.
 - A run with `--fallback` says at its end which account it ended on.
 - `aas setup` takes only `1` or `2` where it asks which accounts may be picked, no `y` from habit.
-- `aas owner --together` names the folders where it lifts a limit, and the command that sets it there again.
+- **`aas owner --together` no longer opens a folder that you gave to one owner's accounts.** With a client's Claude account
+  named by `aas here`, `aas exec codex` there picks only that client's Codex accounts and starts nothing if there is none,
+  also if you said `--together`, or `--by-email` before 0.3.2. A script in such a folder can stop: name the account
+  (`aas exec <account>`, also with `--anyway`), or add it with `aas here --shared <account>`. Other folders stay as they are.
 
 ### Fixed
 
