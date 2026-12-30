@@ -903,6 +903,63 @@ fn whether_email_domains_matter_is_asked_once_when_it_costs_something() {
     assert!(said.contains("ran work"), "{said}");
 }
 
+/// Where a folder names only an account of another provider, going on keeps to its owner, too, whatever
+/// was said about all accounts.
+#[test]
+fn a_folder_of_one_owner_is_not_left_by_itself_with_nothing_left() {
+    let f = Fixture::new();
+    for (name, email) in [
+        ("work", "me@company.example"),
+        ("home", "me@home.example"),
+        ("home.codex", "me@home.example"),
+    ] {
+        f.run("project", &["email", name, email]);
+    }
+    f.run("project", &["hide", "tight"]);
+    f.run("project", &["switch", "home"]);
+    f.run("project", &["owner", "--together"]);
+    f.run("client", &["here", "home.codex", "--exec-only"]);
+    let left = |home: f64| {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64;
+        let reading = |left: f64| {
+            json!({"fetchedAtMs":now,"usage":{"plan":"pro","headline":"","notes":[],"meters":[
+                {"label":"5h","used_pct":100.0 - left,"reset_ms":now + 7_200_000}]}})
+        };
+        let cache = json!({"version":1,"entries":{"claude/home":reading(home),
+            "claude/work":reading(80.0)}});
+        std::fs::write(f.dir.join("aas/usage-cache.json"), cache.to_string()).unwrap();
+    };
+    let script = ["exec", "claude", "-p", "hello"];
+    left(0.0);
+    let (code, said) = f.run("client", &script);
+    assert_eq!(code, Some(1), "{said}");
+    assert!(
+        !said.contains("ran ") && said.contains("aas exec work -p hello"),
+        "{said}"
+    );
+    left(0.0);
+    let (_, said) = f.run("client", &["usage", "claude"]);
+    assert!(
+        said.contains("one of company.example has more left") && !said.contains("--together"),
+        "{said}"
+    );
+    // A person is asked, and Enter alone moves nothing.
+    left(0.0);
+    let (_, said) = f.answered(f.command("client", &["exec", "claude"]), &["\n"]);
+    assert!(
+        said.contains("Start on work of company.example instead of home? [y/N]"),
+        "{said}"
+    );
+    assert!(!said.contains("ran work"), "{said}");
+    // Elsewhere it picks among all.
+    left(0.0);
+    let (_, said) = f.run("project", &script);
+    assert!(said.contains("ran work"), "{said}");
+}
+
 /// A script does not start on a nearly empty account while nobody said whether email domains matter.
 #[test]
 fn a_script_waits_for_the_word_about_email_domains() {

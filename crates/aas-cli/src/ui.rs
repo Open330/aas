@@ -119,6 +119,8 @@ pub fn decide(question: &str, may_be_alone: bool) -> std::io::Result<Option<Deci
     print!("{question} [y/a/n] ");
     std::io::stdout().flush()?;
     if may_be_alone && !is_typed_within(120_000) {
+        // What was typed without Enter is not for the shell either.
+        crate::exec::carry::forget_typed();
         return Err(std::io::ErrorKind::TimedOut.into());
     }
     let mut answer = String::new();

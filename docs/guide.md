@@ -204,7 +204,7 @@ client's, going on with a conversation (`aas exec codex -- resume`) starts nothi
 same holds for any start if the folder names accounts of several owners and your default one is of none of them. Your own Codex account still runs by its
 name (`aas exec home.codex`), and is picked there too after `aas here home.codex --shared home.codex`. This holds after
 `aas owner --together` too: what you said for a folder counts more than a word about all accounts. Where owners tell nothing (all
-emails of one domain, or no known email), such a provider stays free, and `aas here` lists it as `not limited here`. In nested folders the nearest one that names an account of the provider
+emails of one domain, or no known email of an account that the folder names), such a provider stays free, and `aas here` lists it as `not limited here`. In nested folders the nearest one that names an account of the provider
 decides. Naming accounts again replaces those of the same provider. `aas here` shows what holds in this
 folder, `aas here --list` every folder, and `aas here --clear` removes the rule. The rules are in aas's own
 directory (`folders.json`), not in the project, and are not part of `aas export --all`. A session that is
@@ -252,7 +252,8 @@ and `codex` may start through aas. `aas setup` asks both again at any time.
   is asked again. That holds for a `claude -p` or `codex exec` that you type, too, which waits two minutes for the answer. Where it cannot ask (a script, no
   terminal, `claude -p` on Windows) it starts nothing, exits with 1 and prints the command
   that runs the other account. Once you have said whether domains matter, or whose the accounts are, it does so only if
-  nothing at all is left. With `--fallback`, for a command such as `mcp list` that uses no quota, or for an account that you
+  nothing at all is left. The same holds where the folder decides whose accounts are picked (`aas here`): there is no `a`
+  or `n` to choose. With `--fallback`, for a command such as `mcp list` that uses no quota, or for an account that you
   name, it starts as always.
 - An agent that is told to go on with a conversation (`aas exec claude -- --continue`) opens it on the account that is
   picked for your default one. aas cannot tell which account it was held on; name that one if it was another owner's.

@@ -31,6 +31,8 @@ All notable user-facing changes are recorded here. The format follows
   named by `aas here`, `aas exec codex` there picks only that client's Codex accounts and starts nothing if there is none,
   also if you said `--together`, or `--by-email` before 0.3.2. A script in such a folder can stop: name the account
   (`aas exec <account>`, also with `--anyway`), or add it with `aas here --shared <account>`. Other folders stay as they are.
+  If you have not said whether domains matter, a start in such a folder does not ask it, and a script stops there only with
+  nothing left.
 
 ### Fixed
 

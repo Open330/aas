@@ -790,6 +790,8 @@ pub fn owner(
 
 /// `aas owner --together` and `--by-email`
 pub fn set_together(store: &AccountStore, together: bool) -> anyhow::Result<()> {
+    // Nothing is kept if the rules cannot be read.
+    let of_folders = kept_by_owner(store)?;
     store.set_together(together)?;
     if !together {
         ui::success("Accounts of different email domains are kept apart");
@@ -801,7 +803,7 @@ pub fn set_together(store: &AccountStore, together: bool) -> anyhow::Result<()> 
         "  It picks among all{}. Back: aas owner --by-email",
         if said { " that you gave no owner" } else { "" }
     );
-    for (folder, provider, of) in kept_by_owner(store)? {
+    for (folder, provider, of) in of_folders {
         println!(
             "  Not for {provider} in {folder}, which you gave to accounts {}. Others there: aas exec <account> --anyway, or always: aas here --shared <account>",
             whose(of.as_deref())
